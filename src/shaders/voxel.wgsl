@@ -324,7 +324,7 @@ fn voxel_sky_ao(wpos : vec3<f32>, up : vec3<f32>) -> f32 {
     return mix(0.68, 1.0, 1.0 - horizon);
 }
 
-fn apply_mist(col: vec3<f32>, wpos: vec3<f32>, vis: f32, sun_elev: f32) -> vec3<f32> {
+fn apply_mist(col: vec3<f32>, wpos: vec3<f32>, vis: f32, sun_elev: f32, emissive: f32) -> vec3<f32> {
     let fog = 1.0 - smoothstep(0.0, 1.0, vis);
     if (fog <= 0.001) {
         return col;
@@ -332,9 +332,11 @@ fn apply_mist(col: vec3<f32>, wpos: vec3<f32>, vis: f32, sun_elev: f32) -> vec3<
     let p = normalize(wpos) * 14.0 + vec3<f32>(g.params.z * 0.18, -g.params.z * 0.11, g.params.z * 0.14);
     let swirl = 0.5 + 0.5 * sin(p.x * 1.7 + sin(p.y * 1.3 + p.z))
         * sin(p.y * 1.9 + sin(p.z * 1.1 - p.x)) * sin(p.z * 1.5 + p.x * 0.7);
-    let mist = vec3<f32>(0.18, 0.25, 0.36) * (0.45 + 0.55 * max(sun_elev, 0.0))
-        * (0.90 + 0.20 * swirl);
-    return mix(col, mist, fog * 0.60);
+    let cool = vec3<f32>(0.18, 0.25, 0.36) * (0.45 + 0.55 * max(sun_elev, 0.0));
+    let ember = vec3<f32>(0.48, 0.12, 0.025) * (0.65 + 0.35 * max(sun_elev, 0.0));
+    let mist = select(cool, ember, emissive > 0.25) * (0.90 + 0.20 * swirl);
+    let fog_amount = fog * 0.60 * (1.0 - 0.55 * clamp(emissive, 0.0, 1.0));
+    return mix(col, mist, fog_amount) + col * emissive * fog * 0.30;
 }
 
 fn ggx_specular(n: vec3<f32>, view_dir: vec3<f32>, sun: vec3<f32>, roughness: f32, f0: f32) -> vec3<f32> {
@@ -550,7 +552,13 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         // M9 Bug 5: gentle distance haze matched to the sky horizon.
         let hz = smoothstep(90.0, 520.0, length(g.cam_pos.xyz - i.wpos)) * mix(0.5, 0.18, local_night);
         wcol = mix(wcol, mix(haze_day, vec3<f32>(0.045, 0.06, 0.10), local_night), hz);
-        wcol = apply_mist(wcol, i.wpos, fog_vis, sun_elev);
+        if (i.emissive > 0.25) {
+            let crust = vnoise2(i.wpos.xz * 0.42 + vec2<f32>(t * 0.035, -t * 0.025));
+            wcol = i.color * (1.25 + 0.55 * i.emissive) * (0.88 + 0.24 * crust);
+            let magma_fresnel = pow(1.0 - max(dot(n, v), 0.0), 4.0);
+            wcol = wcol + vec3<f32>(0.20, 0.32, 0.42) * magma_fresnel * 0.08;
+        }
+        wcol = apply_mist(wcol, i.wpos, fog_vis, sun_elev, i.emissive);
         return vec4<f32>(wcol, 0.86 * g.params.x);
     }
     // M9 Bug 5: gentle distance atmospheric haze matched to the sky horizon —
@@ -558,7 +566,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     // vast and lush instead of hard-edged.
     let hz = smoothstep(90.0, 520.0, length(g.cam_pos.xyz - i.wpos)) * mix(0.5, 0.18, local_night);
     col = mix(col, mix(haze_day, vec3<f32>(0.045, 0.06, 0.10), local_night), hz);
-    col = apply_mist(col, i.wpos, fog_vis, sun_elev);
+    col = apply_mist(col, i.wpos, fog_vis, sun_elev, i.emissive);
     // M8: clean alpha LOD handoff (params.x = voxel_fade) — the matched
     // R=140 globe texture takes over seamlessly at dist 240..320.
     return vec4<f32>(col, g.params.x);

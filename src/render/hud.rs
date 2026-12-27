@@ -12,6 +12,7 @@ pub enum HudAction {
     Redirect(Redirect),
     PrevPlanet,
     NextPlanet,
+    NextSeed,
     Retry,
 }
 
@@ -23,12 +24,13 @@ pub struct Hud {
     pub speed: f32,
     pub cutaway: &'static str,
     pub planet: u32,
+    pub seed: u64,
     pub best_stars: u8,
 }
 
 impl Default for Hud {
     fn default() -> Self {
-        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", planet: 1, best_stars: 0 }
+        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", planet: 1, seed: 1, best_stars: 0 }
     }
 }
 
@@ -57,6 +59,8 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             if ui.add_enabled(hud.planet > 1, egui::Button::new("<")).clicked() { actions.push(HudAction::PrevPlanet); }
             ui.label(format!("Planet #{}", hud.planet));
             button(ui, ">", HudAction::NextPlanet, &mut actions);
+            ui.label(format!("SEED {}", hud.seed));
+            button(ui, "New Seed", HudAction::NextSeed, &mut actions);
             if hud.best_stars > 0 { ui.label(format!("BEST {}", "*".repeat(hud.best_stars as usize))); }
             ui.label(format!("{} | TIME {:02}:{:02} | SAVED {}/{} | OUT {} | TOTAL {}", sim.level.world.theme.name(), seconds / 60, seconds % 60, sim.saved, sim.level.quota, out, sim.spawned));
             ui.label(format!("SPEED {:.1}x CUTAWAY {}", hud.speed, hud.cutaway));

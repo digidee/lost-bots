@@ -6,7 +6,7 @@ use std::cmp::Reverse;
 #[cfg(test)]
 use std::collections::BinaryHeap;
 
-use crate::sim::{Level, SkillKind, Trap, EAST};
+use crate::sim::{Gate, Level, SkillKind, Trap, EAST};
 #[cfg(test)]
 use crate::sim::CARDINALS;
 use crate::voxel::block::Block;
@@ -225,6 +225,18 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
         Vec::new()
     };
 
+    let gates = if planet >= 3 {
+        let plate = route[3];
+        let barrier = route[length / 2 + 2];
+        for tile in [plate, barrier] {
+            world.set_height(tile, 7);
+            world.overlay.remove(&tile);
+        }
+        vec![Gate { plate, barrier, open: false }]
+    } else {
+        Vec::new()
+    };
+
     let trap_count = rng.range(2, 4) as usize;
     let mut traps = HashMap::new();
     let mut trap_tiles = HashSet::new();
@@ -262,6 +274,7 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
     for skill in SkillKind::ALL {
         let charges = match skill {
             SkillKind::Blocker | SkillKind::Bomber => 2,
+            SkillKind::Miner => 3,
             SkillKind::Builder if matches!(theme, PlanetTheme::Archipelago | PlanetTheme::VolcanicIron) => 6,
             _ => 4,
         };
@@ -278,6 +291,7 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
         skill_charges,
         scanner_charges: 5,
         traps,
+        gates,
         teleporters,
         revealed: HashSet::new(),
         built_tiles: HashSet::new(),
@@ -296,8 +310,9 @@ pub fn verify_level_solvability(level: &Level) -> bool {
     struct State {
         tile: TileCoord,
         depth: u8,
-        remaining: [u8; 7],
+        remaining: [u8; 8],
         owned: u8,
+        gates_open: u8,
         cost: u32,
     }
 
@@ -310,14 +325,16 @@ pub fn verify_level_solvability(level: &Level) -> bool {
             SkillKind::Climber => 4,
             SkillKind::Floater => 5,
             SkillKind::Bomber => 6,
+            SkillKind::Miner => 7,
         }
     }
 
     let mut initial = State {
         tile: level.pod_tile,
         depth: 0,
-        remaining: [0; 7],
+        remaining: [0; 8],
         owned: 0,
+        gates_open: 0,
         cost: 0,
     };
     for skill in SkillKind::ALL {
@@ -337,6 +354,11 @@ pub fn verify_level_solvability(level: &Level) -> bool {
         }
         let mut enqueue = |mut next: State| {
             next.cost = state.cost + 1;
+            for (index, gate) in level.gates.iter().enumerate() {
+                if next.tile == gate.plate {
+                    next.gates_open |= 1 << index;
+                }
+            }
             if seen.insert(next) {
                 let heuristic = ((1.0 - next.tile.normal().dot(level.ship_tile.normal())) * 10_000.0) as u64;
                 let score = heuristic + next.cost as u64 * 10;
@@ -366,8 +388,12 @@ pub fn verify_level_solvability(level: &Level) -> bool {
                 }
                 continue;
             }
-            let from_h = level.world.height(state.tile);
-            let to_h = level.world.height(next);
+            let gate_blocked = level.gates.iter().enumerate().any(|(index, gate)| {
+                next == gate.barrier && state.gates_open & (1 << index) == 0
+            });
+            if !gate_blocked {
+                let from_h = level.world.height(state.tile);
+                let to_h = level.world.height(next);
             let hazard = level.world.is_water(next)
                 || matches!(level.world.surface_block(next), Block::Lava);
             if !hazard {
@@ -390,6 +416,7 @@ pub fn verify_level_solvability(level: &Level) -> bool {
             }
             if state.remaining[skill_index(SkillKind::Basher)] > 0 {
                 enqueue(State { tile: next, ..spend(state, SkillKind::Basher) });
+            }
             }
         }
 

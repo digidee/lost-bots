@@ -246,6 +246,24 @@ pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u
             }
         }
     }
+    for gate in &sim.level.gates {
+        let xray = world.cutaway_mode == crate::voxel::CutawayMode::CoreXRay;
+        if revealed(gate.plate) || xray {
+            let pad = frame(world, gate.plate, (1, 0), 0.06, 1.0)
+                * Mat4::from_scale(Vec3::new(0.9, 0.06, 0.9));
+            out.cubes.push(cube(pad, [0.15, 0.95, 0.45], if gate.open { 3.5 } else { 2.0 }));
+        }
+        if revealed(gate.barrier) || xray {
+            if gate.open {
+                out.model_glow(ModelId::TunnelArch, frame(world, gate.barrier, (1, 0), 0.05, 0.8), [0.2, 1.0, 0.5], 2.5);
+            } else {
+                for segment in 0..3 {
+                    let barrier = frame(world, gate.barrier, (1, 0), 0.35 + segment as f32 * 0.42, 0.65);
+                    out.cubes.push(cube(barrier, [1.0, 0.15, 0.2], 3.0));
+                }
+            }
+        }
+    }
     for &(entry, exit) in &sim.level.teleporters {
         let xray = world.cutaway_mode == crate::voxel::CutawayMode::CoreXRay;
         if revealed(entry) || xray {

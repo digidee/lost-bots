@@ -101,6 +101,7 @@ impl State {
         let level = generate_level(self.config.planet, self.config.seed);
         self.camera.set_focus_dir(voxel::tile_normal(level.pod_tile));
         self.sim = GameSim::new(level);
+        self.hud.seed = self.config.seed;
         self.redirects.clear();
         self.selected = 0;
         self.scanner_until = 0;
@@ -140,6 +141,10 @@ impl State {
                 self.reset(false);
             }
             HudAction::NextPlanet => self.reset(true),
+            HudAction::NextSeed => {
+                self.config.seed = self.config.seed.wrapping_add(1);
+                self.reset(false);
+            }
             HudAction::Retry => self.reset(false),
         }
     }
@@ -148,7 +153,7 @@ impl State {
 
     fn key(&mut self, key: KeyCode) {
         match key {
-            KeyCode::Digit1 | KeyCode::Digit2 | KeyCode::Digit3 | KeyCode::Digit4 | KeyCode::Digit5 | KeyCode::Digit6 | KeyCode::Digit7 => {
+            KeyCode::Digit1 | KeyCode::Digit2 | KeyCode::Digit3 | KeyCode::Digit4 | KeyCode::Digit5 | KeyCode::Digit6 | KeyCode::Digit7 | KeyCode::Digit8 => {
                 let index = (key as u8 - KeyCode::Digit1 as u8) as usize;
                 if let Some(skill) = SkillKind::ALL.get(index) { self.action(HudAction::Skill(*skill)); }
             }
@@ -317,6 +322,7 @@ impl ApplicationHandler for State {
                 let raw = egui_ctx.run_ui(input, |ui| {
                     self.hud.selected_id = self.selected;
                     self.hud.planet = self.config.planet;
+                    self.hud.seed = self.config.seed;
                     self.hud.best_stars = self.progress.best(self.config.planet).stars;
                     self.hud.speed = self.config.speed;
                     self.hud.cutaway = match self.sim.level.world.cutaway_mode { crate::voxel::CutawayMode::Off => "OFF", crate::voxel::CutawayMode::Crust => "CRUST", crate::voxel::CutawayMode::Mantle => "MANTLE", crate::voxel::CutawayMode::CoreXRay => "X-RAY" };

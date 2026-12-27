@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::voxel::block::Block;
 use crate::voxel::{
-    step_tile_with_dir, TileCoord, UndergroundCell, World, MAX_H,
+    step_tile_with_dir, TileCoord, UndergroundCell, World, MAX_H, MAX_UNDERGROUND_DEPTH,
 };
 
 pub const TICKS_PER_SECOND: u32 = 4;
@@ -61,10 +61,11 @@ pub enum SkillKind {
     Climber,
     Floater,
     Bomber,
+    Miner,
 }
 
 impl SkillKind {
-    pub const ALL: [SkillKind; 7] = [
+    pub const ALL: [SkillKind; 8] = [
         SkillKind::Blocker,
         SkillKind::Builder,
         SkillKind::Basher,
@@ -72,6 +73,7 @@ impl SkillKind {
         SkillKind::Climber,
         SkillKind::Floater,
         SkillKind::Bomber,
+        SkillKind::Miner,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -82,6 +84,7 @@ impl SkillKind {
             Self::Climber => "Climber",
             Self::Floater => "Floater",
             Self::Bomber => "Bomber",
+            Self::Miner => "Miner",
         }
     }
 }
@@ -119,6 +122,13 @@ impl Trap {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gate {
+    pub plate: TileCoord,
+    pub barrier: TileCoord,
+    pub open: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrapState {
     Safe,
     Warning,
@@ -150,6 +160,8 @@ pub struct Bot {
     pub state: BotState,
     pub skills: HashSet<SkillKind>,
     pub bomb_ticks: Option<u32>,
+    /// Remaining automatic downward transitions after a Miner assignment.
+    pub miner_steps: u8,
 }
 
 impl Bot {
@@ -167,6 +179,7 @@ impl Bot {
             state: BotState::Marching,
             skills: HashSet::new(),
             bomb_ticks: None,
+            miner_steps: 0,
         }
     }
     pub fn alive(&self) -> bool {
@@ -192,6 +205,7 @@ pub struct Level {
     pub skill_charges: HashMap<SkillKind, u32>,
     pub scanner_charges: u32,
     pub traps: HashMap<TileCoord, Trap>,
+    pub gates: Vec<Gate>,
     pub teleporters: Vec<(TileCoord, TileCoord)>,
     pub revealed: HashSet<TileCoord>,
     pub built_tiles: HashSet<TileCoord>,
@@ -421,6 +435,19 @@ impl GameSim {
             SkillKind::Climber if depth > 0 => {
                 self.bots.iter_mut().find(|b| b.id == id).unwrap().depth = depth - 1;
             }
+            SkillKind::Miner => {
+                let carved = mine_forward(&mut self.level.world, tile, direction, depth);
+                let mut current = tile;
+                for _ in 0..carved {
+                    current = step_tile_with_dir(current, direction.0, direction.1).0;
+                    self.level.tunnel_tiles.insert(current);
+                }
+                if carved > 0 {
+                    let bot = self.bots.iter_mut().find(|b| b.id == id).unwrap();
+                    bot.depth = (depth + 1).min(MAX_UNDERGROUND_DEPTH);
+                    bot.miner_steps = carved - 1;
+                }
+            }
             _ => {}
         }
         true
@@ -609,6 +636,21 @@ impl GameSim {
             return;
         }
         let (next, next_dir) = step_tile_with_dir(bot.tile, bot.direction.0, bot.direction.1);
+        if bot.skills.contains(&SkillKind::Miner)
+            && bot.miner_steps > 0
+            && bot.depth < MAX_UNDERGROUND_DEPTH
+            && self.level.world.underground_cell(next, bot.depth + 1) == UndergroundCell::Tunnel
+        {
+            bot.depth += 1;
+            bot.miner_steps -= 1;
+        }
+        if bot.depth == 0
+            && self.level.gates.iter().any(|gate| !gate.open && gate.barrier == next)
+        {
+            bot.direction = (-bot.direction.0, -bot.direction.1);
+            self.put_bot(bot);
+            return;
+        }
         let blocker = self.bots.iter().find(|other| {
             other.id != id
                 && other.state == BotState::Marching
@@ -624,6 +666,7 @@ impl GameSim {
         if bot.depth > 0 {
             if !bot.skills.contains(&SkillKind::Digger)
                 && !bot.skills.contains(&SkillKind::Basher)
+                && !bot.skills.contains(&SkillKind::Miner)
             {
                 bot.direction = (-bot.direction.1, bot.direction.0);
                 self.put_bot(bot);
@@ -647,6 +690,14 @@ impl GameSim {
         bot.tile = next;
         bot.direction = next_dir;
         bot.elev = new_h;
+        if bot.depth == 0 {
+            for gate in &mut self.level.gates {
+                if !gate.open && gate.plate == next {
+                    gate.open = true;
+                    self.level.revealed.insert(gate.barrier);
+                }
+            }
+        }
         let step = self.move_step(next, bot.depth);
         bot.move_progress = step;
         if bot.depth == 0
@@ -740,6 +791,26 @@ pub fn dig_down(world: &mut World, tile: TileCoord, depth: u8) -> bool {
     true
 }
 
+/// Carve three forward cells at successively deeper layers. The bot enters at
+/// depth + 1, then follows the remaining diagonal cells during later moves.
+pub fn mine_forward(world: &mut World, tile: TileCoord, dir: (i32, i32), depth: u8) -> u8 {
+    let mut current = tile;
+    let mut carved = 0;
+    for step in 1..=3 {
+        current = step_tile_with_dir(current, dir.0, dir.1).0;
+        let next_depth = depth.saturating_add(step);
+        if next_depth > MAX_UNDERGROUND_DEPTH
+            || matches!(world.underground_cell(current, next_depth), UndergroundCell::Solid(Block::Bedrock))
+        {
+            break;
+        }
+        world.underground.overrides.insert((current, next_depth), UndergroundCell::Tunnel);
+        world.mark_dirty(current);
+        carved += 1;
+    }
+    carved
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -763,6 +834,7 @@ mod tests {
             skill_charges: SkillKind::ALL.into_iter().map(|s| (s, 5)).collect(),
             scanner_charges: 5,
             traps: HashMap::new(),
+            gates: Vec::new(),
             teleporters: Vec::new(),
             revealed: HashSet::new(),
             built_tiles: HashSet::new(),
@@ -903,6 +975,47 @@ mod tests {
         assert!(g.assign_skill(0, SkillKind::Digger));
         assert!(dig_down(&mut g.level.world, a, 1));
         assert!(matches!(g.level.world.underground_cell(a, 1), UndergroundCell::Tunnel));
+    }
+
+    #[test]
+    fn miner_carves_three_diagonal_tunnel_cells() {
+        let mut g = sim();
+        assert!(g.assign_skill(0, SkillKind::Miner));
+        assert_eq!(g.level.charges(SkillKind::Miner), 4);
+        assert_eq!(g.bot(0).unwrap().depth, 1);
+        assert_eq!(g.bot(0).unwrap().miner_steps, 2);
+        let mut current = g.level.pod_tile;
+        for depth in 1..=3 {
+            current = step_tile_with_dir(current, EAST.0, EAST.1).0;
+            assert_eq!(g.level.world.underground_cell(current, depth), UndergroundCell::Tunnel);
+            assert!(g.level.tunnel_tiles.contains(&current));
+        }
+    }
+
+    #[test]
+    fn gate_plate_opens_barrier_for_bot() {
+        let mut level = flat_level();
+        level.gates.push(Gate {
+            plate: TileCoord::new(Face::PosY, 21, 20),
+            barrier: TileCoord::new(Face::PosY, 22, 20),
+            open: false,
+        });
+        let mut g = GameSim::new(level);
+        g.bots[0].tile = g.level.gates[0].plate;
+        g.bots[0].prev_tile = g.bots[0].tile;
+        g.tick();
+        assert_eq!(g.bot(0).unwrap().tile, g.level.gates[0].plate);
+        assert_eq!(g.bot(0).unwrap().direction, WEST);
+        assert!(!g.level.gates[0].open);
+
+        g.bots[0].tile = g.level.pod_tile;
+        g.bots[0].prev_tile = g.bots[0].tile;
+        g.bots[0].direction = EAST;
+        g.tick();
+        assert_eq!(g.bot(0).unwrap().tile, g.level.gates[0].plate);
+        assert!(g.level.gates[0].open);
+        for _ in 0..5 { g.tick(); }
+        assert_eq!(g.bot(0).unwrap().tile, g.level.gates[0].barrier);
     }
 
     #[test]

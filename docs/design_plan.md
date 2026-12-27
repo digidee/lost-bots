@@ -46,7 +46,14 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 
 ---
 
-## Phase 3: Advanced Lemmings Mechanics & Custom Challenges (In Progress)
+## Phase 3: Advanced Lemmings Mechanics & Custom Challenges (Completed)
 
-- **Implemented**: `[7] Bomber` timed crater blast (clears rock/traps/Blockers), linked cyan/magenta `Teleporter` pads on Planet #2+, 1–3 star victory ratings, and 100-seed headless solvability soak test (`47/47` release tests).
-- **Next**: Miner (diagonal bore), Pressure Plates + Gates, Daily Seed / custom seed UI, and release packaging.
+- **Advanced Skills & Interactive Puzzle World**:
+  - `[7] Bomber`: 12-tick timed crater blast clearing elevated rock, traps, and stuck Blockers with pulsing countdown visuals.
+  - `[8] Miner`: 3-step diagonal downward bore into underground tunnels.
+  - **Linked Teleporter Pads** (Planet #2+): glowing cyan entry -> magenta exit warp beacons with automatic fog reveal.
+  - **Pressure Plates & Energy Gates** (Planet #3+): emerald pressure pad permanently unlocking a crimson energy barrier into a glowing green arch.
+- **Visual & Challenge Polish**:
+  - Vivid molten magma lava oceans with animated crust ripples and warm ember mist on Volcanic planets.
+  - `SEED <N>` display + `New Seed` reroll button in the top HUD bar, 1–3 star victory ratings, and persistent best stars (`saves/progress.json`).
+  - 100-seed headless solvability soak test (`49/49` release tests passing, 0 clippy warnings, strictly ASCII HUD).
