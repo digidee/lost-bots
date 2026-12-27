@@ -81,15 +81,24 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
         ui.label("LMB select/cycle blocker  TAB next  F pod  C bot  V ship  WASD pan  RMB/MMB orbit  wheel zoom");
     });
     if sim.status != GameStatus::Running {
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.vertical_centered(|ui| {
-                let (title, color) = if sim.status == GameStatus::Won { ("PLANET CLEARED", egui::Color32::GREEN) } else { ("MISSION FAILED", egui::Color32::RED) };
-                ui.heading(RichText::new(title).color(color));
-                ui.label(format!("Saved {} of {} required", sim.saved, sim.level.quota));
-                if sim.status == GameStatus::Won { button(ui, "Next Planet", HudAction::NextPlanet, &mut actions); }
-                button(ui, "Retry", HudAction::Retry, &mut actions);
+        let (title, color) = if sim.status == GameStatus::Won { ("PLANET CLEARED", egui::Color32::GREEN) } else { ("MISSION FAILED", egui::Color32::RED) };
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ui.ctx(), |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.heading(RichText::new(title).color(color));
+                    ui.label(format!("Saved {} of {} required", sim.saved, sim.level.quota));
+                    if let Some(reason) = &sim.loss_reason {
+                        ui.label(reason);
+                    }
+                    ui.horizontal(|ui| {
+                        if sim.status == GameStatus::Won { button(ui, "Next Planet", HudAction::NextPlanet, &mut actions); }
+                        button(ui, "Retry", HudAction::Retry, &mut actions);
+                    });
+                });
             });
-        });
     }
     actions
 }

@@ -352,4 +352,64 @@ mod tests {
         renderer.render(&mut sim, &camera, &HashMap::new(), 16, 0.5, &view, [64, 64], None);
         gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     }
+
+    #[test]
+    fn headless_visual_qa_dump_when_env_set() {
+        let Ok(out_dir) = std::env::var("LOST_BOTS_QA_DIR") else { return; };
+        let gpu = Gpu::headless();
+        let mut renderer = Renderer::new(&gpu);
+        let level = crate::voxel::r#gen::generate_level(1, 42);
+        let mut camera = camera::OrbitCamera::default();
+        camera.set_focus_dir(crate::voxel::tile_normal(level.pod_tile));
+        let mut sim = GameSim::new(level);
+        for _ in 0..12 { sim.tick(); }
+        let (w, h) = (1280u32, 720u32);
+        let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("qa-target"), dimension: wgpu::TextureDimension::D2,
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, format: wgpu::TextureFormat::Bgra8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let bytes_per_row = w * 4;
+        let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("qa-readback"), size: (bytes_per_row * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false,
+        });
+        for (name, cutaway) in [("surface", crate::voxel::CutawayMode::Off), ("xray", crate::voxel::CutawayMode::CoreXRay)] {
+            sim.level.world.cutaway_mode = cutaway;
+            let mut hud = hud::Hud::default();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))),
+                ..Default::default()
+            };
+            let raw = renderer.egui_ctx.clone().run_ui(input, |ui| { let _ = hud::draw(ui, &sim, &mut hud); });
+            for (id, deltas) in &raw.textures_delta.set {
+                for delta in deltas { renderer.egui_renderer.update_texture(&gpu.device, &gpu.queue, *id, delta); }
+            }
+            let jobs = renderer.egui_ctx.tessellate(raw.shapes, 1.0);
+            let desc = egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: 1.0 };
+            renderer.render(&mut sim, &camera, &HashMap::new(), 16, 0.5, &view, [w, h], Some((jobs, desc)));
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo { texture: &target, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                wgpu::TexelCopyBufferInfo { buffer: &readback, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bytes_per_row), rows_per_image: Some(h) } },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            gpu.queue.submit(std::iter::once(enc.finish()));
+            let slice = readback.slice(..);
+            let (tx, rx) = std::sync::mpsc::channel();
+            slice.map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r); });
+            gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            rx.recv().unwrap().unwrap();
+            let data = slice.get_mapped_range().unwrap();
+            let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+            for px in data.as_chunks::<4>().0 { rgb.extend_from_slice(&[px[2], px[1], px[0]]); }
+            drop(data);
+            readback.unmap();
+            let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+            ppm.extend_from_slice(&rgb);
+            std::fs::write(format!("{out_dir}/{name}.ppm"), ppm).unwrap();
+        }
+    }
 }
