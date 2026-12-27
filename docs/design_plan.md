@@ -73,8 +73,11 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 
 ---
 
-## Phase 5: Solar, Architectural & Role Animation Polish (Milestones 12–23, Completed)
+## Phase 5: Solar, Architectural & Role Animation Polish (Milestones 12–26, Completed)
 
 - Milestones 12–20 add solar terminator lighting modes, architectural hero GLBs and biome landmarks, multi-objective FAST/SAFE/THRIFTY AI with early exits and an underground Digger/Climber solver, linear-Z contact shadows with metallic raytracing, a tilted 3D Cassini ring system with nebula and moon, ocean bathymetry with holographic cutaway views, and seven role-specific procedural bot poses.
 - Milestones 21–22 add volumetric self-shadowed orbital clouds, sedimentary cliff strata with micro-bevel highlights, and live `AutoSolver::replan_from_sim` adaptation when toggling Auto-Solve after player terrain edits.
 - Milestone 23 adds analytic translucent ring shadows with concentric bands and a Cassini gap across planetary crust and oceans.
+- Milestone 24 adds procedural sci-fi SFX for teleporters, energy gates, bombers, and UI toggles with PCM unit tests.
+- Milestone 25 adds the 20th Blender GLB (`holo_arrow`) and upgraded researcher/deep-miner silhouettes.
+- Milestone 26 fixes charge-aware per-bot `Climber`/`Floater` planning, restores the safe Bomber quota guard, and verifies a 100-seed optimal AI soak.

@@ -236,7 +236,10 @@ impl AutoSolver {
         for (id, bot_index) in candidates {
             for trap_index in bot_index..route.len() {
                 let trap = route[trap_index];
-                if !sim.level.traps.get(&trap).is_some_and(|trap| trap.period <= 9)
+                if !sim.level.traps.get(&trap).is_some_and(|trap| {
+                    trap.period <= 9
+                        && sim.level.quota.saturating_sub(sim.saved) > trap.period as usize
+                })
                     || !(2..=3).contains(&(trap_index - bot_index))
                 {
                     continue;
@@ -764,11 +767,17 @@ fn plan_search(
 
         let skill = if wall && !hazard && current.remaining[2] > 0 {
             Some(SkillKind::Basher)
-        } else if wall && !hazard && current.remaining[5] > 0 {
+        } else if wall && !hazard
+            && current.remaining[skill_index(SkillKind::Climber)] > 0
+            && level.quota <= level.charges(SkillKind::Climber) as usize
+        {
             Some(SkillKind::Climber)
         } else if (hazard || dangerous_drop) && current.remaining[1] > 0 {
             Some(SkillKind::Builder)
-        } else if dangerous_drop && current.remaining[4] > 0 {
+        } else if dangerous_drop
+            && current.remaining[skill_index(SkillKind::Floater)] > 0
+            && level.quota <= level.charges(SkillKind::Floater) as usize
+        {
             Some(SkillKind::Floater)
         } else if wall || hazard || dangerous_drop {
             None
@@ -1179,6 +1188,8 @@ mod tests {
         let mut level = level();
         level.ship_tile = TileCoord::new(Face::PosY, 28, 20);
         level.world.set_height(level.ship_tile, 7);
+        level.quota = 8;
+        level.drop_count = 16;
         let trap = TileCoord::new(Face::PosY, 23, 20);
         level.traps.insert(
             trap,
@@ -1314,6 +1325,60 @@ mod tests {
         let avg_time_left_pct = total_time_left_pct as f64 / runs as f64;
         println!(
             "20-planet AI benchmark: runs={runs} total_saved={total_saved} total_lost={total_lost} avg_time_left_pct={avg_time_left_pct:.2}"
+        );
+    }
+
+    #[test]
+    fn auto_solver_100_seed_optimal_soak() {
+        let mut total_saved = 0usize;
+        let mut total_lost = 0usize;
+        let mut total_time_left_pct = 0u64;
+        let mut runs = 0u64;
+        for planet in 1..=10 {
+            for seed in 0..10 {
+                let level = crate::voxel::r#gen::generate_level(planet, seed);
+                let time_limit = level.time_limit_ticks;
+                let mut sim = GameSim::new(level);
+                let mut solver = AutoSolver::new(&sim.level);
+                for _ in 0..time_limit {
+                    if sim.status != crate::sim::GameStatus::Running {
+                        break;
+                    }
+                    solver.step(&mut sim);
+                    sim.tick();
+                }
+                assert_eq!(
+                    sim.status,
+                    crate::sim::GameStatus::Won,
+                    "planet {planet}, seed {seed}, saved {}, tick {}, {}",
+                    sim.saved,
+                    sim.tick,
+                    solver.status()
+                );
+                assert!(
+                    sim.time_left_ticks() * 100 > time_limit * 40,
+                    "planet {planet}, seed {seed}, tick {} / {time_limit}",
+                    sim.tick
+                );
+                assert!(solver.status().is_ascii());
+                total_saved += sim.saved;
+                total_lost += sim
+                    .bots
+                    .iter()
+                    .filter(|bot| {
+                        matches!(bot.state, BotState::Splatted | BotState::LostToHazard)
+                    })
+                    .count();
+                total_time_left_pct += u64::from(sim.time_left_ticks() * 100 / time_limit);
+                runs += 1;
+            }
+        }
+        assert_eq!(runs, 100);
+        let survival_pct = total_saved as f64 / (total_saved + total_lost) as f64 * 100.0;
+        let avg_time_left_pct = total_time_left_pct as f64 / runs as f64;
+        assert!(survival_pct >= 99.0, "survival_pct={survival_pct:.2}%");
+        println!(
+            "100-seed AI soak: runs={runs} total_saved={total_saved} total_lost={total_lost} survival_pct={survival_pct:.2}% avg_time_left_pct={avg_time_left_pct:.2}%"
         );
     }
 
