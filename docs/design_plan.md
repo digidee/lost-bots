@@ -73,7 +73,7 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 
 ---
 
-## Phase 5: Solar, Architectural & Role Animation Polish (Milestones 12–30, Completed)
+## Phase 5: Solar, Architectural & Role Animation Polish (Milestones 12–31, Completed)
 
 - Milestones 12–20 add solar terminator lighting modes, architectural hero GLBs and biome landmarks, multi-objective FAST/SAFE/THRIFTY AI with early exits and an underground Digger/Climber solver, linear-Z contact shadows with metallic raytracing, a tilted 3D Cassini ring system with nebula and moon, ocean bathymetry with holographic cutaway views, and seven role-specific procedural bot poses.
 - Milestones 21–22 add volumetric self-shadowed orbital clouds, sedimentary cliff strata with micro-bevel highlights, and live `AutoSolver::replan_from_sim` adaptation when toggling Auto-Solve after player terrain edits.
@@ -85,3 +85,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 28 adds backlit glacial subsurface scattering on Cryo ice and snow, plus animated sunlit caustics on shallow-water coastal shelves.
 - Milestone 29 adds biome-specific planetary ring palettes, Cryo ice glints and Volcanic thermal dust, analytic ring shadows on orbital clouds, and a Volcanic orbital QA view.
 - Milestone 30 upgrades the Starship and Stargate hero models with mechanical detail, adds crisp clearcoat and metallic rim highlights, and introduces a close-up victory Starship QA view.
+- Milestone 31 adds the deterministic headless `--bench [PLANETS] [SEEDS]` optimal-AI benchmark CLI, per-run and aggregate ASCII telemetry, and pre-window exit codes for automated solvability checks.

@@ -474,6 +474,143 @@ impl std::fmt::Display for AutoSolver {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct BenchRun {
+    pub planet: u32,
+    pub seed: u64,
+    pub theme: &'static str,
+    pub policy: &'static str,
+    pub won: bool,
+    pub saved: usize,
+    pub quota: usize,
+    pub lost: usize,
+    pub skills: u32,
+    pub ticks: u32,
+    pub time_limit: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct BenchReport {
+    pub results: Vec<BenchRun>,
+    pub runs: u64,
+    pub wins: u64,
+    pub total_saved: usize,
+    pub total_lost: usize,
+    total_time_left_pct: u64,
+}
+
+impl BenchReport {
+    pub fn survival_pct(&self) -> f64 {
+        let bots = self.total_saved + self.total_lost;
+        if bots == 0 {
+            0.0
+        } else {
+            self.total_saved as f64 / bots as f64 * 100.0
+        }
+    }
+
+    pub fn avg_time_left_pct(&self) -> f64 {
+        if self.runs == 0 {
+            0.0
+        } else {
+            self.total_time_left_pct as f64 / self.runs as f64
+        }
+    }
+
+    pub fn format_ascii(&self) -> String {
+        use std::fmt::Write;
+
+        let mut output = String::new();
+        writeln!(output, "LOST BOTS OPTIMAL AI BENCHMARK").unwrap();
+        writeln!(
+            output,
+            "PLANET  SEED  THEME      POLICY  WON  SAVED  QUOTA  LOST  SKILLS  TICKS  LIMIT"
+        )
+        .unwrap();
+        writeln!(output, "------  ----  ---------  ------  ---  -----  -----  ----  ------  -----  -----").unwrap();
+        for run in &self.results {
+            writeln!(
+                output,
+                "{:6}  {:4}  {:9}  {:6}  {:3}  {:5}  {:5}  {:4}  {:6}  {:5}  {:5}",
+                run.planet,
+                run.seed,
+                run.theme,
+                run.policy,
+                if run.won { "YES" } else { "NO" },
+                run.saved,
+                run.quota,
+                run.lost,
+                run.skills,
+                run.ticks,
+                run.time_limit
+            )
+            .unwrap();
+        }
+        writeln!(
+            output,
+            "TOTAL  runs={} wins={} saved={} lost={} survival={:.2}% avg_time_left={:.2}%",
+            self.runs,
+            self.wins,
+            self.total_saved,
+            self.total_lost,
+            self.survival_pct(),
+            self.avg_time_left_pct()
+        )
+        .unwrap();
+        output
+    }
+}
+
+pub fn run_benchmark(planets: u32, seeds: u64) -> BenchReport {
+    let mut report = BenchReport {
+        results: Vec::new(),
+        runs: 0,
+        wins: 0,
+        total_saved: 0,
+        total_lost: 0,
+        total_time_left_pct: 0,
+    };
+    for planet in 1..=planets {
+        for seed in 0..seeds {
+            let level = crate::voxel::r#gen::generate_level(planet, seed);
+            let theme = level.world.theme.name();
+            let time_limit = level.time_limit_ticks;
+            let quota = level.quota;
+            let mut sim = GameSim::new(level);
+            let mut solver = AutoSolver::new(&sim.level);
+            while sim.status == crate::sim::GameStatus::Running && sim.tick < time_limit {
+                solver.step(&mut sim);
+                sim.tick();
+            }
+            let lost = sim
+                .bots
+                .iter()
+                .filter(|bot| matches!(bot.state, BotState::Splatted | BotState::LostToHazard))
+                .count();
+            let won = sim.status == crate::sim::GameStatus::Won;
+            report.runs += 1;
+            report.wins += u64::from(won);
+            report.total_saved += sim.saved;
+            report.total_lost += lost;
+            report.total_time_left_pct += u64::from(sim.time_left_ticks() * 100 / time_limit);
+            report.results.push(BenchRun {
+                planet,
+                seed,
+                theme,
+                policy: solver.policy_name,
+                won,
+                saved: sim.saved,
+                quota,
+                lost,
+                skills: solver.skills_assigned,
+                ticks: sim.tick,
+                time_limit,
+            });
+        }
+    }
+    report
+}
+
 fn evaluate_candidate(
     level: &Level,
     route: &[State],
@@ -1412,6 +1549,14 @@ mod tests {
             sim.tick();
         }
         assert_eq!(sim.status, crate::sim::GameStatus::Won);
+    }
+
+    #[test]
+    fn benchmark_report_is_strictly_ascii_and_wins_all() {
+        let report = run_benchmark(5, 2);
+        assert_eq!(report.wins, 10);
+        assert!(report.survival_pct() >= 99.0);
+        assert!(report.format_ascii().is_ascii());
     }
 
     #[test]

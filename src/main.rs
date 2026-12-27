@@ -484,6 +484,14 @@ impl ApplicationHandler for App {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(index) = args.iter().position(|arg| arg == "--bench") {
+        let planets = args.get(index + 1).and_then(|value| value.parse().ok()).unwrap_or(10);
+        let seeds = args.get(index + 2).and_then(|value| value.parse().ok()).unwrap_or(1);
+        let report = sim::solver::run_benchmark(planets, seeds);
+        print!("{}", report.format_ascii());
+        std::process::exit(if report.wins == report.runs { 0 } else { 1 });
+    }
     let config = Config::parse();
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
