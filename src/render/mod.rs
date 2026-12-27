@@ -227,7 +227,7 @@ impl Renderer {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(1536), rows_per_image: Some(64) },
             wgpu::Extent3d { width: 384, height: 64, depth_or_array_layers: 1 });
 
-        let scene = entities::build_scene(sim, scanner_until_tick, redirects, selected_id, frame_alpha);
+        let scene = entities::build_scene(sim, scanner_until_tick, redirects, selected_id, frame_alpha, sun);
         let mut cubes = scene.cubes;
         cubes.truncate(entities::MAX_ENTITIES);
         if !cubes.is_empty() { self.queue.write_buffer(&self.inst_buf, 0, cast_slice(&cubes)); }
@@ -276,11 +276,12 @@ impl Renderer {
             let theme = sim.level.world.theme as usize as f32;
             self.post.draw_sky(&mut pass, cam.view_proj(aspect).inverse(), sim.tick as f32 / 4.0, 0.0, camera::space_alpha(cam.dist), sun, theme);
             if halo_a > 0.01 {
+                let night = camera::smoothstepf(-0.16, 0.16, -cam.focus_dir.dot(sun));
                 let halo = HaloUniforms {
                     view_proj: cam.view_proj(aspect),
                     center: [0.0, 0.0, 0.0, PLANET_R * 1.06],
                     sun_dir: [sun.x, sun.y, sun.z, 1.0],
-                    params: [halo_a, 0.0, 0.0, 0.0],
+                    params: [halo_a, night, sim.tick as f32 / 4.0, theme],
                     cam_pos: [eye.x, eye.y, eye.z, 1.0],
                 };
                 self.queue.write_buffer(&self.pipes.halo_uniform_buf, 0, cast_slice(&[halo]));
@@ -480,6 +481,7 @@ mod tests {
             ("globe", 1u32, crate::voxel::CutawayMode::Off, camera::PRESET_GLOBE, false, 16u32),
             ("xray", 1u32, crate::voxel::CutawayMode::CoreXRay, camera::PRESET_SURFACE, false, 16u32),
             ("volcanic", 4u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE, false, 16u32),
+            ("cryo", 3u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE, false, 16u32),
             ("autosolve", 2u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE, true, 40u32),
         ];
         for (name, planet, cutaway, dist, auto_solve, ticks) in scenes {

@@ -89,6 +89,25 @@ fn vnoise2(p : vec2<f32>) -> f32 {
     return mix(mix(n00, n10, u.x), mix(n01, n11, u.x), u.y);
 }
 
+fn vnoise3(p : vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let n000 = hash13(i);
+    let n100 = hash13(i + vec3<f32>(1.0, 0.0, 0.0));
+    let n010 = hash13(i + vec3<f32>(0.0, 1.0, 0.0));
+    let n110 = hash13(i + vec3<f32>(1.0, 1.0, 0.0));
+    let n001 = hash13(i + vec3<f32>(0.0, 0.0, 1.0));
+    let n101 = hash13(i + vec3<f32>(1.0, 0.0, 1.0));
+    let n011 = hash13(i + vec3<f32>(0.0, 1.0, 1.0));
+    let n111 = hash13(i + vec3<f32>(1.0, 1.0, 1.0));
+    let x00 = mix(n000, n100, u.x);
+    let x10 = mix(n010, n110, u.x);
+    let x01 = mix(n001, n101, u.x);
+    let x11 = mix(n011, n111, u.x);
+    return mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
+}
+
 // M9 Bug 5: daytime sky horizon colour (matches background.wgsl `hor`) —
 // the distance-haze target so terrain dissolves into the horizon.
 // These mirror voxel::PLANET_R and voxel::LAYER_H exactly.
@@ -506,7 +525,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         // (shadow_factor is gated to params.w < 0.5), so no acne stripes.
         let v = normalize(g.cam_pos.xyz - i.wpos);
         let wv = i.wpos.xz;
-        // Animated micro-ripples perturb the normal for a crisp moving glint.
+        // Dual-octave animated ripples perturb the normal for crisp GGX glints.
         let micro = vec3<f32>(
             sin(i.wpos.x * 5.3 + i.wpos.z * 2.1 + t * 3.1),
             0.0,
@@ -546,9 +565,8 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
             cliff_hit * 0.72
         );
         wcol = wcol + reflection_color * fres * (0.42 + 0.18 * (1.0 - local_night));
-        let h = normalize(sun + v);
-        let spec = pow(max(dot(n2, h), 0.0), 48.0);
-        wcol = wcol + sun_col * spec * (1.0 - local_night) * 0.85;
+        let water_spec = ggx_specular(n2, v, sun, 0.18, 0.02);
+        wcol = wcol + sun_col * water_spec * (1.0 - local_night) * 0.65;
         // Two incommensurate, slowly interfering wave trains create sparse
         // sunlit caustic sparks without a repeating diagonal band pattern.
         let caustic_a = sin(wv.x * 2.3 + wv.y * 1.7 + t * 1.8)
@@ -573,7 +591,19 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         // M9 Bug 5: gentle distance haze matched to the sky horizon.
         let hz = smoothstep(90.0, 520.0, length(g.cam_pos.xyz - i.wpos)) * mix(0.5, 0.18, local_night);
         wcol = mix(wcol, mix(haze_day, vec3<f32>(0.045, 0.06, 0.10), local_night), hz);
-        if (i.emissive > 0.25) {
+        if (i.emissive > 0.25 && g.model_offset.w > 2.5 && g.model_offset.w < 3.5) {
+            let convection = i.wpos * 0.72 + vec3<f32>(t * 0.055, -t * 0.035, t * 0.045);
+            let plate_noise = vnoise3(convection);
+            let ridge = 1.0 - abs(plate_noise * 2.0 - 1.0);
+            let detail = vnoise3(convection * 2.13 + vec3<f32>(11.7, 3.1, 7.9));
+            let detail_ridge = 1.0 - abs(detail * 2.0 - 1.0);
+            let magma_crack = pow(clamp(ridge * 0.78 + detail_ridge * 0.22, 0.0, 1.0), 7.0);
+            let basalt = vec3<f32>(0.055, 0.045, 0.052) * (0.75 + 0.35 * detail);
+            let molten = mix(vec3<f32>(0.85, 0.12, 0.015), vec3<f32>(1.0, 0.58, 0.10), detail);
+            wcol = mix(basalt, molten, magma_crack) * (0.82 + 0.18 * (1.0 - local_night));
+            let magma_fresnel = pow(1.0 - max(dot(n, v), 0.0), 4.0);
+            wcol = wcol + vec3<f32>(0.20, 0.32, 0.42) * magma_fresnel * 0.04;
+        } else if (i.emissive > 0.25) {
             let crust = vnoise2(i.wpos.xz * 0.42 + vec2<f32>(t * 0.035, -t * 0.025));
             wcol = i.color * (1.25 + 0.55 * i.emissive) * (0.88 + 0.24 * crust);
             let magma_fresnel = pow(1.0 - max(dot(n, v), 0.0), 4.0);

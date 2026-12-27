@@ -33,15 +33,36 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let n = normalize(i.nrm);
     let sun = normalize(g.sun_dir.xyz);
     let sd = dot(n, sun);
-    // M30: a warm, bounded sunset band and a saturated sapphire day limb.
     let twilight = exp(-pow(sd * 4.8, 2.0));
     let term = exp(-sd * sd / 0.10);
-    let day_limb = vec3<f32>(0.32, 0.54, 1.08);
+    var day_limb = vec3<f32>(0.32, 0.56, 1.08);
+    if (g.params.w > 0.5 && g.params.w < 1.5) {
+        day_limb = vec3<f32>(0.22, 0.72, 1.05);
+    } else if (g.params.w > 1.5 && g.params.w < 2.5) {
+        day_limb = vec3<f32>(0.36, 0.78, 1.15);
+    } else if (g.params.w > 2.5 && g.params.w < 3.5) {
+        day_limb = vec3<f32>(1.05, 0.42, 0.14);
+    } else if (g.params.w > 3.5) {
+        day_limb = vec3<f32>(0.95, 0.68, 0.36);
+    }
     let night_limb = vec3<f32>(0.16, 0.24, 0.44);
     let gold = vec3<f32>(1.0, 0.54, 0.18);
     let local_night = smoothstep(0.18, -0.18, sd);
     var col : vec3<f32> = mix(day_limb, night_limb, local_night);
     col = col + gold * twilight * (0.44 + term * 0.26);
     let fres = pow(1.0 - abs(dot(n, view_dir)), 2.4);
+    let mie = pow(max(dot(-view_dir, sun), 0.0), 10.0) * 0.55;
+    col = col + vec3<f32>(1.0, 0.72, 0.32) * mie * fres;
+    if (g.params.w > 1.5 && g.params.w < 2.5) {
+        let latitude = abs(n.y);
+        let azimuth = atan2(n.z, n.x);
+        let wave = sin(azimuth * 7.0 + g.params.z * 0.65);
+        let ribbon = pow(0.5 + 0.5 * sin(azimuth * 19.0 + wave * 3.0 + n.y * 18.0 - g.params.z * 1.4), 5.0);
+        let shimmer = 0.65 + 0.35 * sin(azimuth * 31.0 - g.params.z * 2.1);
+        let polar = smoothstep(0.45, 0.82, latitude);
+        let aurora = mix(vec3<f32>(0.08, 0.95, 0.48), vec3<f32>(0.48, 0.20, 1.0),
+            0.5 + 0.5 * sin(azimuth * 5.0 + g.params.z * 0.4));
+        col = col + aurora * ribbon * polar * fres * shimmer * (0.16 + 0.30 * g.params.y);
+    }
     return vec4<f32>(col * fres * g.params.x, 1.0);
 }

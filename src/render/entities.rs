@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use crate::sim::{Bot, BotState, GameSim, GameStatus, Redirect, SkillKind, TrapState};
 use crate::voxel::mesher::MeshVertex;
-use crate::voxel::{surface_pos_for, sphere_to_tile, tile_normal, TileCoord, UndergroundCell, World, LAYER_H, PLANET_R};
+use crate::voxel::{surface_pos_for, sphere_to_tile, tile_normal, PlanetTheme, TileCoord, UndergroundCell, World, LAYER_H, PLANET_R};
 
 use super::models::ModelId;
 
@@ -249,9 +249,63 @@ fn portal_sparks(world: &World, tile: TileCoord, color: [f32; 3], phase: f32) ->
     }).collect()
 }
 
-pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u64, Redirect>, selected_id: u64, frame_alpha: f32) -> SceneInstances {
+fn particle_hash(tile: TileCoord, mote: usize) -> f32 {
+    let n = (tile.index() as u32).wrapping_mul(17) ^ (mote as u32 + 1).wrapping_mul(101);
+    ((n as f32 * 0.0001 + 0.37).sin() * 0.5 + 0.5).clamp(0.0, 1.0)
+}
+
+fn ambient_particles(sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    let world = &sim.level.world;
+    let volcanic = world.theme == PlanetTheme::VolcanicIron;
+    let cryo = world.theme == PlanetTheme::FrozenAlpine;
+    if !volcanic && !cryo {
+        return Vec::new();
+    }
+    let pod_up = sim.level.pod_tile.normal();
+    let mut corridor: Vec<TileCoord> = sim.level.revealed.iter().copied()
+        .filter(|tile| tile.normal().dot(pod_up) > 0.998)
+        .collect();
+    corridor.sort_by_key(|tile| tile.index());
+    if corridor.is_empty() {
+        return Vec::new();
+    }
+    let time = sim.tick as f32 + frame_alpha;
+    (0..16).map(|mote| {
+        let tile = corridor[(mote * 11) % corridor.len()];
+        let a = particle_hash(tile, mote);
+        let b = particle_hash(tile, mote + 31);
+        let c = particle_hash(tile, mote + 67);
+        let phase = (time * (0.10 + a * 0.08) + b).fract();
+        let base = frame(world, tile, (1, 0), 0.0, 1.0);
+        let (offset, color) = if volcanic {
+            (Vec3::new((b - 0.5) * 0.45, 0.12 + phase * 1.25, (c - 0.5) * 0.45), [1.0, 0.32, 0.06])
+        } else {
+            (Vec3::new((phase - 0.5) * 1.4, 0.18 + a * 0.75 + (time + b).sin() * 0.10, (c - 0.5) * 0.7), [0.55, 0.85, 1.0])
+        };
+        let fade = (phase * std::f32::consts::PI).sin().max(0.15);
+        cube(base * Mat4::from_translation(offset) * Mat4::from_scale(Vec3::splat(0.025 + 0.018 * (1.0 - phase))),
+            color, 2.8 * fade)
+    }).collect()
+}
+
+fn bot_headlight(world: &World, bot: &Bot, frame_alpha: f32, sun: Vec3) -> Option<EInst> {
+    if bot.state != BotState::Marching {
+        return None;
+    }
+    let position = bot_position(world, bot, frame_alpha);
+    if bot.depth == 0 && position.normalize().dot(sun) >= 0.05 {
+        return None;
+    }
+    let base = frame_at(position, position.normalize(), bot.tile, bot.direction, 0.05, 1.0);
+    let color = if bot.depth > 0 { [0.55, 0.88, 1.0] } else { [1.0, 0.88, 0.65] };
+    Some(cube(base * Mat4::from_translation(Vec3::new(0.0, 0.20, 0.50))
+        * Mat4::from_scale(Vec3::new(0.14, 0.10, 0.07)), color, 4.0))
+}
+
+pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u64, Redirect>, selected_id: u64, frame_alpha: f32, sun: Vec3) -> SceneInstances {
     let mut out = SceneInstances { models: Vec::new(), cubes: Vec::new() };
     let world = &sim.level.world;
+    out.cubes.extend(ambient_particles(sim, frame_alpha));
     let revealed = |tile| sim.level.revealed.contains(&tile);
     out.model_glow(ModelId::DropPod, frame(world, sim.level.pod_tile, sim.level.initial_direction, 0.0, 1.0), [1.0, 0.75, 0.35], 0.6);
     if revealed(sim.level.ship_tile) {
@@ -287,6 +341,9 @@ pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u
             (bot_tint(bot.state), 0.5)
         };
         out.model_glow(id, frame_at(position, up, bot.tile, bot.direction, 0.05, 1.0), tint, glow);
+        if let Some(headlight) = bot_headlight(world, bot, frame_alpha, sun) {
+            out.cubes.push(headlight);
+        }
         let pose = match bot_animation(bot) {
             BotAnimation::Idle => 1.0,
             BotAnimation::Walk => 2.0,
@@ -477,5 +534,33 @@ mod tests {
         let later = scanner_pulse(&sim.level.world, &sim, 16)[0].model.w_axis.truncate();
         assert!(first.distance(later) > 0.01);
         assert!(scanner_pulse(&sim.level.world, &sim, 7).is_empty());
+    }
+
+    #[test]
+    fn biome_particles_are_bounded_deterministic_and_animated() {
+        for planet in [3, 4] {
+            let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(planet, 1));
+            let first = ambient_particles(&sim, 0.25);
+            assert_eq!(first.len(), 16);
+            assert_eq!(first, ambient_particles(&sim, 0.25));
+            sim.tick = 4;
+            assert!(first.iter().zip(ambient_particles(&sim, 0.25)).any(|(a, b)|
+                a.model.w_axis.truncate().distance(b.model.w_axis.truncate()) > 0.001));
+        }
+        let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        assert!(ambient_particles(&sim, 0.25).is_empty());
+    }
+
+    #[test]
+    fn marching_bots_emit_headlights_only_on_night_or_underground() {
+        let world = World::new(1);
+        let tile = TileCoord::new(Face::PosY, 20, 20);
+        let mut bot = Bot::new(0, tile, (1, 0), 7);
+        assert!(bot_headlight(&world, &bot, 0.0, Vec3::Y).is_none());
+        assert!(bot_headlight(&world, &bot, 0.0, Vec3::NEG_Y).is_some());
+        bot.depth = 2;
+        assert!(bot_headlight(&world, &bot, 0.0, Vec3::Y).is_some());
+        bot.state = BotState::Falling;
+        assert!(bot_headlight(&world, &bot, 0.0, Vec3::Y).is_none());
     }
 }
