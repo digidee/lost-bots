@@ -696,7 +696,7 @@ impl GameSim {
         }
         let old_h = bot.elev;
         let new_h = self.level.world.height(next);
-        if bot.depth == 0 && new_h > old_h.saturating_add(1) && !bot.is_climber() {
+        if bot.depth == 0 && new_h > old_h && !bot.is_climber() {
             bot.direction = (-bot.direction.1, bot.direction.0);
             self.put_bot(bot);
             return;
@@ -898,20 +898,36 @@ mod tests {
 
     #[test]
     fn flat_up_one_and_cliff_rules() {
+        let ledge = TileCoord::new(Face::PosY, 21, 20);
         let mut level = flat_level();
-        level.world.set_height(TileCoord::new(Face::PosY, 21, 20), 8);
-        let mut g = GameSim::new(level);
-        g.tick();
-        assert_eq!(g.bot(0).unwrap().elev, 8);
-        let mut level = flat_level();
-        level.world.set_height(TileCoord::new(Face::PosY, 21, 20), 9);
+        level.world.set_height(ledge, 8);
         let mut g = GameSim::new(level);
         g.tick();
         assert_eq!(g.bot(0).unwrap().direction, NORTH);
+        assert_eq!(g.bot(0).unwrap().elev, 7);
+
+        let mut level = flat_level();
+        level.world.set_height(ledge, 9);
+        let mut g = GameSim::new(level);
+        g.tick();
+        assert_eq!(g.bot(0).unwrap().direction, NORTH);
+        assert_eq!(g.bot(0).unwrap().elev, 7);
+
+        let mut level = flat_level();
+        level.world.set_height(ledge, 9);
+        let mut g = GameSim::new(level);
         assert!(g.assign_skill(0, SkillKind::Climber));
-        g.bots[0].direction = EAST;
         g.tick();
         assert_eq!(g.bot(0).unwrap().elev, 9);
+
+        let mut level = flat_level();
+        level.world.set_height(ledge, 9);
+        let mut g = GameSim::new(level);
+        g.bots.push(Bot::new(1, g.level.pod_tile, EAST, 7));
+        assert!(g.assign_skill(0, SkillKind::Basher));
+        g.tick();
+        assert_eq!(g.level.world.height(ledge), 7);
+        assert!(g.bots.iter().all(|bot| bot.tile == ledge && bot.elev == 7));
     }
 
     #[test]

@@ -80,6 +80,32 @@ impl AutoSolver {
             };
             let state = (bot.tile, bot.direction);
             let Some(&action) = self.actions.get(&state) else {
+                let on_route = self
+                    .route
+                    .as_ref()
+                    .is_some_and(|route| route.contains(&state));
+                if on_route {
+                    let (next, _) =
+                        step_tile_with_dir(bot.tile, bot.direction.0, bot.direction.1);
+                    let closed_gate = sim
+                        .level
+                        .gates
+                        .iter()
+                        .any(|gate| gate.barrier == next && !gate.open);
+                    let hazard = sim.level.world.is_water(next)
+                        || matches!(sim.level.world.surface_block(next), Block::Lava);
+                    let old_height = sim.level.world.height(bot.tile);
+                    let new_height = sim.level.world.height(next);
+                    if !closed_gate && !hazard {
+                        if new_height > old_height && !bot.skills.contains(&SkillKind::Basher) {
+                            sim.assign_skill(id, SkillKind::Basher);
+                        } else if old_height > new_height + SAFE_DROP
+                            && !bot.skills.contains(&SkillKind::Builder)
+                        {
+                            sim.assign_skill(id, SkillKind::Builder);
+                        }
+                    }
+                }
                 continue;
             };
             match action {
@@ -127,7 +153,7 @@ impl AutoSolver {
                         let new_height = sim.level.world.height(next);
                         let hazard = sim.level.world.is_water(next)
                             || matches!(sim.level.world.surface_block(next), Block::Lava);
-                        let wall = new_height > old_height.saturating_add(1);
+                        let wall = new_height > old_height;
                         let dangerous_drop =
                             old_height > new_height && old_height - new_height > SAFE_DROP;
                         let needed = match skill {
@@ -204,6 +230,7 @@ impl std::fmt::Display for AutoSolver {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct SearchState {
     state: State,
+    elev: u8,
     // Blocker, Builder, Basher, Floater. Skills owned by earlier bots are not
     // implicitly shared: every permanent action in the plan has a charge.
     remaining: [u8; 4],
@@ -236,6 +263,7 @@ fn plan(level: &Level, start: State) -> (Option<Vec<State>>, BTreeMap<State, Sol
     }
     let initial = SearchState {
         state: start,
+        elev: level.world.height(start.0),
         remaining,
         gates_open: 0,
     };
@@ -263,7 +291,12 @@ fn plan(level: &Level, start: State) -> (Option<Vec<State>>, BTreeMap<State, Sol
             gate.barrier == overshoot && current.gates_open & (1 << index) == 0
         });
         if !overshoot_blocked_by_gate {
-            let fix_skill = overshoot_fix_skill(level, tile, overshoot, current.remaining);
+            let fix_skill = overshoot_fix_skill(
+                level,
+                overshoot,
+                current.elev,
+                current.remaining,
+            );
             for redirect in [Redirect::Left, Redirect::Right, Redirect::Reverse] {
                 if current.remaining[0] == 0 {
                     break;
@@ -307,11 +340,11 @@ fn plan(level: &Level, start: State) -> (Option<Vec<State>>, BTreeMap<State, Sol
             continue;
         }
         let next_tile = teleport_exit(level, raw_next);
-        let old_height = level.world.height(tile);
+        let old_height = current.elev;
         let new_height = level.world.height(raw_next);
         let hazard = level.world.is_water(raw_next)
             || matches!(level.world.surface_block(raw_next), Block::Lava);
-        let wall = new_height > old_height.saturating_add(1);
+        let wall = new_height > old_height;
         let dangerous_drop = old_height > new_height && old_height - new_height > SAFE_DROP;
 
         let skill = if wall && !hazard && current.remaining[2] > 0 {
@@ -335,6 +368,13 @@ fn plan(level: &Level, start: State) -> (Option<Vec<State>>, BTreeMap<State, Sol
         };
         let mut next = current;
         next.state = (next_tile, next_direction);
+        if next_tile != raw_next {
+            next.elev = level.world.height(next_tile);
+        } else if skill == SkillKind::Basher || skill == SkillKind::Builder {
+            next.elev = old_height;
+        } else {
+            next.elev = new_height;
+        }
         for (index, gate) in level.gates.iter().enumerate() {
             if raw_next == gate.plate {
                 next.gates_open |= 1 << index;
@@ -350,7 +390,7 @@ fn plan(level: &Level, start: State) -> (Option<Vec<State>>, BTreeMap<State, Sol
             &mut heap,
             current,
             next,
-            cost.saturating_add(if action.is_some() { 11 } else { 10 }),
+            cost.saturating_add(if action.is_some() { 24 } else { 10 }),
             action,
         );
     }
@@ -377,7 +417,12 @@ fn plan(level: &Level, start: State) -> (Option<Vec<State>>, BTreeMap<State, Sol
             actions.insert(action_state, action);
             if let SolverAction::Redirect { tile, in_dir, .. } = action {
                 let (overshoot, _) = step_tile_with_dir(tile, in_dir.0, in_dir.1);
-                if let Ok(Some(skill)) = overshoot_fix_skill(level, tile, overshoot, previous.remaining) {
+                if let Ok(Some(skill)) = overshoot_fix_skill(
+                    level,
+                    overshoot,
+                    previous.elev,
+                    previous.remaining,
+                ) {
                     actions.insert((tile, in_dir), SolverAction::Skill { tile, skill });
                 }
             }
@@ -397,15 +442,14 @@ fn heuristic(level: &Level, tile: TileCoord) -> u32 {
 
 fn overshoot_fix_skill(
     level: &Level,
-    tile: TileCoord,
     overshoot: TileCoord,
+    old_height: u8,
     remaining: [u8; 4],
 ) -> Result<Option<SkillKind>, ()> {
-    let old_height = level.world.height(tile);
     let new_height = level.world.height(overshoot);
     let hazard = level.world.is_water(overshoot)
         || matches!(level.world.surface_block(overshoot), Block::Lava);
-    let wall = new_height > old_height.saturating_add(1);
+    let wall = new_height > old_height;
     let drop = old_height > new_height && old_height - new_height > SAFE_DROP;
     if !hazard && !wall && !drop {
         Ok(None)

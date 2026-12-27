@@ -482,7 +482,7 @@ pub fn verify_level_solvability(level: &Level) -> bool {
             let hazard = level.world.is_water(next)
                 || matches!(level.world.surface_block(next), Block::Lava);
             if !hazard {
-                if to_h > from_h + 1 {
+                if to_h > from_h {
                     if state.remaining[skill_index(SkillKind::Climber)] > 0 {
                         enqueue(State { tile: next, ..spend(state, SkillKind::Climber) });
                     } else if state.remaining[skill_index(SkillKind::Basher)] > 0 {
