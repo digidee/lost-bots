@@ -18,6 +18,8 @@ pub const DROP_POD_INTERVAL_TICKS: u32 = 2 * TICKS_PER_SECOND;
 pub const SAFE_DROP: u8 = 3;
 pub const FOG_RADIUS: u32 = 4;
 pub const SCANNER_WARM_RADIUS: u32 = 24;
+pub const BOMB_DURATION_TICKS: u32 = 12;
+pub const PROGRESS_PATH: &str = "saves/progress.json";
 
 pub const NORTH: (i32, i32) = (0, 1);
 pub const EAST: (i32, i32) = (1, 0);
@@ -58,16 +60,18 @@ pub enum SkillKind {
     Digger,
     Climber,
     Floater,
+    Bomber,
 }
 
 impl SkillKind {
-    pub const ALL: [SkillKind; 6] = [
+    pub const ALL: [SkillKind; 7] = [
         SkillKind::Blocker,
         SkillKind::Builder,
         SkillKind::Basher,
         SkillKind::Digger,
         SkillKind::Climber,
         SkillKind::Floater,
+        SkillKind::Bomber,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -77,6 +81,7 @@ impl SkillKind {
             Self::Digger => "Digger",
             Self::Climber => "Climber",
             Self::Floater => "Floater",
+            Self::Bomber => "Bomber",
         }
     }
 }
@@ -144,6 +149,7 @@ pub struct Bot {
     pub fall_ticks: u8,
     pub state: BotState,
     pub skills: HashSet<SkillKind>,
+    pub bomb_ticks: Option<u32>,
 }
 
 impl Bot {
@@ -160,6 +166,7 @@ impl Bot {
             fall_ticks: 0,
             state: BotState::Marching,
             skills: HashSet::new(),
+            bomb_ticks: None,
         }
     }
     pub fn alive(&self) -> bool {
@@ -185,6 +192,7 @@ pub struct Level {
     pub skill_charges: HashMap<SkillKind, u32>,
     pub scanner_charges: u32,
     pub traps: HashMap<TileCoord, Trap>,
+    pub teleporters: Vec<(TileCoord, TileCoord)>,
     pub revealed: HashSet<TileCoord>,
     pub built_tiles: HashSet<TileCoord>,
     pub tunnel_tiles: HashSet<TileCoord>,
@@ -226,6 +234,54 @@ pub enum GameStatus {
     Running,
     Won,
     Lost,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanetBest {
+    pub stars: u8,
+    pub saved: usize,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Progress {
+    planets: std::collections::BTreeMap<String, PlanetBest>,
+}
+
+impl Progress {
+    pub fn load() -> Self {
+        Self::load_from(std::path::Path::new(PROGRESS_PATH))
+    }
+
+    fn load_from(path: &std::path::Path) -> Self {
+        std::fs::read(path)
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn best(&self, planet: u32) -> PlanetBest {
+        self.planets.get(&planet.to_string()).copied().unwrap_or_default()
+    }
+
+    pub fn record_win(&mut self, planet: u32, stars: u8, saved: usize) {
+        self.record_win_to(planet, stars, saved, std::path::Path::new(PROGRESS_PATH));
+    }
+
+    fn record_win_to(&mut self, planet: u32, stars: u8, saved: usize, path: &std::path::Path) {
+        let best = self.planets.entry(planet.to_string()).or_default();
+        best.stars = best.stars.max(stars.min(3));
+        best.saved = best.saved.max(saved);
+        self.save_to(path);
+    }
+
+    fn save_to(&self, path: &std::path::Path) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(data) = serde_json::to_vec(self) {
+            let _ = std::fs::write(path, data);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -332,6 +388,9 @@ impl GameSim {
             return false;
         }
         bot.skills.insert(skill);
+        if skill == SkillKind::Bomber {
+            bot.bomb_ticks = Some(BOMB_DURATION_TICKS);
+        }
         let (tile, direction, depth) = (bot.tile, bot.direction, bot.depth);
         if let Some(left) = self.level.skill_charges.get_mut(&skill) {
             *left -= 1;
@@ -469,10 +528,54 @@ impl GameSim {
         }
     }
 
+    fn move_step(&self, tile: TileCoord, depth: u8) -> f32 {
+        if depth == 0 && matches!(self.level.world.surface_block(tile), Block::Ice | Block::Snow) {
+            0.50
+        } else {
+            0.25
+        }
+    }
+
+    fn detonate(&mut self, id: u64, mut bot: Bot) {
+        let center = bot.tile;
+        let target = bot.elev.min(7);
+        let mut affected = vec![center];
+        for dir in CARDINALS {
+            affected.push(step_tile_with_dir(center, dir.0, dir.1).0);
+        }
+        for tile in &affected {
+            if self.level.world.height(*tile) > target {
+                self.level.world.set_height(*tile, target);
+            }
+            self.level.traps.remove(tile);
+        }
+        self.level.world.underground.overrides.insert((center, 1), UndergroundCell::Tunnel);
+        self.level.world.mark_dirty(center);
+        self.level.tunnel_tiles.insert(center);
+        for other in &mut self.bots {
+            if other.alive() && affected.contains(&other.tile) {
+                other.elev = self.level.world.height(other.tile);
+                other.skills.remove(&SkillKind::Blocker);
+                self.redirects.remove(&other.id);
+            }
+        }
+        bot.state = BotState::Splatted;
+        bot.bomb_ticks = None;
+        self.put_bot(bot);
+        self.redirects.remove(&id);
+    }
+
     fn tick_bot(&mut self, id: u64) {
         let Some(mut bot) = self.bots.iter().find(|b| b.id == id).cloned() else {
             return;
         };
+        if let Some(remaining) = bot.bomb_ticks {
+            if remaining <= 1 {
+                self.detonate(id, bot);
+                return;
+            }
+            bot.bomb_ticks = Some(remaining - 1);
+        }
         if bot.state == BotState::Falling {
             bot.fall_ticks = bot.fall_ticks.saturating_sub(1);
             bot.move_progress = (bot.move_progress + 0.25).min(1.0);
@@ -494,7 +597,8 @@ impl GameSim {
         // A logical tile is reserved immediately, while the renderer receives
         // four interpolation steps from prev_tile to tile.
         if bot.move_progress > 0.0 && bot.move_progress < 1.0 {
-            bot.move_progress = (bot.move_progress + 0.25).min(1.0);
+            let step = self.move_step(bot.tile, bot.depth);
+            bot.move_progress = (bot.move_progress + step).min(1.0);
             self.put_bot(bot);
             return;
         }
@@ -543,22 +647,31 @@ impl GameSim {
         bot.tile = next;
         bot.direction = next_dir;
         bot.elev = new_h;
-        bot.move_progress = 0.25;
-        if bot.depth == 0 && old_h > new_h && old_h - new_h > SAFE_DROP && !bot.is_floater() {
+        let step = self.move_step(next, bot.depth);
+        bot.move_progress = step;
+        if bot.depth == 0
+            && let Some((_, exit)) = self.level.teleporters.iter().find(|(entry, _)| *entry == next)
+        {
+            bot.tile = *exit;
+            bot.prev_tile = *exit;
+            bot.elev = self.level.world.height(*exit);
+            self.level.reveal_around(*exit, FOG_RADIUS);
+        }
+        if bot.depth == 0 && old_h > bot.elev && old_h - bot.elev > SAFE_DROP && !bot.is_floater() {
             bot.state = BotState::Falling;
-            bot.fall_distance = old_h - new_h;
+            bot.fall_distance = old_h - bot.elev;
             bot.fall_ticks = bot.fall_distance;
-        } else if bot.depth == 0 && (self.level.world.is_water(next)
-            || matches!(self.level.world.surface_block(next), Block::Lava)
-            || self.level.trap_active(next, self.tick))
+        } else if bot.depth == 0 && (self.level.world.is_water(bot.tile)
+            || matches!(self.level.world.surface_block(bot.tile), Block::Lava)
+            || self.level.trap_active(bot.tile, self.tick))
         {
             bot.state = BotState::LostToHazard;
-        } else if bot.depth == 0 && next == self.level.ship_tile {
+        } else if bot.depth == 0 && bot.tile == self.level.ship_tile {
             bot.state = BotState::Rescued;
             self.saved += 1;
         }
+        self.level.reveal_around(bot.tile, FOG_RADIUS);
         self.put_bot(bot);
-        self.level.reveal_around(next, FOG_RADIUS);
     }
 
     fn put_bot(&mut self, bot: Bot) {
@@ -650,6 +763,7 @@ mod tests {
             skill_charges: SkillKind::ALL.into_iter().map(|s| (s, 5)).collect(),
             scanner_charges: 5,
             traps: HashMap::new(),
+            teleporters: Vec::new(),
             revealed: HashSet::new(),
             built_tiles: HashSet::new(),
             tunnel_tiles: HashSet::new(),
@@ -892,6 +1006,87 @@ mod tests {
         assert_eq!(g.level.scanner_charges, 4);
         g.level.scanner_charges = 0;
         assert!(g.ping().is_none());
+    }
+
+    #[test]
+    fn bomber_counts_down_carves_and_clears_blast_tiles() {
+        let mut level = flat_level();
+        level.drop_count = 1;
+        let center = level.pod_tile;
+        let mut affected = vec![center];
+        for dir in CARDINALS {
+            affected.push(step_tile_with_dir(center, dir.0, dir.1).0);
+        }
+        for tile in &affected {
+            level.world.set_height(*tile, 10);
+            level.traps.insert(*tile, Trap { hazard: Hazard::Spike, period: 4, active_ticks: 1, offset: 0 });
+        }
+        let mut g = GameSim::new(level);
+        g.bots.push(Bot::new(1, affected[1], EAST, 7));
+        assert!(g.assign_skill(0, SkillKind::Blocker));
+        assert!(g.assign_skill(0, SkillKind::Bomber));
+        assert!(g.assign_skill(1, SkillKind::Blocker));
+        for _ in 0..11 {
+            g.tick();
+        }
+        assert_eq!(g.bot(0).unwrap().bomb_ticks, Some(1));
+        g.tick();
+        assert_eq!(g.bot(0).unwrap().state, BotState::Splatted);
+        assert!(affected.iter().all(|tile| g.level.world.height(*tile) == 7));
+        assert!(g.level.traps.is_empty());
+        assert!(!g.bot(1).unwrap().skills.contains(&SkillKind::Blocker));
+        assert!(matches!(g.level.world.underground_cell(center, 1), UndergroundCell::Tunnel));
+    }
+
+    #[test]
+    fn teleporters_warp_reveal_and_do_not_chain_within_a_tick() {
+        let mut level = flat_level();
+        level.drop_count = 1;
+        let entry = TileCoord::new(Face::PosY, 21, 20);
+        let exit = TileCoord::new(Face::PosY, 30, 30);
+        let chained = TileCoord::new(Face::PosY, 33, 33);
+        level.teleporters = vec![(entry, exit), (exit, chained)];
+        let mut g = GameSim::new(level);
+        assert!(!g.level.revealed.contains(&exit));
+        g.tick();
+        assert_eq!(g.bot(0).unwrap().tile, exit);
+        assert_eq!(g.bot(0).unwrap().prev_tile, exit);
+        assert!(g.level.revealed.contains(&exit));
+        assert_ne!(g.bot(0).unwrap().tile, chained);
+        for _ in 0..4 {
+            g.tick();
+        }
+        assert_eq!(g.bot(0).unwrap().tile, TileCoord::new(Face::PosY, 31, 30));
+    }
+
+    #[test]
+    fn frozen_alpine_snow_and_ice_use_double_movement_steps() {
+        for block in [Block::Ice, Block::Snow] {
+            let mut level = flat_level();
+            let next = TileCoord::new(Face::PosY, 21, 20);
+            level.world.overlay.insert(next, block);
+            let mut g = GameSim::new(level);
+            g.tick();
+            assert_eq!(g.bot(0).unwrap().move_progress, 0.50);
+        }
+    }
+
+    #[test]
+    fn trap_states_and_victory_star_thresholds() {
+        let trap = Trap { hazard: Hazard::Spike, period: 4, active_ticks: 1, offset: 0 };
+        assert_eq!(trap.state(0), TrapState::Active);
+        assert_eq!(trap.state(1), TrapState::Safe);
+        assert_eq!(trap.state(3), TrapState::Warning);
+
+        let mut g = sim();
+        g.saved = 1;
+        g.tick = 150;
+        assert_eq!(g.victory_stars(), 1);
+        g.tick = 100;
+        assert_eq!(g.victory_stars(), 2);
+        g.saved = 5;
+        g.tick = 90;
+        assert_eq!(g.victory_stars(), 3);
     }
 
     #[test]

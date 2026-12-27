@@ -192,7 +192,13 @@ pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u
             else if bot.skills.contains(&SkillKind::Floater) { ModelId::BotHauler }
             else if bot.skills.contains(&SkillKind::Climber) { ModelId::BotResearcher }
             else { ModelId::BotMiner };
-        out.model_glow(id, frame_at(position, up, bot.tile, bot.direction, 0.05, 1.0), bot_tint(bot.state), 0.5);
+        let (tint, glow) = if bot.bomb_ticks.is_some() {
+            let pulse = 0.5 + 0.5 * (sim.tick as f32 * 2.4).sin();
+            ([1.0, 1.0 - 0.88 * pulse, 1.0 - 0.92 * pulse], 3.0 + pulse * 2.0)
+        } else {
+            (bot_tint(bot.state), 0.5)
+        };
+        out.model_glow(id, frame_at(position, up, bot.tile, bot.direction, 0.05, 1.0), tint, glow);
         if bot.id == selected_id {
             out.cubes.extend(selection_ring(position, bot));
         }
@@ -238,6 +244,15 @@ pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u
                 let matrix = frame(world, *tile, (1, 0), 0.25 + plume as f32 * 0.24, 0.14);
                 out.cubes.push(cube(matrix, tint, 3.0));
             }
+        }
+    }
+    for &(entry, exit) in &sim.level.teleporters {
+        let xray = world.cutaway_mode == crate::voxel::CutawayMode::CoreXRay;
+        if revealed(entry) || xray {
+            out.model_glow(ModelId::TidalBeacon, frame(world, entry, (1, 0), 0.0, 0.75), [0.15, 0.95, 1.0], 3.0);
+        }
+        if revealed(exit) || xray {
+            out.model_glow(ModelId::TidalBeacon, frame(world, exit, (1, 0), 0.0, 0.75), [1.0, 0.25, 0.95], 3.0);
         }
     }
     out.cubes.extend(scanner_pulse(world, sim, scanner_until_tick));

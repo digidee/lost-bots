@@ -10,6 +10,7 @@ pub enum HudAction {
     Scanner,
     Cutaway,
     Redirect(Redirect),
+    PrevPlanet,
     NextPlanet,
     Retry,
 }
@@ -22,11 +23,12 @@ pub struct Hud {
     pub speed: f32,
     pub cutaway: &'static str,
     pub planet: u32,
+    pub best_stars: u8,
 }
 
 impl Default for Hud {
     fn default() -> Self {
-        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", planet: 1 }
+        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", planet: 1, best_stars: 0 }
     }
 }
 
@@ -52,7 +54,11 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             ui.label(RichText::new("LOST BOTS").strong());
             let seconds = sim.time_left_ticks() / 4;
             let out = sim.bots.iter().filter(|bot| matches!(bot.state, BotState::Splatted | BotState::LostToHazard)).count();
-            ui.label(format!("Planet #{} | {} | TIME {:02}:{:02} | SAVED {}/{} | OUT {} | TOTAL {}", hud.planet, sim.level.world.theme.name(), seconds / 60, seconds % 60, sim.saved, sim.level.quota, out, sim.spawned));
+            if ui.add_enabled(hud.planet > 1, egui::Button::new("<")).clicked() { actions.push(HudAction::PrevPlanet); }
+            ui.label(format!("Planet #{}", hud.planet));
+            button(ui, ">", HudAction::NextPlanet, &mut actions);
+            if hud.best_stars > 0 { ui.label(format!("BEST {}", "*".repeat(hud.best_stars as usize))); }
+            ui.label(format!("{} | TIME {:02}:{:02} | SAVED {}/{} | OUT {} | TOTAL {}", sim.level.world.theme.name(), seconds / 60, seconds % 60, sim.saved, sim.level.quota, out, sim.spawned));
             ui.label(format!("SPEED {:.1}x CUTAWAY {}", hud.speed, hud.cutaway));
             for (label, speed) in [("||", 0.0), ("/10", 0.1), ("-", 0.5), ("1x", 1.0), ("+", 2.0), ("x10", 10.0)] {
                 button(ui, label, HudAction::Speed(speed), &mut actions);

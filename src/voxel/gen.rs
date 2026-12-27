@@ -214,6 +214,16 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
     world.set_height(wall, 10);
     let drop = route[((length * 3) / 4).min(length - 2)];
     world.set_height(drop, 3);
+    let teleporters = if planet >= 2 {
+        let pair = (route[4], route[length - 3]);
+        for tile in [pair.0, pair.1] {
+            world.set_height(tile, 7);
+            world.overlay.remove(&tile);
+        }
+        vec![pair]
+    } else {
+        Vec::new()
+    };
 
     let trap_count = rng.range(2, 4) as usize;
     let mut traps = HashMap::new();
@@ -250,7 +260,12 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
 
     let mut skill_charges = HashMap::new();
     for skill in SkillKind::ALL {
-        skill_charges.insert(skill, if matches!(skill, SkillKind::Blocker) { 2 } else { 4 });
+        let charges = match skill {
+            SkillKind::Blocker | SkillKind::Bomber => 2,
+            SkillKind::Builder if matches!(theme, PlanetTheme::Archipelago | PlanetTheme::VolcanicIron) => 6,
+            _ => 4,
+        };
+        skill_charges.insert(skill, charges);
     }
     Level {
         world,
@@ -263,6 +278,7 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
         skill_charges,
         scanner_charges: 5,
         traps,
+        teleporters,
         revealed: HashSet::new(),
         built_tiles: HashSet::new(),
         tunnel_tiles: HashSet::new(),
@@ -280,7 +296,7 @@ pub fn verify_level_solvability(level: &Level) -> bool {
     struct State {
         tile: TileCoord,
         depth: u8,
-        remaining: [u8; 6],
+        remaining: [u8; 7],
         owned: u8,
         cost: u32,
     }
@@ -293,13 +309,14 @@ pub fn verify_level_solvability(level: &Level) -> bool {
             SkillKind::Digger => 3,
             SkillKind::Climber => 4,
             SkillKind::Floater => 5,
+            SkillKind::Bomber => 6,
         }
     }
 
     let mut initial = State {
         tile: level.pod_tile,
         depth: 0,
-        remaining: [0; 6],
+        remaining: [0; 7],
         owned: 0,
         cost: 0,
     };
@@ -465,6 +482,16 @@ mod tests {
             level.world.set_height(step_tile_with_dir(pod, dir.0, dir.1).0, 14);
         }
         assert!(verify_level_solvability(&level));
+    }
+
+    #[test]
+    fn hundred_seed_solvability_soak() {
+        for planet in 1..=20 {
+            for seed in 0..5 {
+                let level = generate_level(planet, seed);
+                assert!(verify_level_solvability(&level), "planet {planet}, seed {seed}");
+            }
+        }
     }
 
     #[test]

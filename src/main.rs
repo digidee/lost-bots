@@ -53,6 +53,7 @@ struct State {
     sim: GameSim,
     camera: OrbitCamera,
     hud: Hud,
+    progress: sim::Progress,
     audio: Option<Audio>,
     config: Config,
     egui_input: egui::RawInput,
@@ -90,7 +91,7 @@ impl State {
         let level = generate_level(config.planet, config.seed);
         let mut camera = OrbitCamera::default();
         camera.set_focus_dir(voxel::tile_normal(level.pod_tile));
-        Self { window, gpu, renderer, sim: GameSim::new(level), camera, hud: Hud::default(), audio: Audio::new(), config,
+        Self { window, gpu, renderer, sim: GameSim::new(level), camera, hud: Hud::default(), progress: sim::Progress::load(), audio: Audio::new(), config,
             redirects: Default::default(), selected: 0, scanner_until: 0, accumulator: 0.0, previous: Instant::now(), egui_input: Default::default(),
             last_cursor_pos: egui::Pos2::ZERO, drag: None, lmb_press: None, lmb_dragged: false, keys: Default::default(), status_sounded: false, last_saved: 0, last_spawned: 1, last_dead: 0 }
     }
@@ -134,6 +135,10 @@ impl State {
                 self.sim.set_blocker_redirect(self.selected, redirect);
                 self.redirects.insert(self.selected, redirect);
             }
+            HudAction::PrevPlanet => {
+                self.config.planet = self.config.planet.saturating_sub(1).max(1);
+                self.reset(false);
+            }
             HudAction::NextPlanet => self.reset(true),
             HudAction::Retry => self.reset(false),
         }
@@ -143,7 +148,7 @@ impl State {
 
     fn key(&mut self, key: KeyCode) {
         match key {
-            KeyCode::Digit1 | KeyCode::Digit2 | KeyCode::Digit3 | KeyCode::Digit4 | KeyCode::Digit5 | KeyCode::Digit6 => {
+            KeyCode::Digit1 | KeyCode::Digit2 | KeyCode::Digit3 | KeyCode::Digit4 | KeyCode::Digit5 | KeyCode::Digit6 | KeyCode::Digit7 => {
                 let index = (key as u8 - KeyCode::Digit1 as u8) as usize;
                 if let Some(skill) = SkillKind::ALL.get(index) { self.action(HudAction::Skill(*skill)); }
             }
@@ -211,6 +216,9 @@ impl State {
         let dead = self.sim.bots.iter().filter(|b| !b.alive()).count();
         if dead > self.last_dead { self.sound(Sound::Hazard); self.last_dead = dead; }
         if !self.status_sounded && self.sim.status != GameStatus::Running {
+            if self.sim.status == GameStatus::Won {
+                self.progress.record_win(self.config.planet, self.sim.victory_stars(), self.sim.saved);
+            }
             self.sound(if self.sim.status == GameStatus::Won { Sound::Win } else { Sound::Loss });
             self.status_sounded = true;
         }
@@ -309,6 +317,7 @@ impl ApplicationHandler for State {
                 let raw = egui_ctx.run_ui(input, |ui| {
                     self.hud.selected_id = self.selected;
                     self.hud.planet = self.config.planet;
+                    self.hud.best_stars = self.progress.best(self.config.planet).stars;
                     self.hud.speed = self.config.speed;
                     self.hud.cutaway = match self.sim.level.world.cutaway_mode { crate::voxel::CutawayMode::Off => "OFF", crate::voxel::CutawayMode::Crust => "CRUST", crate::voxel::CutawayMode::Mantle => "MANTLE", crate::voxel::CutawayMode::CoreXRay => "X-RAY" };
                     let actions = render::hud::draw(ui, &self.sim, &mut self.hud);

@@ -434,12 +434,13 @@ mod tests {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))),
                     ..Default::default()
                 };
-                raw = Some(renderer.egui_ctx.clone().run_ui(input, |ui| { let _ = hud::draw(ui, &sim, &mut hud); }));
+                let out = renderer.egui_ctx.clone().run_ui(input, |ui| { let _ = hud::draw(ui, &sim, &mut hud); });
+                for (id, deltas) in &out.textures_delta.set {
+                    for delta in deltas { renderer.egui_renderer.update_texture(&gpu.device, &gpu.queue, *id, delta); }
+                }
+                raw = Some(out);
             }
             let raw = raw.unwrap();
-            for (id, deltas) in &raw.textures_delta.set {
-                for delta in deltas { renderer.egui_renderer.update_texture(&gpu.device, &gpu.queue, *id, delta); }
-            }
             let jobs = renderer.egui_ctx.tessellate(raw.shapes, 1.0);
             let desc = egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: 1.0 };
             let until = sim.tick + 16;

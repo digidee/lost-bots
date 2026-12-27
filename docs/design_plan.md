@@ -38,16 +38,15 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 
 ---
 
-## Phase 2: Puzzle Variety, Polish & Visual Telemetry
+## Phase 2: Puzzle Variety, Polish & Visual Telemetry (Completed)
 
-- **Planet Progression Curve**: Distinct biome modifiers (Volcanic lava tides, Cryo slick ice slides, Canyon multi-tier cliffs, Cavernous subterranean mazes) with tuned per-planet skill budgets and par times.
-- **Enhanced Visual Feedback**: 3D skill assignment previews, bot state silhouettes/color-coded helmets, Blocker redirect direction cycling on click, Scanner Ping expanding surface ring + warm/cold compass arc, and particle/sound polish on bash/dig/build/rescue.
-- **Replay & Undo Convenience**: Fast planet restart (`R`), camera focus hotkeys (Drop Pod, active bot group, Spaceship once revealed), and local best-time / stars persistence.
+- **Planet Progression Curve**: Distinct biome modifiers (`Terran`, `Oceanic`, `Cryo` 2x ice/snow slide speed, `Volcanic` lava oceans + extra `Builder` charges, `Arid`) with `< Planet #N >` HUD switcher and persistent per-planet best stars (`saves/progress.json`).
+- **Enhanced Visual Feedback**: Full-globe 3D FBM terrain with 4-corner vertex AO & multi-strata cliffs, smooth bilinear/feathered fog-of-war, Fresnel atmospheric rim halo & drifting clouds, primary mouse button (LMB) drag-to-orbit with click-to-assign threshold, selected-bot golden ring, 3-state trap warning telegraphing, Builder bridge/ramp + tunnel arch props, Scanner Ping directional beacon, and CoreXRay underground tunnel glow.
+- **Headless Visual QA & Replay**: 4-view 1280x720 headless GPU QA capture (`surface`, `globe`, `xray`, `volcanic`), fast restart (`R`), and camera focus hotkeys (`F` pod, `C` bot, `V` ship, `G` globe).
 
 ---
 
-## Phase 3: Advanced Lemmings Mechanics & Custom Challenges
+## Phase 3: Advanced Lemmings Mechanics & Custom Challenges (In Progress)
 
-- **Additional Skills & Hazards**: Bomber (timed blast), Miner (diagonal bore), Teleporter Pads, Pressure Plates + Gates, and One-Way Walls.
-- **Daily Seed & Challenge Modes**: Fixed-seed daily planets, minimal-skill challenge scoring, and optional custom seed entry.
-- **Performance & Release Packaging**: Asset size audit, headless soak/solvability sweep across 100+ seeds, and clean standalone binary packaging.
+- **Implemented**: `[7] Bomber` timed crater blast (clears rock/traps/Blockers), linked cyan/magenta `Teleporter` pads on Planet #2+, 1–3 star victory ratings, and 100-seed headless solvability soak test (`47/47` release tests).
+- **Next**: Miner (diagonal bore), Pressure Plates + Gates, Daily Seed / custom seed UI, and release packaging.
