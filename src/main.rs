@@ -168,6 +168,9 @@ impl State {
             HudAction::Retry => self.reset(false),
             HudAction::ToggleAutoSolve => {
                 self.auto_solve = !self.auto_solve;
+                if self.auto_solve {
+                    self.solver.replan_from_sim(&self.sim);
+                }
                 self.camera.set_cinematic(self.auto_solve);
                 self.free_camera = false;
             }

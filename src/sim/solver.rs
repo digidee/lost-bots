@@ -64,7 +64,10 @@ pub struct AutoSolver {
 
 impl AutoSolver {
     pub fn new(level: &Level) -> Self {
-        let start = (level.pod_tile, level.initial_direction, 0);
+        Self::from_start(level, (level.pod_tile, level.initial_direction, 0))
+    }
+
+    fn from_start(level: &Level, start: State) -> Self {
         let policies = [
             (
                 "FAST",
@@ -157,6 +160,27 @@ impl AutoSolver {
             policy_name,
             status,
         }
+    }
+
+    pub fn replan_from_sim(&mut self, sim: &GameSim) {
+        let start = if sim.spawned < sim.level.drop_count as u64 {
+            (sim.level.pod_tile, sim.level.initial_direction, 0)
+        } else {
+            sim.bots
+                .iter()
+                .find(|bot| {
+                    bot.state == BotState::Marching
+                        && !bot.skills.contains(&SkillKind::Blocker)
+                })
+                .map(|bot| (bot.tile, bot.direction, bot.depth))
+                .unwrap_or((sim.level.pod_tile, sim.level.initial_direction, 0))
+        };
+        *self = Self::from_start(&sim.level, start);
+        self.status = if self.route.is_some() {
+            format!("AUTO[REPLAN/{}]: ROUTE READY", self.policy_name)
+        } else {
+            "AUTO: NO ROUTE".to_string()
+        };
     }
 
     fn from_plan(
@@ -568,7 +592,7 @@ fn plan_search(
         remaining[index] = level.charges(skill).min(u8::MAX as u32) as u8;
     }
     let initial = SearchState {
-        state: (start.0, start.1, 0),
+        state: start,
         elev: level.world.height(start.0),
         remaining,
         owned: 0,
@@ -1291,6 +1315,38 @@ mod tests {
         println!(
             "20-planet AI benchmark: runs={runs} total_saved={total_saved} total_lost={total_lost} avg_time_left_pct={avg_time_left_pct:.2}"
         );
+    }
+
+    #[test]
+    fn replan_from_sim_adapts_after_player_mutates_world_and_wins() {
+        let mut level = level();
+        let wall = TileCoord::new(Face::PosY, 21, 20);
+        level.world.set_height(wall, 12);
+        let mut sim = GameSim::new(level);
+        let mut solver = AutoSolver::new(&sim.level);
+        assert!(solver.actions().iter().any(|(_, _, _, action)| {
+            *action == SolverAction::Skill {
+                tile: sim.level.pod_tile,
+                skill: SkillKind::Basher,
+            }
+        }));
+
+        assert!(sim.assign_skill(0, SkillKind::Basher));
+        solver.replan_from_sim(&sim);
+
+        assert!(!solver.actions().iter().any(|(_, _, _, action)| {
+            matches!(action, SolverAction::Skill { skill: SkillKind::Basher, .. })
+        }));
+        assert!(solver.status().starts_with("AUTO[REPLAN/"));
+        assert!(solver.status().is_ascii());
+        for _ in 0..sim.level.time_limit_ticks {
+            if sim.status != crate::sim::GameStatus::Running {
+                break;
+            }
+            solver.step(&mut sim);
+            sim.tick();
+        }
+        assert_eq!(sim.status, crate::sim::GameStatus::Won);
     }
 
     #[test]
