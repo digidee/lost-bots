@@ -28,7 +28,7 @@ struct EInst {
     model : mat4x4<f32>,
     color : vec4<f32>,    // rgb base, a = glow strength
     emissive : vec4<f32>, // rgb emissive
-    anim : vec4<f32>,     // x = pose (0 none), y = phase in ticks/seconds
+    anim : vec4<f32>,     // x = pose (0 none, 1 idle .. 7 bomber), y = phase
 };
 
 @group(0) @binding(0) var<uniform> g : Global;
@@ -62,9 +62,10 @@ struct VSOut {
 // true 360° sphere (tile_frame: translation + Y->normal rotation).
 
 // Small, allocation-free skeletal-style deformation in each model's local
-// frame. The four authored bots share this silhouette-aware rig: opposed lower
-// limbs swing while walking, the tool arm leans during terrain skills, and the
-// whole shell tumbles when falling. No bones, CPU vertex writes, or allocations.
+// frame. The seven authored bot poses share this silhouette-aware rig: opposed
+// lower limbs swing while walking, role equipment moves during skills and
+// special actions, and the whole shell tumbles when falling. No bones, CPU
+// vertex writes, or allocations.
 struct LocalVertex {
     pos: vec3<f32>,
     normal: vec3<f32>,
@@ -99,12 +100,33 @@ fn animate_local(p: vec3<f32>, normal: vec3<f32>, pose: f32, phase: f32) -> Loca
         q.y = c * p.y - s * p.z;
         q.z = s * p.y + c * p.z;
         n = vec3<f32>(normal.x, c * normal.y - s * normal.z, s * normal.y + c * normal.z);
-    } else {
+    } else if (pose < 4.5) {
         let a = 0.35 + 0.25 * sin(phase * 5.0);
         let c = cos(a);
         let s = sin(a);
         q = vec3<f32>(c * p.x - s * p.y, s * p.x + c * p.y, p.z);
         n = vec3<f32>(c * normal.x - s * normal.y, s * normal.x + c * normal.y, normal.z);
+    } else if (pose < 5.5) {
+        if (abs(p.x) > 0.25 && p.y > 0.20) {
+            q.x = p.x + sign(p.x) * 0.014 * sin(phase * 4.5);
+        }
+        q.y = q.y + 0.006 * sin(phase * 4.5) * smoothstep(0.42, 0.55, p.y);
+    } else if (pose < 6.5) {
+        q.y = q.y + 0.03 * sin(phase * 6.0);
+        if (p.y > 0.50) {
+            let a = phase * 18.0;
+            let c = cos(a);
+            let s = sin(a);
+            q.x = c * p.x + s * p.z;
+            q.z = -s * p.x + c * p.z;
+            n = vec3<f32>(c * normal.x + s * normal.z, normal.y, -s * normal.x + c * normal.z);
+        }
+    } else {
+        if (p.z > 0.06 && p.y > 0.22) {
+            let swell = 1.0 + 0.06 * (0.5 + 0.5 * sin(phase * 16.0));
+            q = p * swell;
+        }
+        q.x = q.x + 0.012 * sin(phase * 28.0);
     }
     return LocalVertex(q, n);
 }

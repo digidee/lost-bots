@@ -23,7 +23,7 @@ pub struct EInst {
     pub model: Mat4,
     pub color: [f32; 4],
     pub emissive: [f32; 4],
-    /// x = bot pose (0 idle, 1 walk, 2 skill, 3 fall), y = animation phase.
+    /// x = bot pose (1 idle, 2 walk, 3 skill, 4 fall, 5 blocker, 6 floater, 7 bomber), y = animation phase.
     pub anim: [f32; 4],
 }
 
@@ -110,16 +110,36 @@ enum BotAnimation {
     Walk,
     Skill,
     Fall,
+    Blocker,
+    Floater,
+    Bomber,
 }
 
 fn bot_animation(bot: &Bot) -> BotAnimation {
+    if bot.bomb_ticks.is_some() {
+        return BotAnimation::Bomber;
+    }
+    if bot.state == BotState::Falling && bot.skills.contains(&SkillKind::Floater) {
+        return BotAnimation::Floater;
+    }
     match bot.state {
         BotState::Falling | BotState::Splatted | BotState::LostToHazard => BotAnimation::Fall,
-        BotState::Marching if [SkillKind::Builder, SkillKind::Basher, SkillKind::Digger, SkillKind::Climber]
-            .into_iter().any(|skill| bot.skills.contains(&skill)) => BotAnimation::Skill,
+        BotState::Marching if bot.skills.contains(&SkillKind::Blocker) => BotAnimation::Blocker,
+        BotState::Marching
+            if [
+                SkillKind::Builder,
+                SkillKind::Basher,
+                SkillKind::Digger,
+                SkillKind::Miner,
+                SkillKind::Climber,
+            ]
+            .into_iter()
+            .any(|skill| bot.skills.contains(&skill)) =>
+        {
+            BotAnimation::Skill
+        }
         BotState::Marching if bot.prev_tile != bot.tile => BotAnimation::Walk,
-        BotState::Marching => BotAnimation::Idle,
-        BotState::Rescued => BotAnimation::Idle,
+        BotState::Marching | BotState::Rescued => BotAnimation::Idle,
     }
 }
 
@@ -504,6 +524,9 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], scanner_until_tic
             BotAnimation::Walk => 2.0,
             BotAnimation::Skill => 3.0,
             BotAnimation::Fall => 4.0,
+            BotAnimation::Blocker => 5.0,
+            BotAnimation::Floater => 6.0,
+            BotAnimation::Bomber => 7.0,
         };
         out.models.last_mut().unwrap().1.anim = [pose, sim.tick as f32 / 4.0 + frame_alpha, 0.0, 0.0];
         if matches!(bot_animation(bot), BotAnimation::Skill) {
@@ -725,6 +748,16 @@ mod tests {
         assert_eq!(bot_animation(&bot), BotAnimation::Skill);
         bot.state = BotState::Falling;
         assert_eq!(bot_animation(&bot), BotAnimation::Fall);
+        bot.skills.clear();
+        bot.skills.insert(SkillKind::Floater);
+        assert_eq!(bot_animation(&bot), BotAnimation::Floater);
+        bot.state = BotState::Marching;
+        bot.prev_tile = tile;
+        bot.skills.clear();
+        bot.skills.insert(SkillKind::Blocker);
+        assert_eq!(bot_animation(&bot), BotAnimation::Blocker);
+        bot.bomb_ticks = Some(crate::sim::BOMB_DURATION_TICKS);
+        assert_eq!(bot_animation(&bot), BotAnimation::Bomber);
     }
 
     #[test]

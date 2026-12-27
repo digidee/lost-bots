@@ -70,3 +70,9 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - **Milestone 9 (Distinct Hero Bot Models)**: 4 new Blender hero bot `.glb` assets (`bot_blocker`, `bot_climber`, `bot_floater`, `bot_bomber`, 19 `.glb` models total: 98,589 verts / 165,888 tris) with dedicated skill-to-model mapping and close-up QA showcase.
 - **Milestone 10 (Temporal Raytracing Accumulation)**: Half-res history texture, `prev_view_proj` reprojection with anti-ghosting clamping, Interleaved Gradient Noise (IGN) jitter, and stripe-free bilinear emissive GI.
 - **Milestone 11 (Live AI Route Preview & 20-Planet Optimal Soak)**: `[T]` toggleable fog-safe cyan route preview waypoints, guarded Bomber trap-clearing for high-frequency traps, and 20-planet multi-seed fast-clear verification (`77/77` release tests passing, 0 clippy warnings, strictly ASCII HUD).
+
+---
+
+## Phase 5: Solar, Architectural & Role Animation Polish (Milestones 12–20, Completed)
+
+- Milestones 12–20 add solar terminator lighting modes, architectural hero GLBs and biome landmarks, multi-objective FAST/SAFE/THRIFTY AI with early exits and an underground Digger/Climber solver, linear-Z contact shadows with metallic raytracing, a tilted 3D Cassini ring system with nebula and moon, ocean bathymetry with holographic cutaway views, and seven role-specific procedural bot poses.
