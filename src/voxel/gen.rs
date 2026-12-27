@@ -52,12 +52,12 @@ fn value_noise(seed: u64, p: [f64; 3]) -> f64 {
     let s = f.map(|v| v * v * (3.0 - 2.0 * v));
     let mut value: f64 = 0.0;
     for dz in 0i32..=1 {
+        let wz = if dz == 0 { 1.0 - s[2] } else { s[2] };
         for dy in 0i32..=1 {
+            let wy = if dy == 0 { 1.0 - s[1] } else { s[1] };
             for dx in 0i32..=1 {
-                let weight: f64 = [dx, dy, dz]
-                    .map(|axis| if axis == 0 { 1.0 - s[axis as usize] } else { s[axis as usize] })
-                    .into_iter()
-                    .product();
+                let wx = if dx == 0 { 1.0 - s[0] } else { s[0] };
+                let weight = wx * wy * wz;
                 value += lattice_hash(seed, cell[0] + dx, cell[1] + dy, cell[2] + dz) * weight;
             }
         }
@@ -264,6 +264,8 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
         scanner_charges: 5,
         traps,
         revealed: HashSet::new(),
+        built_tiles: HashSet::new(),
+        tunnel_tiles: HashSet::new(),
         #[cfg(test)]
         route,
     }

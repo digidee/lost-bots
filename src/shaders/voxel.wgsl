@@ -205,18 +205,67 @@ fn fog_atlas_coord(dir : vec3<f32>) -> vec2<i32> {
     return vec2<i32>(face_i * 64 + tile_u, tile_v);
 }
 
-fn sample_fog_vis(wpos : vec3<f32>) -> f32 {
-    let coord = fog_atlas_coord(wpos);
-    let face_min = vec2<i32>(coord.x - coord.x % 64, 0);
-    let face_max = face_min + vec2<i32>(63, 63);
-    var sum = 0.0;
-    for (var dy = -1; dy <= 1; dy = dy + 1) {
-        for (var dx = -1; dx <= 1; dx = dx + 1) {
-            let sample_coord = clamp(coord + vec2<i32>(dx, dy), face_min, face_max);
-            sum = sum + textureLoad(fog_atlas, sample_coord, 0).r;
+fn fog_atlas_uv(dir : vec3<f32>) -> vec2<f32> {
+    let d = normalize(dir);
+    let ad = abs(d);
+    var face = 0.0;
+    var major = d.y;
+    var u_axis = vec3<f32>(0.0, 0.0, 1.0);
+    var v_axis = vec3<f32>(1.0, 0.0, 0.0);
+    if (ad.x >= ad.y && ad.x >= ad.z) {
+        major = d.x;
+        if (d.x > 0.0) {
+            face = 2.0;
+            u_axis = vec3<f32>(0.0, 1.0, 0.0);
+            v_axis = vec3<f32>(0.0, 0.0, 1.0);
+        } else {
+            face = 3.0;
+            u_axis = vec3<f32>(0.0, 0.0, 1.0);
+            v_axis = vec3<f32>(0.0, 1.0, 0.0);
+        }
+    } else if (ad.y >= ad.z) {
+        major = d.y;
+        if (d.y > 0.0) {
+            face = 0.0;
+            u_axis = vec3<f32>(0.0, 0.0, 1.0);
+            v_axis = vec3<f32>(1.0, 0.0, 0.0);
+        } else {
+            face = 1.0;
+            u_axis = vec3<f32>(1.0, 0.0, 0.0);
+            v_axis = vec3<f32>(0.0, 0.0, 1.0);
+        }
+    } else {
+        major = d.z;
+        if (d.z > 0.0) {
+            face = 4.0;
+            u_axis = vec3<f32>(1.0, 0.0, 0.0);
+            v_axis = vec3<f32>(0.0, 1.0, 0.0);
+        } else {
+            face = 5.0;
+            u_axis = vec3<f32>(0.0, 1.0, 0.0);
+            v_axis = vec3<f32>(1.0, 0.0, 0.0);
         }
     }
-    return sum / 9.0;
+    let inv = 1.0 / abs(major);
+    let pi = 3.14159265358979323846;
+    let au = (atan(dot(d, u_axis) * inv) / (pi * 0.25) + 1.0) * 32.0;
+    let av = (atan(dot(d, v_axis) * inv) / (pi * 0.25) + 1.0) * 32.0;
+    return vec2<f32>(face * 64.0 + au, av) / vec2<f32>(384.0, 64.0);
+}
+
+fn sample_fog_vis(wpos : vec3<f32>) -> f32 {
+    // Recover continuous equiangular coordinates and filter inside one face
+    // strip. Clamping to texel centers prevents a neighboring face leaking in.
+    let d = normalize(wpos);
+    let integer = fog_atlas_coord(d);
+    let face_min = vec2<f32>(f32(integer.x - integer.x % 64), 0.0);
+    let uv = fog_atlas_uv(d);
+    let clamped = clamp(uv, (face_min + vec2<f32>(0.5)) / vec2<f32>(384.0, 64.0),
+        (face_min + vec2<f32>(63.5)) / vec2<f32>(384.0, 64.0));
+    let filtered = textureSampleLevel(fog_atlas, fog_sampler, clamped, 0.0).r;
+    let p = d * 42.0 + vec3<f32>(g.params.z * 0.015, 0.0, -g.params.z * 0.01);
+    let feather = (vnoise2(p.xz / max(abs(p.y), 0.35)) - 0.5) * 0.22;
+    return smoothstep(0.08, 0.92, clamp(filtered + feather, 0.0, 1.0));
 }
 
 // The green channel always stores the exact integer voxel height so terrain

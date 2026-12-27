@@ -5,9 +5,9 @@ use glam::{Mat3, Mat4, Vec3};
 
 use std::collections::HashMap;
 
-use crate::sim::{Bot, BotState, GameSim, Hazard, Redirect, SkillKind};
+use crate::sim::{Bot, BotState, GameSim, Hazard, Redirect, SkillKind, TrapState};
 use crate::voxel::mesher::MeshVertex;
-use crate::voxel::{surface_pos_for, sphere_to_tile, tile_normal, TileCoord, World, PLANET_R};
+use crate::voxel::{surface_pos_for, sphere_to_tile, tile_normal, TileCoord, UndergroundCell, World, LAYER_H, PLANET_R};
 
 use super::models::ModelId;
 
@@ -67,7 +67,15 @@ pub struct SceneInstances {
 
 impl SceneInstances {
     fn model(&mut self, id: ModelId, matrix: Mat4, tint: [f32; 3]) {
-        self.models.push((id, EInst { model: matrix, color: [tint[0], tint[1], tint[2], 1.0], emissive: [0.0; 4] }));
+        self.model_glow(id, matrix, tint, 0.0);
+    }
+
+    fn model_glow(&mut self, id: ModelId, matrix: Mat4, tint: [f32; 3], glow: f32) {
+        self.models.push((id, EInst {
+            model: matrix,
+            color: [tint[0], tint[1], tint[2], 1.0],
+            emissive: [tint[0] * glow, tint[1] * glow, tint[2] * glow, 0.0],
+        }));
     }
 }
 
@@ -137,11 +145,43 @@ fn scanner_pulse(world: &World, sim: &GameSim, scanner_until_tick: u32) -> Vec<E
     }).collect()
 }
 
-pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u64, Redirect>, frame_alpha: f32) -> SceneInstances {
+fn selection_ring(position: Vec3, bot: &Bot) -> Vec<EInst> {
+    let up = position.normalize();
+    let base = frame_at(position, up, bot.tile, bot.direction, 0.04, 1.0);
+    (0..24).map(|i| {
+        let angle = i as f32 / 24.0 * std::f32::consts::TAU;
+        let matrix = base * Mat4::from_rotation_y(angle)
+            * Mat4::from_translation(Vec3::new(0.72, 0.0, 0.0))
+            * Mat4::from_scale(Vec3::new(0.13, 0.035, 0.13));
+        cube(matrix, [1.0, 0.72, 0.08], 3.0)
+    }).collect()
+}
+
+fn scanner_beacon(world: &World, sim: &GameSim, scanner_until_tick: u32) -> Vec<EInst> {
+    if sim.tick > scanner_until_tick || scanner_until_tick == 0 {
+        return Vec::new();
+    }
+    let origin = sim.bots.iter().find(|bot| bot.alive()).map(|bot| bot.tile).unwrap_or(sim.level.pod_tile);
+    let up = origin.normal();
+    let forward = (sim.level.ship_tile.normal() - up * sim.level.ship_tile.normal().dot(up))
+        .normalize_or(up.cross(Vec3::X).normalize());
+    let right = up.cross(forward).normalize();
+    let base = Mat4::from_translation(frame(world, origin, (1, 0), 2.2, 1.0).w_axis.truncate())
+        * Mat4::from_mat3(Mat3::from_cols(right, up, forward));
+    let color = if sim.scanner_ping().warm { [1.0, 0.72, 0.08] } else { [0.15, 0.72, 1.0] };
+    let shaft = base * Mat4::from_scale(Vec3::new(0.14, 0.14, 0.85));
+    let left = base * Mat4::from_translation(Vec3::new(-0.22, 0.0, 0.40))
+        * Mat4::from_rotation_y(0.65) * Mat4::from_scale(Vec3::new(0.14, 0.14, 0.55));
+    let right_arm = base * Mat4::from_translation(Vec3::new(0.22, 0.0, 0.40))
+        * Mat4::from_rotation_y(-0.65) * Mat4::from_scale(Vec3::new(0.14, 0.14, 0.55));
+    [cube(shaft, color, 3.0), cube(left, color, 3.0), cube(right_arm, color, 3.0)].to_vec()
+}
+
+pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u64, Redirect>, selected_id: u64, frame_alpha: f32) -> SceneInstances {
     let mut out = SceneInstances { models: Vec::new(), cubes: Vec::new() };
     let world = &sim.level.world;
     let revealed = |tile| sim.level.revealed.contains(&tile);
-    out.model(ModelId::DropPod, frame(world, sim.level.pod_tile, sim.level.initial_direction, 0.0, 1.0), [1.0, 0.75, 0.35]);
+    out.model_glow(ModelId::DropPod, frame(world, sim.level.pod_tile, sim.level.initial_direction, 0.0, 1.0), [1.0, 0.75, 0.35], 0.6);
     if revealed(sim.level.ship_tile) {
         out.model(ModelId::Spaceship, frame(world, sim.level.ship_tile, (1, 0), 0.0, 1.0), [0.8, 0.9, 1.0]);
     }
@@ -152,25 +192,56 @@ pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u
             else if bot.skills.contains(&SkillKind::Floater) { ModelId::BotHauler }
             else if bot.skills.contains(&SkillKind::Climber) { ModelId::BotResearcher }
             else { ModelId::BotMiner };
-        out.model(id, frame_at(position, up, bot.tile, bot.direction, 0.05, 1.0), bot_tint(bot.state));
+        out.model_glow(id, frame_at(position, up, bot.tile, bot.direction, 0.05, 1.0), bot_tint(bot.state), 0.5);
+        if bot.id == selected_id {
+            out.cubes.extend(selection_ring(position, bot));
+        }
         if bot.skills.contains(&SkillKind::Blocker) {
             let redirect = redirects.get(&bot.id).copied().unwrap_or(Redirect::Left);
             out.cubes.extend(redirect_arrow(world, bot, frame_alpha, redirect));
         }
-        if bot.skills.contains(&SkillKind::Builder) {
-            let next = crate::voxel::step_tile_with_dir(bot.tile, bot.direction.0, bot.direction.1).0;
-            let model = if world.is_water(next) { ModelId::BridgeDeck } else { ModelId::RampWedge };
-            out.model(model, frame(world, next, bot.direction, 0.1, 1.0), [0.8, 0.65, 0.35]);
+    }
+    for &tile in &sim.level.built_tiles {
+        if revealed(tile) {
+            let model = if world.is_water(tile) { ModelId::BridgeDeck } else { ModelId::RampWedge };
+            out.model_glow(model, frame(world, tile, (1, 0), 0.1, 1.0), [0.8, 0.65, 0.35], 0.25);
+        }
+    }
+    for &tile in &sim.level.tunnel_tiles {
+        if revealed(tile) {
+            out.model_glow(ModelId::TunnelArch, frame(world, tile, (1, 0), 0.05, 0.8), [0.25, 0.85, 1.0], 0.8);
+        }
+    }
+    if world.cutaway_mode == crate::voxel::CutawayMode::CoreXRay {
+        for ((tile, depth), cell) in &world.underground.overrides {
+            if *cell == UndergroundCell::Tunnel {
+                let position = tile.normal() * (PLANET_R - *depth as f32 * LAYER_H * 2.0 + LAYER_H * 0.5);
+                out.cubes.push(cube(Mat4::from_translation(position) * Mat4::from_scale(Vec3::splat(0.24)), [0.18, 0.9, 1.0], 3.2));
+            }
         }
     }
     for (tile, trap) in &sim.level.traps {
         if !revealed(*tile) { continue; }
-        let active = sim.level.trap_active(*tile, sim.tick);
+        let state = trap.state(sim.tick);
         let id = match trap.hazard { Hazard::Spike => ModelId::TidalBeacon, Hazard::Vent => ModelId::GeothermalVent };
-        let tint = if active { [1.0, 0.12, 0.03] } else { [0.25, 0.18, 0.16] };
-        out.model(id, frame(world, *tile, (1, 0), 0.0, 0.55), tint);
+        let (tint, glow, scale) = match state {
+            TrapState::Safe => ([0.25, 0.18, 0.16], 0.0, 0.55),
+            TrapState::Warning => {
+                let pulse = 0.5 + 0.5 * (sim.tick as f32 * 2.4).sin();
+                ([1.0, 0.48, 0.05], 0.8 + pulse * 1.8, 0.62)
+            }
+            TrapState::Active => ([1.0, 0.08, 0.01], 3.2, 0.72),
+        };
+        out.model_glow(id, frame(world, *tile, (1, 0), 0.0, scale), tint, glow);
+        if state == TrapState::Active {
+            for plume in 0..4 {
+                let matrix = frame(world, *tile, (1, 0), 0.25 + plume as f32 * 0.24, 0.14);
+                out.cubes.push(cube(matrix, tint, 3.0));
+            }
+        }
     }
     out.cubes.extend(scanner_pulse(world, sim, scanner_until_tick));
+    out.cubes.extend(scanner_beacon(world, sim, scanner_until_tick));
     out
 }
 

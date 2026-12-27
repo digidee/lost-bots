@@ -148,6 +148,7 @@ impl Renderer {
         cam: &camera::OrbitCamera,
         redirects: &HashMap<u64, Redirect>,
         scanner_until_tick: u32,
+        selected_id: u64,
         frame_alpha: f32,
         color_view: &wgpu::TextureView,
         size: [u32; 2],
@@ -193,7 +194,7 @@ impl Renderer {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(768), rows_per_image: Some(64) },
             wgpu::Extent3d { width: 384, height: 64, depth_or_array_layers: 1 });
 
-        let scene = entities::build_scene(sim, scanner_until_tick, redirects, frame_alpha);
+        let scene = entities::build_scene(sim, scanner_until_tick, redirects, selected_id, frame_alpha);
         let mut cubes = scene.cubes;
         cubes.truncate(entities::MAX_ENTITIES);
         if !cubes.is_empty() { self.queue.write_buffer(&self.inst_buf, 0, cast_slice(&cubes)); }
@@ -257,7 +258,8 @@ impl Renderer {
                 pass.draw_indexed(0..self.globe_icount, 0, 0..1);
             }
             let backing_mode = if cutaway { -2.0 } else { -1.0 };
-            let backing = HaloUniforms { view_proj: cam.view_proj(aspect), center: [0.0, 0.0, 0.0, PLANET_R - 0.10],
+            let backing_radius = PLANET_R - 0.15;
+            let backing = HaloUniforms { view_proj: cam.view_proj(aspect), center: [0.0, 0.0, 0.0, backing_radius],
                 sun_dir: [sun.x, sun.y, sun.z, 1.0], params: [backing_mode, 0.0, sim.tick as f32 / 4.0, theme], cam_pos: [eye.x, eye.y, eye.z, 1.0] };
             self.queue.write_buffer(&self.pipes.planet_backing_uniform_buf, 0, cast_slice(&[backing]));
             pass.set_pipeline(if cutaway { &self.pipes.cutaway_interior } else { &self.pipes.fog_shell });
@@ -383,7 +385,7 @@ mod tests {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
         });
         let view = target.create_view(&Default::default());
-        renderer.render(&mut sim, &camera, &HashMap::new(), 16, 0.5, &view, [64, 64], None);
+        renderer.render(&mut sim, &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
         gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     }
 
@@ -392,11 +394,6 @@ mod tests {
         let Ok(out_dir) = std::env::var("LOST_BOTS_QA_DIR") else { return; };
         let gpu = Gpu::headless();
         let mut renderer = Renderer::new(&gpu);
-        let level = crate::voxel::r#gen::generate_level(1, 42);
-        let mut camera = camera::OrbitCamera::default();
-        camera.set_focus_dir(crate::voxel::tile_normal(level.pod_tile));
-        let mut sim = GameSim::new(level);
-        for _ in 0..12 { sim.tick(); }
         let (w, h) = (1280u32, 720u32);
         let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("qa-target"), dimension: wgpu::TextureDimension::D2,
@@ -410,20 +407,43 @@ mod tests {
             label: Some("qa-readback"), size: (bytes_per_row * h) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false,
         });
-        for (name, cutaway) in [("surface", crate::voxel::CutawayMode::Off), ("xray", crate::voxel::CutawayMode::CoreXRay)] {
+        let scenes = [
+            ("surface", 1u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE),
+            ("globe", 1u32, crate::voxel::CutawayMode::Off, camera::PRESET_GLOBE),
+            ("xray", 1u32, crate::voxel::CutawayMode::CoreXRay, camera::PRESET_SURFACE),
+            ("volcanic", 4u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE),
+        ];
+        for (name, planet, cutaway, dist) in scenes {
+            let level = crate::voxel::r#gen::generate_level(planet, 42);
+            let mut camera = camera::OrbitCamera::default();
+            camera.set_focus_dir(crate::voxel::tile_normal(level.pod_tile));
+            camera.dist = dist;
+            let mut sim = GameSim::new(level);
+            for _ in 0..16 { sim.tick(); }
+            let ping = sim.ping();
             sim.level.world.cutaway_mode = cutaway;
-            let mut hud = hud::Hud::default();
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))),
+            let mut hud = hud::Hud {
+                planet,
+                cutaway: match cutaway { crate::voxel::CutawayMode::Off => "OFF", _ => "X-RAY" },
+                scanner_text: ping.map(hud::scanner_text).unwrap_or_default(),
                 ..Default::default()
             };
-            let raw = renderer.egui_ctx.clone().run_ui(input, |ui| { let _ = hud::draw(ui, &sim, &mut hud); });
+            let mut raw = None;
+            for _ in 0..2 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))),
+                    ..Default::default()
+                };
+                raw = Some(renderer.egui_ctx.clone().run_ui(input, |ui| { let _ = hud::draw(ui, &sim, &mut hud); }));
+            }
+            let raw = raw.unwrap();
             for (id, deltas) in &raw.textures_delta.set {
                 for delta in deltas { renderer.egui_renderer.update_texture(&gpu.device, &gpu.queue, *id, delta); }
             }
             let jobs = renderer.egui_ctx.tessellate(raw.shapes, 1.0);
             let desc = egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: 1.0 };
-            renderer.render(&mut sim, &camera, &HashMap::new(), 16, 0.5, &view, [w, h], Some((jobs, desc)));
+            let until = sim.tick + 16;
+            renderer.render(&mut sim, &camera, &HashMap::new(), until, 0, 0.5, &view, [w, h], Some((jobs, desc)));
             let mut enc = gpu.device.create_command_encoder(&Default::default());
             enc.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo { texture: &target, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },

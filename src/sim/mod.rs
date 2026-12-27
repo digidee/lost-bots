@@ -97,9 +97,27 @@ pub struct Trap {
 
 impl Trap {
     pub fn active(self, tick: u32) -> bool {
-        let phase = (tick + self.offset) % self.period.max(1);
-        phase < self.active_ticks
+        self.state(tick) == TrapState::Active
     }
+
+    pub fn state(self, tick: u32) -> TrapState {
+        let period = self.period.max(1);
+        let phase = (tick + self.offset) % period;
+        if self.active_ticks > 0 && phase == period - 1 {
+            TrapState::Warning
+        } else if phase < self.active_ticks {
+            TrapState::Active
+        } else {
+            TrapState::Safe
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrapState {
+    Safe,
+    Warning,
+    Active,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,6 +186,8 @@ pub struct Level {
     pub scanner_charges: u32,
     pub traps: HashMap<TileCoord, Trap>,
     pub revealed: HashSet<TileCoord>,
+    pub built_tiles: HashSet<TileCoord>,
+    pub tunnel_tiles: HashSet<TileCoord>,
     /// Constructive route retained for fast verification and diagnostics.
     #[cfg(test)]
     pub route: Vec<TileCoord>,
@@ -266,6 +286,22 @@ impl GameSim {
         self.level.time_limit_ticks.saturating_sub(self.tick)
     }
 
+    pub fn victory_stars(&self) -> u8 {
+        let bonus = self.saved.saturating_sub(self.level.quota);
+        let time_left = self.time_left_ticks() as u64;
+        let limit = self.level.time_limit_ticks as u64;
+        if self.saved < self.level.quota {
+            return 0;
+        }
+        if bonus >= 4 && time_left * 100 > limit * 50 {
+            3
+        } else if bonus >= 2 || time_left * 100 > limit * 40 {
+            2
+        } else {
+            1
+        }
+    }
+
     pub fn spawn_drop_pod(&mut self) {
         if self.status != GameStatus::Running || self.spawned as usize >= self.level.drop_count {
             return;
@@ -302,13 +338,24 @@ impl GameSim {
         }
         match skill {
             SkillKind::Builder => {
+                let mut current = tile;
+                for _ in 0..4 {
+                    current = step_tile_with_dir(current, direction.0, direction.1).0;
+                    self.level.built_tiles.insert(current);
+                }
                 build_forward(&mut self.level.world, tile, direction);
             }
             SkillKind::Basher => {
+                let mut current = tile;
+                for _ in 0..5 {
+                    current = step_tile_with_dir(current, direction.0, direction.1).0;
+                    self.level.tunnel_tiles.insert(current);
+                }
                 bash_forward(&mut self.level.world, tile, direction);
             }
             SkillKind::Digger => {
                 if dig_down(&mut self.level.world, tile, depth.saturating_add(1)) {
+                    self.level.tunnel_tiles.insert(tile);
                     self.bots.iter_mut().find(|b| b.id == id).unwrap().depth = depth + 1;
                 }
             }
@@ -604,6 +651,8 @@ mod tests {
             scanner_charges: 5,
             traps: HashMap::new(),
             revealed: HashSet::new(),
+            built_tiles: HashSet::new(),
+            tunnel_tiles: HashSet::new(),
             route: (20..=24).map(|u| TileCoord::new(Face::PosY, u, 20)).collect(),
         }
     }

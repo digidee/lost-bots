@@ -219,7 +219,15 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let view_dir = normalize(g.cam_pos.xyz - i.wpos);
     let ndl = max(dot(n, sun), 0.0);
     var fog_vis = 1.0;
-    if (i.space < 0.5) {
+    let space = i.space > 0.5;
+    if !space && g.curve.x > 2.5 {
+        // Core X-ray is an overlay, not surface geometry: do not discard
+        // against fog/cutaway caps. The Always depth pass draws every part.
+        let xray = i.color * 0.35 + i.emissive * 2.2
+            + vec3<f32>(0.08, 0.16, 0.20) * (1.0 - max(dot(n, view_dir), 0.0));
+        return vec4<f32>(xray, 1.0);
+    }
+    if i.space < 0.5 {
         fog_vis = sample_fog_vis(i.wpos);
         if (fog_vis < 128.0 / 255.0) {
             discard;

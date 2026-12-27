@@ -90,6 +90,9 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
                 ui.vertical_centered(|ui| {
                     ui.heading(RichText::new(title).color(color));
                     ui.label(format!("Saved {} of {} required", sim.saved, sim.level.quota));
+                    if sim.status == GameStatus::Won {
+                        ui.heading(RichText::new("*".repeat(sim.victory_stars() as usize)).color(egui::Color32::YELLOW));
+                    }
                     if let Some(reason) = &sim.loss_reason {
                         ui.label(reason);
                     }

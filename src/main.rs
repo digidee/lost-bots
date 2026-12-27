@@ -336,7 +336,7 @@ impl ApplicationHandler for State {
                 let descriptor = egui_wgpu::ScreenDescriptor { size_in_pixels: [size.width, size.height], pixels_per_point: scale };
                 let jobs = self.renderer.egui_ctx.tessellate(raw.shapes, scale);
                 let frame_alpha = (self.accumulator / TICKS_PER_SECOND as f32).clamp(0.0, 1.0);
-                self.renderer.render(&mut self.sim, &self.camera, &self.redirects, self.scanner_until, frame_alpha, &frame.texture.create_view(&Default::default()), [size.width, size.height], Some((jobs, descriptor)));
+                self.renderer.render(&mut self.sim, &self.camera, &self.redirects, self.scanner_until, self.selected, frame_alpha, &frame.texture.create_view(&Default::default()), [size.width, size.height], Some((jobs, descriptor)));
                 self.gpu.queue.present(frame);
                 for id in &raw.textures_delta.free {
                     self.renderer.egui_renderer.free_texture(id);

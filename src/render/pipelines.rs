@@ -32,7 +32,7 @@ pub struct ScenePipelines {
     // ---- Solid fog backing and cutaway interior ----
     pub fog_shell: wgpu::RenderPipeline,
     pub cutaway_interior: wgpu::RenderPipeline,
-    /// Solid inner planet crust sphere (PLANET_R - 0.10) drawn before terrain so
+    /// Solid inner planet crust sphere (PLANET_R - 0.15) drawn before terrain so
     /// the planet is always a dense solid sphere with zero see-through holes.
     pub planet_backing_bg: wgpu::BindGroup,
     pub planet_backing_uniform_buf: wgpu::Buffer,
