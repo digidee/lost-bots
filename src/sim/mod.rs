@@ -443,7 +443,12 @@ impl GameSim {
                 }
             }
             SkillKind::Climber if depth > 0 => {
-                self.bots.iter_mut().find(|b| b.id == id).unwrap().depth = depth - 1;
+                let bot = self.bots.iter_mut().find(|b| b.id == id).unwrap();
+                bot.depth = depth - 1;
+                if bot.depth == 0 && bot.tile == self.level.ship_tile {
+                    bot.state = BotState::Rescued;
+                    self.saved += 1;
+                }
             }
             SkillKind::Miner => {
                 let carved = mine_forward(&mut self.level.world, tile, direction, depth);

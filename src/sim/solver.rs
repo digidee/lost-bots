@@ -12,7 +12,7 @@ use crate::sim::{BotState, GameSim, Level, Redirect, SAFE_DROP, SkillKind};
 use crate::voxel::block::Block;
 use crate::voxel::{TileCoord, step_tile_with_dir};
 
-type State = (TileCoord, (i32, i32));
+type State = (TileCoord, (i32, i32), u8);
 
 #[derive(Clone, Copy, Debug)]
 pub struct PolicyWeights {
@@ -54,7 +54,7 @@ pub struct AutoSolver {
     route: Option<Vec<State>>,
     actions: BTreeMap<State, SolverAction>,
     completed_tiles: HashSet<State>,
-    issued_skills: HashSet<(u64, SkillKind)>,
+    issued_skills: HashSet<(u64, SkillKind, u8)>,
     scanner_used: bool,
     last_ping: Option<crate::sim::ScannerPing>,
     skills_assigned: u32,
@@ -64,7 +64,7 @@ pub struct AutoSolver {
 
 impl AutoSolver {
     pub fn new(level: &Level) -> Self {
-        let start = (level.pod_tile, level.initial_direction);
+        let start = (level.pod_tile, level.initial_direction, 0);
         let policies = [
             (
                 "FAST",
@@ -99,7 +99,10 @@ impl AutoSolver {
         ];
         let mut candidates: Vec<Candidate> = Vec::new();
         for (policy_name, weights) in policies {
-            let (route, actions) = plan_with_weights(level, start, weights);
+            let (route, actions) = match plan_with_weights(level, start, weights) {
+                (Some(route), actions) => (Some(route), actions),
+                _ => plan_underground(level, start, weights),
+            };
             let Some(route) = route else {
                 continue;
             };
@@ -193,7 +196,7 @@ impl AutoSolver {
             .as_deref()
             .unwrap_or(&[])
             .iter()
-            .map(|(tile, _)| *tile)
+            .map(|(tile, _, _)| *tile)
             .collect();
         let candidates: Vec<(u64, usize)> = sim
             .bots
@@ -255,13 +258,13 @@ impl AutoSolver {
             let Some(bot) = sim.bots.iter().find(|bot| bot.id == id) else {
                 continue;
             };
-            let state = (bot.tile, bot.direction);
+            let state = (bot.tile, bot.direction, bot.depth);
             let Some(&action) = self.actions.get(&state) else {
                 let on_route = self
                     .route
                     .as_ref()
                     .is_some_and(|route| route.contains(&state));
-                if on_route {
+                if on_route && bot.depth == 0 {
                     let (next, _) =
                         step_tile_with_dir(bot.tile, bot.direction.0, bot.direction.1);
                     let closed_gate = sim
@@ -320,7 +323,7 @@ impl AutoSolver {
                     if is_terrain && self.completed_tiles.contains(&state) {
                         continue;
                     }
-                    let key = (id, skill);
+                    let key = (id, skill, bot.depth);
                     if self.issued_skills.contains(&key) {
                         continue;
                     }
@@ -349,7 +352,20 @@ impl AutoSolver {
                             continue;
                         }
                     }
-                    if already_assigned || self.assign_skill(sim, id, skill) {
+                    let assigned = if already_assigned {
+                        if matches!(skill, SkillKind::Digger | SkillKind::Climber) {
+                            let bot = sim.bots.iter_mut().find(|bot| bot.id == id).unwrap();
+                            bot.depth = if skill == SkillKind::Digger {
+                                bot.depth + 1
+                            } else {
+                                bot.depth - 1
+                            };
+                        }
+                        true
+                    } else {
+                        self.assign_skill(sim, id, skill)
+                    };
+                    if assigned {
                         self.issued_skills.insert(key);
                         if is_terrain {
                             self.completed_tiles.insert(state);
@@ -386,8 +402,8 @@ impl AutoSolver {
             .as_deref()
             .unwrap_or(&[])
             .iter()
-            .filter(|(tile, _)| seen.insert(*tile))
-            .map(|(tile, _)| *tile)
+            .filter(|(tile, _, _)| seen.insert(*tile))
+            .map(|(tile, _, _)| *tile)
             .collect()
     }
 
@@ -407,15 +423,15 @@ impl AutoSolver {
     }
 
     #[cfg(test)]
-    pub fn route(&self) -> Option<&[(TileCoord, (i32, i32))]> {
+    pub fn route(&self) -> Option<&[State]> {
         self.route.as_deref()
     }
 
     #[cfg(test)]
-    pub fn actions(&self) -> Vec<(TileCoord, (i32, i32), SolverAction)> {
+    pub fn actions(&self) -> Vec<(TileCoord, (i32, i32), u8, SolverAction)> {
         self.actions
             .iter()
-            .map(|(&(tile, direction), &action)| (tile, direction, action))
+            .map(|(&(tile, direction, depth), &action)| (tile, direction, depth, action))
             .collect()
     }
 
@@ -473,9 +489,10 @@ fn candidate_rank(
 struct SearchState {
     state: State,
     elev: u8,
-    // Blocker, Builder, Basher, Floater, Climber, Bomber. Skills owned by
+    // Blocker, Builder, Basher, Digger, Floater, Climber, Bomber. Skills owned by
     // earlier bots are not implicitly shared: every permanent action needs a charge.
-    remaining: [u8; 6],
+    remaining: [u8; 7],
+    owned: u8,
     gates_open: u8,
 }
 
@@ -484,9 +501,10 @@ fn skill_index(skill: SkillKind) -> usize {
         SkillKind::Blocker => 0,
         SkillKind::Builder => 1,
         SkillKind::Basher => 2,
-        SkillKind::Floater => 3,
-        SkillKind::Climber => 4,
-        SkillKind::Bomber => 5,
+        SkillKind::Digger => 3,
+        SkillKind::Floater => 4,
+        SkillKind::Climber => 5,
+        SkillKind::Bomber => 6,
         _ => unreachable!(),
     }
 }
@@ -511,13 +529,35 @@ fn path_blocks(
     false
 }
 
-fn plan_with_weights(level: &Level, start: State, weights: PolicyWeights) -> (Option<Vec<State>>, BTreeMap<State, SolverAction>) {
+fn plan_with_weights(
+    level: &Level,
+    start: State,
+    weights: PolicyWeights,
+) -> (Option<Vec<State>>, BTreeMap<State, SolverAction>) {
+    plan_search(level, start, weights, false)
+}
+
+fn plan_underground(
+    level: &Level,
+    start: State,
+    weights: PolicyWeights,
+) -> (Option<Vec<State>>, BTreeMap<State, SolverAction>) {
+    plan_search(level, start, weights, true)
+}
+
+fn plan_search(
+    level: &Level,
+    start: State,
+    weights: PolicyWeights,
+    allow_underground: bool,
+) -> (Option<Vec<State>>, BTreeMap<State, SolverAction>) {
     assert!(level.gates.len() <= u8::BITS as usize);
-    let mut remaining = [0; 6];
+    let mut remaining = [0; 7];
     for (index, skill) in [
         SkillKind::Blocker,
         SkillKind::Builder,
         SkillKind::Basher,
+        SkillKind::Digger,
         SkillKind::Floater,
         SkillKind::Climber,
         SkillKind::Bomber,
@@ -528,9 +568,10 @@ fn plan_with_weights(level: &Level, start: State, weights: PolicyWeights) -> (Op
         remaining[index] = level.charges(skill).min(u8::MAX as u32) as u8;
     }
     let initial = SearchState {
-        state: start,
+        state: (start.0, start.1, 0),
         elev: level.world.height(start.0),
         remaining,
+        owned: 0,
         gates_open: 0,
     };
     let mut distances: HashMap<SearchState, u32> = HashMap::new();
@@ -544,10 +585,83 @@ fn plan_with_weights(level: &Level, start: State, weights: PolicyWeights) -> (Op
         if distances.get(&current) != Some(&cost) {
             continue;
         }
-        let (tile, direction) = current.state;
-        if tile == level.ship_tile {
+        let (tile, direction, depth) = current.state;
+        if depth == 0 && tile == level.ship_tile {
             goal = Some(current);
             break;
+        }
+
+        if allow_underground {
+            if depth > 0 {
+                let (raw_next, next_direction) =
+                    step_tile_with_dir(tile, direction.0, direction.1);
+                if current.owned & (1 << skill_index(SkillKind::Digger)) != 0
+                    && !matches!(
+                        level.world.underground_cell(raw_next, depth),
+                        crate::voxel::UndergroundCell::Solid(Block::Bedrock)
+                    )
+                {
+                    let mut next = current;
+                    next.state = (raw_next, next_direction, depth);
+                    relax(
+                        level,
+                        &mut distances,
+                        &mut parents,
+                        &mut heap,
+                        current,
+                        next,
+                        cost.saturating_add(weights.step_cost),
+                        None,
+                    );
+                }
+            }
+            if depth < 2
+                && current.remaining[skill_index(SkillKind::Digger)] > 0
+                && !matches!(
+                    level.world.underground_cell(tile, depth + 1),
+                    crate::voxel::UndergroundCell::Solid(Block::Bedrock)
+                )
+            {
+                let mut next = current;
+                next.state = (tile, direction, depth + 1);
+                next.remaining[skill_index(SkillKind::Digger)] -= 1;
+                next.owned |= 1 << skill_index(SkillKind::Digger);
+                relax(
+                    level,
+                    &mut distances,
+                    &mut parents,
+                    &mut heap,
+                    current,
+                    next,
+                    cost.saturating_add(weights.skill_cost),
+                    Some(SolverAction::Skill {
+                        tile,
+                        skill: SkillKind::Digger,
+                    }),
+                );
+            }
+            if depth > 0 && current.remaining[skill_index(SkillKind::Climber)] > 0 {
+                let mut next = current;
+                next.state = (tile, direction, depth - 1);
+                next.remaining[skill_index(SkillKind::Climber)] -= 1;
+                next.owned |= 1 << skill_index(SkillKind::Climber);
+                relax(
+                    level,
+                    &mut distances,
+                    &mut parents,
+                    &mut heap,
+                    current,
+                    next,
+                    cost.saturating_add(weights.skill_cost),
+                    Some(SolverAction::Skill {
+                        tile,
+                        skill: SkillKind::Climber,
+                    }),
+                );
+            }
+            if depth > 0 {
+                continue;
+            }
         }
 
         // The lead bot walks past the turn and blocks the overshoot tile.
@@ -571,8 +685,9 @@ fn plan_with_weights(level: &Level, start: State, weights: PolicyWeights) -> (Op
                     break;
                 }
                 let mut next = current;
-                next.state = (tile, redirect.apply(direction));
+                next.state = (tile, redirect.apply(direction), depth);
                 next.remaining[0] -= 1;
+                next.owned |= 1 << skill_index(SkillKind::Blocker);
                 let trap_penalty = if level.traps.contains_key(&overshoot) {
                     weights.blocker_trap_cost
                 } else {
@@ -625,11 +740,11 @@ fn plan_with_weights(level: &Level, start: State, weights: PolicyWeights) -> (Op
 
         let skill = if wall && !hazard && current.remaining[2] > 0 {
             Some(SkillKind::Basher)
-        } else if wall && !hazard && current.remaining[4] > 0 {
+        } else if wall && !hazard && current.remaining[5] > 0 {
             Some(SkillKind::Climber)
         } else if (hazard || dangerous_drop) && current.remaining[1] > 0 {
             Some(SkillKind::Builder)
-        } else if dangerous_drop && current.remaining[3] > 0 {
+        } else if dangerous_drop && current.remaining[4] > 0 {
             Some(SkillKind::Floater)
         } else if wall || hazard || dangerous_drop {
             None
@@ -645,7 +760,7 @@ fn plan_with_weights(level: &Level, start: State, weights: PolicyWeights) -> (Op
             Some(SolverAction::Skill { tile, skill })
         };
         let mut next = current;
-        next.state = (next_tile, next_direction);
+        next.state = (next_tile, next_direction, depth);
         if next_tile != raw_next {
             next.elev = level.world.height(next_tile);
         } else if skill == SkillKind::Basher || skill == SkillKind::Builder {
@@ -699,9 +814,11 @@ fn plan_with_weights(level: &Level, start: State, weights: PolicyWeights) -> (Op
         if let Some(action) = action {
             let action_state = match action {
                 SolverAction::Redirect { tile, in_dir, .. } => {
-                    step_tile_with_dir(tile, in_dir.0, in_dir.1)
+                    let (overshoot, overshoot_direction) =
+                        step_tile_with_dir(tile, in_dir.0, in_dir.1);
+                    (overshoot, overshoot_direction, previous.state.2)
                 }
-                SolverAction::Skill { tile, .. } => (tile, previous.state.1),
+                SolverAction::Skill { .. } => previous.state,
             };
             actions.insert(action_state, action);
             if let SolverAction::Redirect { tile, in_dir, .. } = action {
@@ -712,7 +829,7 @@ fn plan_with_weights(level: &Level, start: State, weights: PolicyWeights) -> (Op
                     previous.elev,
                     previous.remaining,
                 ) {
-                    actions.insert((tile, in_dir), SolverAction::Skill { tile, skill });
+                    actions.insert(previous.state, SolverAction::Skill { tile, skill });
                 }
             }
         }
@@ -733,7 +850,7 @@ fn overshoot_fix_skill(
     level: &Level,
     overshoot: TileCoord,
     old_height: u8,
-    remaining: [u8; 6],
+    remaining: [u8; 7],
 ) -> Result<Option<SkillKind>, ()> {
     let new_height = level.world.height(overshoot);
     let hazard = level.world.is_water(overshoot)
@@ -744,11 +861,11 @@ fn overshoot_fix_skill(
         Ok(None)
     } else if wall && !hazard && remaining[2] > 0 {
         Ok(Some(SkillKind::Basher))
-    } else if wall && !hazard && remaining[4] > 0 {
+    } else if wall && !hazard && remaining[5] > 0 {
         Ok(Some(SkillKind::Climber))
     } else if (hazard || drop) && remaining[1] > 0 {
         Ok(Some(SkillKind::Builder))
-    } else if drop && remaining[3] > 0 {
+    } else if drop && remaining[4] > 0 {
         Ok(Some(SkillKind::Floater))
     } else {
         Err(())
@@ -839,7 +956,7 @@ mod tests {
             .world
             .set_height(TileCoord::new(Face::PosY, 21, 20), 12);
         let mut solver = AutoSolver::new(&level);
-        assert!(solver.actions().iter().any(|(_, _, action)| {
+        assert!(solver.actions().iter().any(|(_, _, _, action)| {
             *action
                 == SolverAction::Skill {
                     tile: level.pod_tile,
@@ -858,7 +975,7 @@ mod tests {
         let mut level = level();
         level.world.set_height(level.pod_tile, 12);
         let mut solver = AutoSolver::new(&level);
-        assert!(solver.actions().iter().any(|(_, _, action)| {
+        assert!(solver.actions().iter().any(|(_, _, _, action)| {
             *action
                 == SolverAction::Skill {
                     tile: level.pod_tile,
@@ -885,7 +1002,7 @@ mod tests {
             .set_height(TileCoord::new(Face::PosY, 22, 20), 3);
         let mut solver = AutoSolver::new(&level);
         assert!(
-            solver.actions().iter().any(|(_, _, action)| {
+            solver.actions().iter().any(|(_, _, _, action)| {
                 *action
                     == SolverAction::Skill {
                         tile: TileCoord::new(Face::PosY, 21, 20),
@@ -913,7 +1030,7 @@ mod tests {
             .set_height(TileCoord::new(Face::PosY, 24, 20), 7);
         let solver = AutoSolver::new(&level);
         assert!(
-            solver.actions().iter().any(|(_, _, action)| matches!(
+            solver.actions().iter().any(|(_, _, _, action)| matches!(
                 action,
                 SolverAction::Redirect {
                     redirect: Redirect::Right,
@@ -991,7 +1108,7 @@ mod tests {
                 .route()
                 .unwrap()
                 .iter()
-                .all(|(tile, _)| *tile != trap),
+                .all(|(tile, _, _)| *tile != trap),
             "policy={} route={:?} actions={:?}",
             solver.policy_name,
             solver.route(),
@@ -1048,7 +1165,7 @@ mod tests {
                 offset: 0,
             },
         );
-        let start = (level.pod_tile, level.initial_direction);
+        let start = (level.pod_tile, level.initial_direction, 0);
         let (route, actions) = plan_with_weights(
             &level,
             start,
@@ -1070,6 +1187,59 @@ mod tests {
             sim.tick();
         }
         assert!(!sim.level.traps.contains_key(&trap));
+    }
+
+    #[test]
+    fn underground_digger_and_climber_bypasses_impassable_surface_wall() {
+        let mut level = level();
+        for skill in [
+            SkillKind::Blocker,
+            SkillKind::Builder,
+            SkillKind::Basher,
+            SkillKind::Floater,
+            SkillKind::Bomber,
+            SkillKind::Miner,
+        ] {
+            level.skill_charges.insert(skill, 0);
+        }
+        level.skill_charges.insert(SkillKind::Digger, 4);
+        level.skill_charges.insert(SkillKind::Climber, 4);
+        for u in 22..=23 {
+            level.world.overlay.insert(
+                TileCoord::new(Face::PosY, u, 20),
+                Block::Lava,
+            );
+        }
+
+        let mut solver = AutoSolver::new(&level);
+        assert!(
+            solver.actions().iter().any(|(_, _, _, action)| matches!(
+                action,
+                SolverAction::Skill {
+                    skill: SkillKind::Digger,
+                    ..
+                }
+            )),
+            "route={:?} actions={:?}",
+            solver.route(),
+            solver.actions()
+        );
+        assert!(solver.actions().iter().any(|(_, _, _, action)| {
+            *action
+                == SolverAction::Skill {
+                    tile: level.ship_tile,
+                    skill: SkillKind::Climber,
+                }
+        }));
+        let mut sim = GameSim::new(level);
+        for _ in 0..sim.level.time_limit_ticks {
+            if sim.status != crate::sim::GameStatus::Running {
+                break;
+            }
+            solver.step(&mut sim);
+            sim.tick();
+        }
+        assert_eq!(sim.status, crate::sim::GameStatus::Won);
     }
 
     #[test]
