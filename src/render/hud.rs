@@ -1,0 +1,109 @@
+//! Strictly ASCII immediate-mode HUD.
+
+use crate::sim::{BotState, GameSim, GameStatus, Redirect, SkillKind};
+use egui::RichText;
+
+#[derive(Clone, Copy)]
+pub enum HudAction {
+    Speed(f32),
+    Skill(SkillKind),
+    Scanner,
+    Cutaway,
+    Redirect(Redirect),
+    NextPlanet,
+    Retry,
+}
+
+pub struct Hud {
+    pub selected_skill: SkillKind,
+    pub redirect: Redirect,
+    pub scanner_text: String,
+    pub selected_id: u64,
+    pub speed: f32,
+    pub cutaway: &'static str,
+    pub planet: u32,
+}
+
+impl Default for Hud {
+    fn default() -> Self {
+        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", planet: 1 }
+    }
+}
+
+pub fn scanner_text(ping: crate::sim::ScannerPing) -> String {
+    let bearing = match ping.bearing {
+        Some((1, 0)) => "EAST",
+        Some((-1, 0)) => "WEST",
+        Some((0, 1)) => "NORTH",
+        Some((0, -1)) => "SOUTH",
+        _ => "UNDER",
+    };
+    format!("PING: {} ({} tiles {})", if ping.warm { ping.band() } else { "COLD" }, ping.distance_tiles, bearing)
+}
+
+fn button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, action: HudAction, actions: &mut Vec<HudAction>) {
+    if ui.button(text).clicked() { actions.push(action); }
+}
+
+pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
+    let mut actions = Vec::new();
+    egui::Panel::top("top-bar").show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("LOST BOTS").strong());
+            let seconds = sim.time_left_ticks() / 4;
+            let out = sim.bots.iter().filter(|bot| matches!(bot.state, BotState::Splatted | BotState::LostToHazard)).count();
+            ui.label(format!("Planet #{} | {} | TIME {:02}:{:02} | SAVED {}/{} | OUT {} | TOTAL {}", hud.planet, sim.level.world.theme.name(), seconds / 60, seconds % 60, sim.saved, sim.level.quota, out, sim.spawned));
+            ui.label(format!("SPEED {:.1}x CUTAWAY {}", hud.speed, hud.cutaway));
+            for (label, speed) in [("||", 0.0), ("/10", 0.1), ("-", 0.5), ("1x", 1.0), ("+", 2.0), ("x10", 10.0)] {
+                button(ui, label, HudAction::Speed(speed), &mut actions);
+            }
+        });
+    });
+    egui::Panel::bottom("skills").show(ui, |ui| {
+        if let Some(bot) = sim.bots.iter().find(|bot| bot.id == hud.selected_id) {
+            let state = match bot.state { BotState::Marching => "MARCHING", BotState::Falling => "FALLING", BotState::Splatted => "SPLATTED", BotState::LostToHazard => "HAZARD", BotState::Rescued => "RESCUED" };
+            ui.label(format!("BOT {} {} DEPTH {}", bot.id, state, bot.depth));
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (index, skill) in SkillKind::ALL.into_iter().enumerate() {
+                let label = format!("[{}] {} ({})", index + 1, skill.name(), sim.level.charges(skill));
+                if ui.selectable_label(hud.selected_skill == skill, label).clicked() { hud.selected_skill = skill; }
+            }
+            button(ui, "[P] Scanner Ping", HudAction::Scanner, &mut actions);
+            button(ui, "[X] Cutaway", HudAction::Cutaway, &mut actions);
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (label, redirect) in [("Left", Redirect::Left), ("Right", Redirect::Right), ("Rev", Redirect::Reverse)] {
+                if ui.selectable_label(hud.redirect == redirect, label).clicked() { hud.redirect = redirect; actions.push(HudAction::Redirect(redirect)); }
+            }
+        });
+        if !hud.scanner_text.is_empty() { ui.label(&hud.scanner_text); }
+        ui.label("LMB select/cycle blocker  TAB next  F pod  C bot  V ship  WASD pan  RMB/MMB orbit  wheel zoom");
+    });
+    if sim.status != GameStatus::Running {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                let (title, color) = if sim.status == GameStatus::Won { ("PLANET CLEARED", egui::Color32::GREEN) } else { ("MISSION FAILED", egui::Color32::RED) };
+                ui.heading(RichText::new(title).color(color));
+                ui.label(format!("Saved {} of {} required", sim.saved, sim.level.quota));
+                if sim.status == GameStatus::Won { button(ui, "Next Planet", HudAction::NextPlanet, &mut actions); }
+                button(ui, "Retry", HudAction::Retry, &mut actions);
+            });
+        });
+    }
+    actions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scanner_labels_are_ascii_warm_cold_and_bearing() {
+        let warm = crate::sim::ScannerPing { ship_tile: crate::voxel::TileCoord::new(crate::voxel::Face::PosY, 1, 1), distance_tiles: 14, warm: true, bearing: Some((1, 0)) };
+        let cold = crate::sim::ScannerPing { bearing: None, warm: false, ..warm };
+        assert_eq!(scanner_text(warm), "PING: WARM (14 tiles EAST)");
+        assert_eq!(scanner_text(cold), "PING: COLD (14 tiles UNDER)");
+        assert!(scanner_text(cold).is_ascii());
+    }
+}

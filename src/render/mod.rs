@@ -1,0 +1,355 @@
+//! Lost Bots single-planet rendering orchestration.
+
+pub mod camera;
+pub mod chunks;
+pub mod entities;
+pub mod globe;
+pub mod hud;
+pub mod models;
+pub mod pipelines;
+pub mod post;
+
+use std::collections::HashMap;
+
+use bytemuck::{Pod, Zeroable, cast_slice};
+use glam::Mat4;
+use wgpu::util::DeviceExt;
+
+use crate::gpu::Gpu;
+use crate::sim::{GameSim, Redirect};
+use crate::voxel::{Face, FACE_TILES, PLANET_R, TileCoord};
+
+use chunks::ChunkCache;
+use entities::{CUBE_INDICES, EInst};
+use globe::uv_sphere_mesh;
+use pipelines::ScenePipelines;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct Uniforms {
+    pub view_proj: Mat4,
+    pub light_view_proj: Mat4,
+    pub sun_dir: [f32; 4],
+    pub focus: [f32; 4],
+    pub params: [f32; 4],
+    pub curve: [f32; 4],
+    pub model_offset: [f32; 4],
+    pub lights: [[f32; 4]; 16],
+    pub light_colors: [[f32; 4]; 16],
+    pub cam_pos: [f32; 4],
+    pub era_tint: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct HaloUniforms {
+    pub view_proj: Mat4,
+    pub center: [f32; 4],
+    pub sun_dir: [f32; 4],
+    pub params: [f32; 4],
+    pub cam_pos: [f32; 4],
+}
+
+pub struct Renderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipes: ScenePipelines,
+    uniform_buf: wgpu::Buffer,
+    shadow_view: wgpu::TextureView,
+    fog_tex: wgpu::Texture,
+    chunk_cache: ChunkCache,
+    entity_vbuf: wgpu::Buffer,
+    entity_ibuf: wgpu::Buffer,
+    inst_buf: wgpu::Buffer,
+    inst_bg: wgpu::BindGroup,
+    models_bg: Option<wgpu::BindGroup>,
+    model_lib: Option<models::ModelLibrary>,
+    model_batches: Vec<(models::ModelId, std::ops::Range<u32>)>,
+    packed: Vec<EInst>,
+    globe_vbuf: wgpu::Buffer,
+    globe_ibuf: wgpu::Buffer,
+    globe_icount: u32,
+    post: post::PostFx,
+    pub egui_renderer: egui_wgpu::Renderer,
+    pub egui_ctx: egui::Context,
+}
+
+impl Renderer {
+    pub fn new(gpu: &Gpu<'static>) -> Self {
+        let device = gpu.device.clone();
+        let queue = gpu.queue.clone();
+        let surface_format = match &gpu.surface {
+            Some(surface) => surface.get_capabilities(&gpu.adapter).formats[0],
+            None => wgpu::TextureFormat::Bgra8Unorm,
+        };
+        let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("uniforms"), size: size_of::<Uniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+        });
+        let shadow_view = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("shadow"), dimension: wgpu::TextureDimension::D2,
+            size: wgpu::Extent3d { width: chunks::SHADOW_SIZE, height: chunks::SHADOW_SIZE, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
+        }).create_view(&Default::default());
+        let fog_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("fog"), dimension: wgpu::TextureDimension::D2,
+            size: wgpu::Extent3d { width: 384, height: 64, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, format: wgpu::TextureFormat::Rg8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[],
+        });
+        let fog_view = fog_tex.create_view(&Default::default());
+        let fog_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::ClampToEdge, address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default()
+        });
+        let pipes = pipelines::create(&device, wgpu::TextureFormat::Rgba16Float, &uniform_buf, &shadow_view, &fog_view, &fog_sampler);
+        let (vertices, indices) = entities::cube_mesh();
+        let entity_vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("entities"), contents: cast_slice(&vertices), usage: wgpu::BufferUsages::VERTEX });
+        let entity_ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("entities"), contents: cast_slice(&indices), usage: wgpu::BufferUsages::INDEX });
+        let inst_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("instances"), size: (entities::MAX_ENTITIES * size_of::<EInst>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+        });
+        let inst_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("instance-bg"), layout: &pipes.inst_bgl, entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: inst_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&fog_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&fog_sampler) },
+            ],
+        });
+        let model_lib = models::ModelLibrary::load(&device);
+        let models_bg = model_lib.as_ref().map(|lib| device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("model-bg"), layout: &pipes.inst_bgl, entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: lib.inst_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&fog_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&fog_sampler) },
+            ],
+        }));
+        let (vertices, indices) = uv_sphere_mesh();
+        let globe_vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("globe"), contents: cast_slice(&vertices), usage: wgpu::BufferUsages::VERTEX });
+        let globe_ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("globe"), contents: cast_slice(&indices), usage: wgpu::BufferUsages::INDEX });
+        let post = post::PostFx::new(&device, &queue, surface_format, wgpu::TextureFormat::Rgba16Float);
+        let egui_renderer = egui_wgpu::Renderer::new(&device, surface_format, Default::default());
+        let egui_ctx = egui::Context::default();
+        egui_ctx.set_visuals(egui::Visuals::dark());
+        let chunk_cache = ChunkCache::new(&device);
+        Self { device, queue, pipes, uniform_buf, shadow_view, fog_tex, chunk_cache,
+            entity_vbuf, entity_ibuf, inst_buf, inst_bg, models_bg, model_lib, model_batches: Vec::new(), packed: Vec::new(),
+            globe_vbuf, globe_ibuf, globe_icount: indices.len() as u32, post, egui_renderer, egui_ctx }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(
+        &mut self,
+        sim: &mut GameSim,
+        cam: &camera::OrbitCamera,
+        redirects: &HashMap<u64, Redirect>,
+        scanner_until_tick: u32,
+        frame_alpha: f32,
+        color_view: &wgpu::TextureView,
+        size: [u32; 2],
+        egui_jobs: Option<(Vec<egui::epaint::ClippedPrimitive>, egui_wgpu::ScreenDescriptor)>,
+    ) {
+        let discovered: Vec<u8> = (0..6 * FACE_TILES).map(|i| if sim.level.revealed.contains(&TileCoord::new(Face::ALL[i / FACE_TILES], (i % FACE_TILES) as u32 / 64, (i % 64) as u32)) { 255 } else { 0 }).collect();
+        self.chunk_cache.sync_known(&mut sim.level.world, &discovered);
+        self.post.ensure(size);
+        let aspect = size[0] as f32 / size[1].max(1) as f32;
+        let sun = cam.sun_dir();
+        let eye = cam.eye();
+        let cutaway = sim.level.world.cutaway_mode.is_active();
+        let curve = if cutaway {
+            let d = cam.focus_dir;
+            [sim.level.world.cutaway_mode.shader_mode(), d.x, d.y, d.z]
+        } else { [0.0; 4] };
+        let uniforms = Uniforms {
+            view_proj: cam.view_proj(aspect), light_view_proj: cam.light_view_proj((cam.dist * 1.8).clamp(110.0, 220.0)),
+            sun_dir: [sun.x, sun.y, sun.z, 1.0], focus: { let p = cam.look_target(); [p.x, p.y, p.z, 1.0] }, params: [1.0, 0.0, sim.tick as f32 / 4.0, 0.0],
+            curve, model_offset: [0.0; 4], lights: [[0.0; 4]; 16], light_colors: [[0.0; 4]; 16],
+            cam_pos: { let p = eye; [p.x, p.y, p.z, 1.0] }, era_tint: [1.0, 1.0, 1.0, 0.0],
+        };
+        let mut water = uniforms;
+        water.params[3] = 1.0;
+        self.queue.write_buffer(&self.uniform_buf, 0, cast_slice(&[uniforms]));
+        self.queue.write_buffer(&self.pipes.water_uniform_buf, 0, cast_slice(&[water]));
+
+        let mut atlas = vec![0u8; 384 * 64 * 2];
+        for face in 0..6usize {
+            for u in 0..64usize {
+                for v in 0..64usize {
+                    let source = (face * 64 + u) * 64 + v;
+                    let target = (v * 384 + face * 64 + u) * 2;
+                    atlas[target] = u8::from(discovered[source] != 0) * 255;
+                    atlas[target + 1] = sim.level.world.heights[source];
+                }
+            }
+        }
+        self.queue.write_texture(wgpu::TexelCopyTextureInfo { texture: &self.fog_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All }, &atlas,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(768), rows_per_image: Some(64) },
+            wgpu::Extent3d { width: 384, height: 64, depth_or_array_layers: 1 });
+
+        let scene = entities::build_scene(sim, scanner_until_tick, redirects, frame_alpha);
+        let mut cubes = scene.cubes;
+        cubes.truncate(entities::MAX_ENTITIES);
+        if !cubes.is_empty() { self.queue.write_buffer(&self.inst_buf, 0, cast_slice(&cubes)); }
+        self.model_batches.clear();
+        self.packed.clear();
+        if let Some(lib) = &self.model_lib {
+            let mut models = scene.models;
+            models.sort_by_key(|(id, _)| *id as usize);
+            models.truncate(models::MAX_MODEL_INSTANCES);
+            models.retain(|(id, _)| lib.has(*id));
+            self.packed.extend(models.iter().map(|(_, instance)| *instance));
+            let mut cursor = 0u32;
+            for id in models::ModelId::ALL {
+                let count = models.iter().filter(|(candidate, _)| *candidate == id).count() as u32;
+                if count > 0 { self.model_batches.push((id, cursor..cursor + count)); }
+                cursor += count;
+            }
+            if !self.packed.is_empty() { self.queue.write_buffer(&lib.inst_buf, 0, cast_slice(&self.packed)); }
+        }
+
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow"), color_attachments: &[], depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None,
+                }), timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
+            });
+            pass.set_pipeline(&self.pipes.shadow);
+            pass.set_bind_group(0, &self.pipes.shadow_bg, &[]);
+            for chunk in self.chunk_cache.iter() {
+                pass.set_vertex_buffer(0, chunk.vbuf.slice(..));
+                pass.set_index_buffer(chunk.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..chunk.icount, 0, 0..1);
+            }
+        }
+        let depth_view = self.chunk_cache.ensure_depth(&self.device, size);
+        let hdr_view = self.post.hdr_view().clone();
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("planet"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &hdr_view, depth_slice: None, resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.01, g: 0.015, b: 0.04, a: 1.0 }), store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth_view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+                timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
+            }).forget_lifetime();
+            let theme = sim.level.world.theme as usize as f32;
+            self.post.draw_sky(&mut pass, cam.view_proj(aspect).inverse(), sim.tick as f32 / 4.0, 0.0, camera::space_alpha(cam.dist), sun, theme);
+            let backing_mode = if cutaway { -2.0 } else { -1.0 };
+            let backing = HaloUniforms { view_proj: cam.view_proj(aspect), center: [0.0, 0.0, 0.0, PLANET_R - 0.10],
+                sun_dir: [sun.x, sun.y, sun.z, 1.0], params: [backing_mode, 0.0, sim.tick as f32 / 4.0, theme], cam_pos: [eye.x, eye.y, eye.z, 1.0] };
+            self.queue.write_buffer(&self.pipes.planet_backing_uniform_buf, 0, cast_slice(&[backing]));
+            pass.set_pipeline(if cutaway { &self.pipes.cutaway_interior } else { &self.pipes.fog_shell });
+            pass.set_bind_group(0, &self.pipes.planet_backing_bg, &[]);
+            pass.set_vertex_buffer(0, self.globe_vbuf.slice(..));
+            pass.set_index_buffer(self.globe_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..self.globe_icount, 0, 0..1);
+            pass.set_pipeline(&self.pipes.voxel);
+            pass.set_bind_group(0, &self.pipes.scene_bg, &[]);
+            for chunk in self.chunk_cache.iter() {
+                pass.set_vertex_buffer(0, chunk.vbuf.slice(..));
+                pass.set_index_buffer(chunk.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..chunk.icount, 0, 0..1);
+            }
+            if !cubes.is_empty() {
+                pass.set_pipeline(&self.pipes.entity);
+                pass.set_bind_group(0, &self.inst_bg, &[]);
+                pass.set_vertex_buffer(0, self.entity_vbuf.slice(..));
+                pass.set_index_buffer(self.entity_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..CUBE_INDICES, 0, 0..cubes.len() as u32);
+            }
+            if sim.level.world.cutaway_mode == crate::voxel::CutawayMode::CoreXRay && !cubes.is_empty() {
+                pass.set_pipeline(&self.pipes.entity_xray);
+                pass.set_bind_group(0, &self.inst_bg, &[]);
+                pass.set_vertex_buffer(0, self.entity_vbuf.slice(..));
+                pass.set_index_buffer(self.entity_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..CUBE_INDICES, 0, 0..cubes.len() as u32);
+            }
+            if let (Some(lib), Some(bg)) = (&self.model_lib, &self.models_bg) {
+                pass.set_pipeline(&self.pipes.entity);
+                pass.set_bind_group(0, bg, &[]);
+                pass.set_vertex_buffer(0, lib.vbuf.slice(..));
+                pass.set_index_buffer(lib.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                for (id, range) in &self.model_batches {
+                    if let Some(slice) = lib.slices[*id as usize] {
+                        pass.draw_indexed(slice.first_index..slice.first_index + slice.index_count, 0, range.clone());
+                    }
+                }
+                if sim.level.world.cutaway_mode == crate::voxel::CutawayMode::CoreXRay {
+                    pass.set_pipeline(&self.pipes.entity_xray);
+                    for (id, range) in &self.model_batches {
+                        if let Some(slice) = lib.slices[*id as usize] {
+                            pass.draw_indexed(slice.first_index..slice.first_index + slice.index_count, 0, range.clone());
+                        }
+                    }
+                }
+            }
+            pass.set_pipeline(&self.pipes.water);
+            pass.set_bind_group(0, &self.pipes.water_bg, &[]);
+            for chunk in self.chunk_cache.iter() {
+                if let (Some(v), Some(i)) = (&chunk.wv, &chunk.wi) {
+                    pass.set_vertex_buffer(0, v.slice(..));
+                    pass.set_index_buffer(i.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..chunk.wicount, 0, 0..1);
+                }
+            }
+        }
+        let bright = self.post.bloom_a_view().clone();
+        let blur_h = self.post.bloom_b_view().clone();
+        let blur_v = self.post.bloom_a_view().clone();
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("bright"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &bright, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None }).forget_lifetime();
+            self.post.draw_bright(&mut pass);
+        }
+        let texel = [1.5 / size[0].max(1) as f32, 1.5 / size[1].max(1) as f32];
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("blur-h"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &blur_h, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None }).forget_lifetime();
+            self.post.draw_blur(&mut pass, &bright, [texel[0], 0.0]);
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("blur-v"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &blur_v, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None }).forget_lifetime();
+            self.post.draw_blur(&mut pass, &blur_h, [0.0, texel[1]]);
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("composite"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: color_view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None }).forget_lifetime();
+            self.post.draw_composite(&mut pass, &depth_view, 0.0);
+        }
+        let mut extra = Vec::new();
+        if let Some((jobs, descriptor)) = egui_jobs {
+            extra = self.egui_renderer.update_buffers(&self.device, &self.queue, &mut encoder, &jobs, &descriptor);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("hud"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: color_view, depth_slice: None, resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None,
+                timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
+            }).forget_lifetime();
+            self.egui_renderer.render(&mut pass, &jobs, &descriptor);
+        }
+        self.queue.submit(std::iter::once(encoder.finish()).chain(extra));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headless_frame_submits_with_solid_crust_and_xray_pipelines() {
+        let gpu = Gpu::headless();
+        let mut renderer = Renderer::new(&gpu);
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        sim.level.world.cutaway_mode = crate::voxel::CutawayMode::CoreXRay;
+        let camera = camera::OrbitCamera::default();
+        let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("smoke-target"), dimension: wgpu::TextureDimension::D2,
+            size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, format: wgpu::TextureFormat::Bgra8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        renderer.render(&mut sim, &camera, &HashMap::new(), 16, 0.5, &view, [64, 64], None);
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    }
+}

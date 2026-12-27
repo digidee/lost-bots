@@ -1,0 +1,316 @@
+//! Lost Bots winit application and deterministic fixed-step clock.
+
+mod audio;
+mod gpu;
+mod render;
+mod sim;
+mod voxel;
+
+use std::time::Instant;
+
+use audio::{Audio, Sound};
+use render::camera::OrbitCamera;
+use render::hud::{Hud, HudAction};
+use sim::{GameSim, GameStatus, Redirect, SkillKind, TICKS_PER_SECOND};
+use voxel::r#gen::generate_level;
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{Window, WindowAttributes, WindowId};
+
+struct Config {
+    planet: u32,
+    seed: u64,
+    speed: f32,
+}
+
+impl Config {
+    fn parse() -> Self {
+        let mut config = Self { planet: 1, seed: 1, speed: 1.0 };
+        let mut args = std::env::args().skip(1);
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--planet" => config.planet = args.next().and_then(|v| v.parse().ok()).unwrap_or(config.planet),
+                "--seed" => config.seed = args.next().and_then(|v| v.parse().ok()).unwrap_or(config.seed),
+                "--speed" => config.speed = args.next().and_then(|v| v.parse().ok()).unwrap_or(config.speed),
+                "--help" | "-h" => {
+                    println!("Usage: lost-bots [--planet N] [--seed N] [--speed 0.1|1|10]");
+                    std::process::exit(0);
+                }
+                _ => eprintln!("[cli] ignoring unknown argument {arg}"),
+            }
+        }
+        config
+    }
+}
+
+struct State {
+    window: Window,
+    gpu: gpu::Gpu<'static>,
+    renderer: render::Renderer,
+    sim: GameSim,
+    camera: OrbitCamera,
+    hud: Hud,
+    audio: Option<Audio>,
+    config: Config,
+    egui_input: egui::RawInput,
+    redirects: std::collections::HashMap<u64, Redirect>,
+    selected: u64,
+    scanner_until: u32,
+    accumulator: f32,
+    previous: Instant,
+    drag: Option<(MouseButton, f64, f64)>,
+    keys: std::collections::HashSet<KeyCode>,
+    status_sounded: bool,
+    last_saved: usize,
+    last_spawned: u64,
+    last_dead: usize,
+}
+
+impl State {
+    fn new(event_loop: &ActiveEventLoop, config: Config) -> Self {
+        let window = event_loop.create_window(WindowAttributes::default().with_title("Lost Bots").with_inner_size(LogicalSize::new(1280.0, 720.0))).expect("create window");
+        let gpu = gpu::Gpu::windowed(event_loop, &window);
+        let size = window.inner_size();
+        if let Some(surface) = &gpu.surface {
+            let caps = surface.get_capabilities(&gpu.adapter);
+            let format = caps.formats[0];
+            surface.configure(&gpu.device, &wgpu::SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT, format, width: size.width.max(1), height: size.height.max(1),
+                present_mode: caps.present_modes[0], alpha_mode: caps.alpha_modes[0], view_formats: vec![], desired_maximum_frame_latency: 2, color_space: wgpu::SurfaceColorSpace::Auto,
+            });
+        }
+        let renderer = render::Renderer::new(&gpu);
+        let level = generate_level(config.planet, config.seed);
+        let mut camera = OrbitCamera::default();
+        camera.set_focus_dir(voxel::tile_normal(level.pod_tile));
+        Self { window, gpu, renderer, sim: GameSim::new(level), camera, hud: Hud::default(), audio: Audio::new(), config,
+            redirects: Default::default(), selected: 0, scanner_until: 0, accumulator: 0.0, previous: Instant::now(), egui_input: Default::default(),
+            drag: None, keys: Default::default(), status_sounded: false, last_saved: 0, last_spawned: 1, last_dead: 0 }
+    }
+
+    fn reset(&mut self, next: bool) {
+        if next { self.config.planet = self.config.planet.saturating_add(1).max(1); }
+        self.sim = GameSim::new(generate_level(self.config.planet, self.config.seed));
+        self.redirects.clear();
+        self.selected = 0;
+        self.scanner_until = 0;
+        self.accumulator = 0.0;
+        self.last_saved = 0;
+        self.last_spawned = 1;
+        self.last_dead = 0;
+    }
+
+    fn action(&mut self, action: HudAction) {
+        match action {
+            HudAction::Speed(speed) => self.config.speed = speed,
+            HudAction::Skill(skill) => {
+                if self.sim.assign_skill(self.selected, skill) {
+                    self.hud.selected_skill = skill;
+                    self.sound(if matches!(skill, SkillKind::Blocker) { Sound::Block } else if matches!(skill, SkillKind::Digger) { Sound::Dig } else if skill == SkillKind::Builder { Sound::Build } else if skill == SkillKind::Basher { Sound::Bash } else { Sound::Skill });
+                }
+            }
+            HudAction::Scanner => {
+                if let Some(ping) = self.sim.ping() {
+                    self.scanner_until = self.sim.tick + render::entities::SCANNER_DURATION_TICKS;
+                    self.hud.scanner_text = render::hud::scanner_text(ping);
+                    self.sound(Sound::Scanner);
+                }
+            }
+            HudAction::Cutaway => self.sim.level.world.cutaway_mode = self.sim.level.world.cutaway_mode.next(),
+            HudAction::Redirect(redirect) => {
+                self.hud.redirect = redirect;
+                self.sim.set_blocker_redirect(self.selected, redirect);
+                self.redirects.insert(self.selected, redirect);
+            }
+            HudAction::NextPlanet => self.reset(true),
+            HudAction::Retry => self.reset(false),
+        }
+    }
+
+    fn sound(&self, sound: Sound) { if let Some(audio) = &self.audio { audio.play(sound); } }
+
+    fn key(&mut self, key: KeyCode) {
+        match key {
+            KeyCode::Digit1 | KeyCode::Digit2 | KeyCode::Digit3 | KeyCode::Digit4 | KeyCode::Digit5 | KeyCode::Digit6 => {
+                let index = (key as u8 - KeyCode::Digit1 as u8) as usize;
+                if let Some(skill) = SkillKind::ALL.get(index) { self.action(HudAction::Skill(*skill)); }
+            }
+            KeyCode::KeyS => self.action(HudAction::Scanner),
+            KeyCode::KeyF | KeyCode::Home => {
+                self.camera.zoom_preset(render::camera::PRESET_SURFACE);
+                self.camera.glide_to_dir(self.sim.level.pod_tile.normal());
+            }
+            KeyCode::KeyC => {
+                if let Some(bot) = self.sim.bot(self.selected) {
+                    self.camera.zoom_preset(render::camera::PRESET_SURFACE);
+                    self.camera.glide_to_dir(bot.tile.normal());
+                }
+            }
+            KeyCode::KeyV if self.sim.level.revealed.contains(&self.sim.level.ship_tile) => {
+                self.camera.zoom_preset(render::camera::PRESET_SURFACE);
+                self.camera.glide_to_dir(self.sim.level.ship_tile.normal());
+            }
+            KeyCode::KeyX => self.action(HudAction::Cutaway),
+            KeyCode::KeyR => self.action(HudAction::Retry),
+            KeyCode::KeyN => self.action(HudAction::NextPlanet),
+            KeyCode::Tab => {
+                if let Some(bot) = self.sim.bots.iter().find(|b| b.id > self.selected && b.alive()).or_else(|| self.sim.bots.iter().find(|b| b.alive())) { self.selected = bot.id; }
+            }
+            KeyCode::Minus | KeyCode::NumpadSubtract => self.config.speed = 1.0,
+            KeyCode::Equal | KeyCode::NumpadAdd => self.config.speed = 10.0,
+            KeyCode::Space => self.config.speed = 0.0,
+            KeyCode::KeyG => self.camera.zoom_preset(render::camera::PRESET_GLOBE),
+            _ => {}
+        }
+    }
+
+    fn pick_bot(&self, position: winit::dpi::PhysicalPosition<f64>) -> Option<u64> {
+        let size = self.window.inner_size();
+        let aspect = size.width as f32 / size.height.max(1) as f32;
+        let click = glam::Vec2::new(position.x as f32, position.y as f32);
+        let alpha = (self.accumulator / TICKS_PER_SECOND as f32).clamp(0.0, 1.0);
+        self.sim.bots.iter()
+            .filter(|bot| matches!(bot.state, crate::sim::BotState::Marching | crate::sim::BotState::Falling))
+            .filter_map(|bot| {
+                let point = render::entities::bot_position(&self.sim.level.world, bot, alpha);
+                let screen = self.camera.project(point, aspect, [size.width, size.height])?;
+                let distance = (screen - click).length();
+                (distance <= 24.0).then_some((bot.id, distance))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(id, _)| id)
+    }
+
+    fn frame(&mut self) {
+        let now = Instant::now();
+        let dt = (now - self.previous).as_secs_f32().min(0.1);
+        self.previous = now;
+        self.camera.tick(dt);
+        let pan = ((self.keys.contains(&KeyCode::KeyD)) as i32 - (self.keys.contains(&KeyCode::KeyA)) as i32,
+            (self.keys.contains(&KeyCode::KeyW)) as i32 - (self.keys.contains(&KeyCode::KeyS)) as i32);
+        if pan != (0, 0) { self.camera.pan(pan.1 as f32, pan.0 as f32, dt); }
+        self.accumulator += dt * self.config.speed * TICKS_PER_SECOND as f32;
+        while self.accumulator >= 1.0 {
+            self.accumulator -= 1.0;
+            self.sim.tick();
+        }
+        if self.sim.spawned > self.last_spawned { self.sound(Sound::Deploy); self.last_spawned = self.sim.spawned; }
+        if self.sim.saved > self.last_saved { self.sound(Sound::Rescue); self.last_saved = self.sim.saved; }
+        let dead = self.sim.bots.iter().filter(|b| !b.alive()).count();
+        if dead > self.last_dead { self.sound(Sound::Hazard); self.last_dead = dead; }
+        if !self.status_sounded && self.sim.status != GameStatus::Running {
+            self.sound(if self.sim.status == GameStatus::Won { Sound::Win } else { Sound::Loss });
+            self.status_sounded = true;
+        }
+        self.window.request_redraw();
+    }
+}
+
+impl ApplicationHandler for State {
+    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match &event {
+            WindowEvent::CursorMoved { position, .. } => self.egui_input.events.push(egui::Event::PointerMoved(egui::Pos2::new(position.x as f32, position.y as f32))),
+            WindowEvent::MouseInput { state, button, .. } => self.egui_input.events.push(egui::Event::PointerButton {
+                pos: self.egui_input.events.iter().rev().find_map(|e| if let egui::Event::PointerMoved(p) = e { Some(*p) } else { None }).unwrap_or_default(),
+                button: match button { MouseButton::Left => egui::PointerButton::Primary, MouseButton::Right => egui::PointerButton::Secondary, MouseButton::Middle => egui::PointerButton::Middle, MouseButton::Back => egui::PointerButton::Extra1, MouseButton::Forward => egui::PointerButton::Extra2, MouseButton::Other(_) => egui::PointerButton::Primary },
+                pressed: *state == ElementState::Pressed, modifiers: Default::default(),
+            }),
+            _ => {}
+        }
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => {
+                if let Some(surface) = &self.gpu.surface {
+                    let caps = surface.get_capabilities(&self.gpu.adapter);
+                    surface.configure(&self.gpu.device, &wgpu::SurfaceConfiguration { usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        format: caps.formats[0], width: size.width.max(1), height: size.height.max(1), present_mode: caps.present_modes[0],
+                        alpha_mode: caps.alpha_modes[0], view_formats: vec![], desired_maximum_frame_latency: 2, color_space: wgpu::SurfaceColorSpace::Auto });
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let PhysicalKey::Code(key) = event.physical_key {
+                    if event.state == ElementState::Pressed && !event.repeat { self.key(key); }
+                    if event.state == ElementState::Pressed { self.keys.insert(key); } else { self.keys.remove(&key); }
+                }
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+                if !self.renderer.egui_ctx.egui_wants_pointer_input() {
+                    let pointer = self.egui_input.events.iter().rev().find_map(|event| match event { egui::Event::PointerMoved(point) => Some(*point), _ => None }).unwrap_or_default();
+                    let position = winit::dpi::PhysicalPosition::new(pointer.x as f64 * self.window.scale_factor(), pointer.y as f64 * self.window.scale_factor());
+                    if let Some(id) = self.pick_bot(position) {
+                        if id == self.selected && self.sim.bot(id).is_some_and(|bot| bot.skills.contains(&SkillKind::Blocker)) {
+                            let redirect = self.redirects.get(&id).copied().unwrap_or(self.hud.redirect).next();
+                            self.action(HudAction::Redirect(redirect));
+                        } else {
+                            self.selected = id;
+                        }
+                    }
+                }
+            }
+            WindowEvent::MouseInput { state, button: button @ (MouseButton::Right | MouseButton::Middle), .. } => {
+                self.drag = (state == ElementState::Pressed).then_some((button, 0.0, 0.0));
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some((_, x, y)) = self.drag {
+                    self.drag = Some((MouseButton::Right, position.x, position.y));
+                    if x != 0.0 || y != 0.0 { self.camera.orbit((position.x - x) as f32, (position.y - y) as f32); }
+                }
+            }
+            WindowEvent::MouseWheel {
+                delta: winit::event::MouseScrollDelta::LineDelta(_, y),
+                ..
+            } => self.camera.zoom(y),
+            WindowEvent::RedrawRequested => {
+                let egui_ctx = self.renderer.egui_ctx.clone();
+                let raw = egui_ctx.run_ui(std::mem::take(&mut self.egui_input), |ui| {
+                    self.hud.selected_id = self.selected;
+                    self.hud.planet = self.config.planet;
+                self.hud.speed = self.config.speed;
+                self.hud.cutaway = match self.sim.level.world.cutaway_mode { crate::voxel::CutawayMode::Off => "OFF", crate::voxel::CutawayMode::Crust => "CRUST", crate::voxel::CutawayMode::Mantle => "MANTLE", crate::voxel::CutawayMode::CoreXRay => "X-RAY" };
+                let actions = render::hud::draw(ui, &self.sim, &mut self.hud); for action in actions { self.action(action); }
+                });
+                let size = self.window.inner_size();
+                let surface = self.gpu.surface.as_ref().expect("window surface");
+                let wgpu::CurrentSurfaceTexture::Success(frame) = surface.get_current_texture() else { return };
+                let descriptor = egui_wgpu::ScreenDescriptor { size_in_pixels: [size.width, size.height], pixels_per_point: self.renderer.egui_ctx.pixels_per_point() };
+                let jobs = self.renderer.egui_ctx.tessellate(raw.shapes, raw.pixels_per_point);
+                let frame_alpha = (self.accumulator / TICKS_PER_SECOND as f32).clamp(0.0, 1.0);
+                self.renderer.render(&mut self.sim, &self.camera, &self.redirects, self.scanner_until, frame_alpha, &frame.texture.create_view(&Default::default()), [size.width, size.height], Some((jobs, descriptor)));
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) { self.frame(); }
+}
+
+struct App {
+    config: Config,
+    state: Option<State>,
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.state.is_none() { self.state = Some(State::new(event_loop, Config { planet: self.config.planet, seed: self.config.seed, speed: self.config.speed })); }
+    }
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Some(state) = &mut self.state { state.window_event(event_loop, id, event); }
+    }
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(state) = &mut self.state { state.about_to_wait(event_loop); }
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let config = Config::parse();
+    let event_loop = EventLoop::new()?;
+    event_loop.set_control_flow(ControlFlow::Poll);
+    event_loop.run_app(&mut App { config, state: None })?;
+    Ok(())
+}
+

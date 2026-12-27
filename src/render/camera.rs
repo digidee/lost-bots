@@ -1,0 +1,130 @@
+//! Smooth orbital camera over one spherical voxel planet.
+
+use glam::camera::rh::proj::directx;
+use glam::camera::rh::view::look_at_mat4;
+use glam::{Mat4, Vec3};
+
+use crate::voxel::{LAYER_H, PLANET_R};
+
+pub const DIST_MIN: f32 = 12.0;
+pub const DIST_MAX: f32 = 320.0;
+pub const PRESET_SURFACE: f32 = 34.0;
+pub const PRESET_GLOBE: f32 = 160.0;
+pub const GLIDE_R: f32 = PLANET_R + 7.0 * LAYER_H;
+
+pub fn smoothstepf(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub fn space_alpha(dist: f32) -> f32 { smoothstepf(80.0, 140.0, dist) }
+
+pub struct OrbitCamera {
+    pub focus_dir: Vec3,
+    pub north: Vec3,
+    pub east: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub dist: f32,
+    pub focus_target: Option<Vec3>,
+}
+
+impl Default for OrbitCamera {
+    fn default() -> Self {
+        Self { focus_dir: Vec3::Y, north: Vec3::NEG_Z, east: Vec3::X,
+            yaw: std::f32::consts::FRAC_PI_4, pitch: 50f32.to_radians(),
+            dist: PRESET_SURFACE, focus_target: None }
+    }
+}
+
+impl OrbitCamera {
+    pub fn reorthonormalize(&mut self) {
+        self.focus_dir = if self.focus_dir.is_finite() && self.focus_dir.length_squared() > 1e-8 { self.focus_dir.normalize() } else { Vec3::Y };
+        let fallback = if self.focus_dir.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+        self.east = (self.east - self.focus_dir * self.east.dot(self.focus_dir)).normalize_or(fallback);
+        self.north = self.focus_dir.cross(self.east).normalize();
+    }
+
+    pub fn set_focus_dir(&mut self, dir: Vec3) {
+        if dir.is_finite() && dir.length_squared() > 1e-8 { self.focus_dir = dir.normalize(); self.reorthonormalize(); }
+    }
+
+    pub fn glide_to_dir(&mut self, dir: Vec3) {
+        if dir.length_squared() > 1e-9 { self.focus_target = Some(dir.normalize()); }
+    }
+
+    pub fn look_target(&self) -> Vec3 {
+        self.focus_dir * GLIDE_R * (1.0 - smoothstepf(140.0, 240.0, self.dist))
+    }
+
+    pub fn eye(&self) -> Vec3 {
+        let horiz = (self.north * self.yaw.cos() + self.east * self.yaw.sin()) * self.pitch.cos();
+        self.look_target() + (horiz + self.focus_dir * self.pitch.sin()) * self.dist
+    }
+
+    pub fn view_proj(&self, aspect: f32) -> Mat4 {
+        directx::perspective(0.9, aspect, 0.5, 2400.0) * look_at_mat4(self.eye(), self.look_target(), self.focus_dir)
+    }
+
+    pub fn sun_dir(&self) -> Vec3 { Vec3::new(0.45, 0.78, 0.42).normalize() }
+
+    pub fn light_view_proj(&self, extent: f32) -> Mat4 {
+        let target = self.look_target();
+        let view = look_at_mat4(target + self.sun_dir() * extent * 1.6, target, self.focus_dir);
+        directx::orthographic(-extent, extent, -extent, extent, 1.0, extent * 4.0) * view
+    }
+
+    pub fn project(&self, world: Vec3, aspect: f32, size: [u32; 2]) -> Option<glam::Vec2> {
+        let clip = self.view_proj(aspect) * world.extend(1.0);
+        if clip.w <= 0.0 || !clip.is_finite() { return None; }
+        let ndc = clip.truncate() / clip.w;
+        if ndc.x.abs() > 1.0 || ndc.y.abs() > 1.0 { return None; }
+        Some(glam::Vec2::new((ndc.x * 0.5 + 0.5) * size[0] as f32, (0.5 - ndc.y * 0.5) * size[1] as f32))
+    }
+
+    pub fn orbit(&mut self, dx: f32, dy: f32) {
+        self.yaw -= dx * 0.008;
+        self.pitch = (self.pitch + dy * 0.008).clamp(22f32.to_radians(), 80f32.to_radians());
+    }
+
+    pub fn pan(&mut self, fwd: f32, right: f32, dt: f32) {
+        let movement = -(self.north * self.yaw.cos() + self.east * self.yaw.sin()) * fwd
+            + (self.north * self.yaw.sin() - self.east * self.yaw.cos()) * right;
+        if movement.length_squared() < 1e-12 { return; }
+        let axis = self.focus_dir.cross(movement.normalize()).normalize();
+        let rotation = glam::Quat::from_axis_angle(axis, (self.dist * 0.55 + 8.0) * dt / GLIDE_R);
+        self.focus_dir = (rotation * self.focus_dir).normalize();
+        self.north = (rotation * self.north).normalize();
+        self.east = (rotation * self.east).normalize();
+    }
+
+    pub fn zoom(&mut self, delta: f32) {
+        self.dist = (self.dist * (-delta * 0.002).exp()).clamp(DIST_MIN, DIST_MAX);
+    }
+
+    pub fn zoom_preset(&mut self, dist: f32) { self.dist = dist.clamp(DIST_MIN, DIST_MAX); }
+
+    pub fn tick(&mut self, dt: f32) {
+        let Some(target) = self.focus_target else { return };
+        let axis = self.focus_dir.cross(target).normalize_or(Vec3::X);
+        let rotation = glam::Quat::from_axis_angle(axis, self.focus_dir.dot(target).acos() * (1.0 - (-dt * 4.0).exp()));
+        self.focus_dir = (rotation * self.focus_dir).normalize();
+        self.north = (rotation * self.north).normalize();
+        self.east = (rotation * self.east).normalize();
+        self.reorthonormalize();
+        if self.focus_dir.dot(target) > 0.9999 { self.focus_target = None; }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projection_matches_screen_picking_coordinates() {
+        let camera = OrbitCamera::default();
+        let point = camera.look_target();
+        let screen = camera.project(point, 16.0 / 9.0, [1600, 900]).unwrap();
+        assert!((screen - glam::Vec2::new(800.0, 450.0)).length() < 1e-3);
+    }
+}
