@@ -54,6 +54,16 @@ pub fn scanner_text(ping: crate::sim::ScannerPing) -> String {
     format!("PING: {} ({} tiles {})", if ping.warm { ping.band() } else { "COLD" }, ping.distance_tiles, bearing)
 }
 
+fn victory_telemetry(sim: &GameSim, hud: &Hud) -> Vec<String> {
+    let seconds = sim.time_left_ticks() / 4;
+    let lost = sim.bots.iter().filter(|bot| matches!(bot.state, BotState::Splatted | BotState::LostToHazard)).count();
+    let mut lines = vec![format!("SAVED {}/{} | LOST {} | TIME {:02}:{:02}", sim.saved, sim.level.quota, lost, seconds / 60, seconds % 60)];
+    if hud.auto_solve && !hud.auto_status.is_empty() {
+        lines.push(hud.auto_status.clone());
+    }
+    lines
+}
+
 fn button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, action: HudAction, actions: &mut Vec<HudAction>) {
     if ui.button(text).clicked() { actions.push(action); }
 }
@@ -114,12 +124,16 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             .show(ui.ctx(), |ui| {
                 ui.vertical_centered(|ui| {
                     ui.heading(RichText::new(title).color(color));
-                    ui.label(format!("Saved {} of {} required", sim.saved, sim.level.quota));
                     if sim.status == GameStatus::Won {
                         ui.heading(RichText::new("*".repeat(sim.victory_stars() as usize)).color(egui::Color32::YELLOW));
-                    }
-                    if let Some(reason) = &sim.loss_reason {
-                        ui.label(reason);
+                        for line in victory_telemetry(sim, hud) {
+                            ui.label(line);
+                        }
+                    } else {
+                        ui.label(format!("Saved {} of {} required", sim.saved, sim.level.quota));
+                        if let Some(reason) = &sim.loss_reason {
+                            ui.label(reason);
+                        }
                     }
                     ui.horizontal(|ui| {
                         if sim.status == GameStatus::Won { button(ui, "Next Planet", HudAction::NextPlanet, &mut actions); }
@@ -138,6 +152,23 @@ mod tests {
     #[test]
     fn auto_solve_is_enabled_by_default() {
         assert!(Hud::default().auto_solve);
+    }
+
+    #[test]
+    fn victory_overlay_and_source_are_strictly_ascii() {
+        assert!(include_str!("hud.rs").is_ascii());
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        sim.status = GameStatus::Won;
+        sim.saved = sim.level.quota;
+        let hud = Hud { auto_status: "AUTO: RESCUE COMPLETE".to_string(), ..Hud::default() };
+        let lines = victory_telemetry(&sim, &hud);
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(|line| line.is_ascii()));
+        assert!(lines[0].contains("SAVED"));
+        assert!(lines[0].contains("LOST 0"));
+        assert!(lines[0].contains("TIME"));
+        assert_eq!(lines[1], hud.auto_status);
+        assert!(("*".repeat(sim.victory_stars() as usize)).is_ascii());
     }
 
     #[test]

@@ -270,10 +270,12 @@ impl State {
             self.free_camera = true;
             self.camera.pan(pan.1 as f32, pan.0 as f32, dt);
         }
-        if cinematic_camera_enabled(self.auto_solve, self.free_camera) && self.drag.is_none() && pan == (0, 0)
-            && let Some(lead) = self.sim.bots.iter().find(|bot| bot.alive())
-        {
-            self.camera.cinematic_glide_to_dir(lead.tile.normal());
+        if cinematic_camera_enabled(self.auto_solve, self.free_camera) && self.drag.is_none() && pan == (0, 0) {
+            if self.sim.status == GameStatus::Won {
+                self.camera.cinematic_glide_to_dir(self.sim.level.ship_tile.normal());
+            } else if let Some(lead) = self.sim.bots.iter().find(|bot| bot.alive()) {
+                self.camera.cinematic_glide_to_dir(lead.tile.normal());
+            }
         }
         self.accumulator += dt * self.config.speed * TICKS_PER_SECOND as f32;
         while self.accumulator >= 1.0 {

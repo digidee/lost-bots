@@ -170,6 +170,26 @@ fn ship_launch_offset(position: Vec3, won: bool, frame_alpha: f32) -> Vec3 {
     position.normalize() * (12.0 * t)
 }
 
+pub fn victory_fireworks(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    if sim.status != GameStatus::Won || !sim.level.revealed.contains(&sim.level.ship_tile) {
+        return Vec::new();
+    }
+    let t = frame_alpha.clamp(0.0, 1.0);
+    let up = sim.level.ship_tile.normal();
+    let tangent = up.cross(Vec3::Y).normalize_or(up.cross(Vec3::X).normalize());
+    let bitangent = up.cross(tangent).normalize();
+    let base = surface_pos_for(sim.level.ship_tile, world.height(sim.level.ship_tile));
+    let center = base + ship_launch_offset(base, true, t);
+    let colors = [[0.15, 0.92, 1.0], [1.0, 0.80, 0.14], [0.18, 1.0, 0.45]];
+    (0..18).map(|i| {
+        let ring = i / 6;
+        let angle = (i % 6) as f32 / 6.0 * std::f32::consts::TAU + ring as f32 * 0.35;
+        let radius = 0.35 + t * (1.2 + ring as f32 * 0.45);
+        let offset = (tangent * angle.cos() + bitangent * angle.sin()) * radius + up * ring as f32 * 0.18;
+        cube(Mat4::from_translation(center + offset) * Mat4::from_scale(Vec3::splat(0.09)), colors[i % 3], 3.8)
+    }).collect()
+}
+
 pub fn bot_tint(state: BotState) -> [f32; 3] {
     match state {
         BotState::Marching => [0.25, 0.85, 1.0],
@@ -471,6 +491,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], scanner_until_tic
     let world = &sim.level.world;
     out.cubes.extend(route_preview_markers(world, sim, route_preview));
     out.cubes.extend(ambient_particles(sim, frame_alpha));
+    out.cubes.extend(victory_fireworks(world, sim, frame_alpha));
     let revealed = |tile| sim.level.revealed.contains(&tile);
     out.model_glow(ModelId::DropPod, frame(world, sim.level.pod_tile, sim.level.initial_direction, 0.0, 1.0), [1.0, 0.75, 0.35], 0.6);
     if revealed(sim.level.ship_tile) {
@@ -759,6 +780,28 @@ mod tests {
         assert!(ship_launch_offset(base, true, 0.5).length() > 4.0);
         assert!(ship_launch_offset(base, true, 1.0).length() >= 12.0);
         assert!(ship_launch_offset(base, true, 4.0).length() <= 12.0);
+    }
+
+    #[test]
+    fn victory_fireworks_emit_only_when_won_and_revealed() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        sim.level.revealed.remove(&sim.level.ship_tile);
+        assert!(victory_fireworks(&sim.level.world, &sim, 0.5).is_empty());
+        sim.status = GameStatus::Won;
+        assert!(victory_fireworks(&sim.level.world, &sim, 0.5).is_empty());
+        sim.level.revealed.insert(sim.level.ship_tile);
+        let first = victory_fireworks(&sim.level.world, &sim, 0.25);
+        assert_eq!(first.len(), 18);
+        assert_eq!(first, victory_fireworks(&sim.level.world, &sim, 0.25));
+        assert!(first.iter().all(|spark| spark.color[3] == 3.8));
+        for color in [[0.15, 0.92, 1.0], [1.0, 0.80, 0.14], [0.18, 1.0, 0.45]] {
+            assert_eq!(first.iter().filter(|spark| spark.color[..3] == color).count(), 6);
+        }
+        let early = victory_fireworks(&sim.level.world, &sim, 0.0);
+        let late = victory_fireworks(&sim.level.world, &sim, 1.0);
+        assert!(early.iter().zip(late).all(|(a, b)| a.model.w_axis.truncate() != b.model.w_axis.truncate()));
+        sim.status = GameStatus::Running;
+        assert!(victory_fireworks(&sim.level.world, &sim, 0.5).is_empty());
     }
 
     #[test]
