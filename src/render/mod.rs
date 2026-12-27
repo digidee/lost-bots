@@ -368,7 +368,7 @@ impl Renderer {
             }
         }
         let fog_view = self.fog_tex.create_view(&Default::default());
-        self.post.trace_rays(&mut encoder, &depth_view, &fog_view, cam.view_proj(aspect).inverse(), cam.view_proj(aspect), eye, sun, sim.tick as f32 / 4.0, sim.level.world.cutaway_mode == CutawayMode::Off);
+        self.post.trace_rays(&mut encoder, &depth_view, &fog_view, cam.view_proj(aspect), cam.view_proj(aspect).inverse(), eye, sun, sim.tick as f32 / 4.0, sim.level.world.cutaway_mode == CutawayMode::Off);
         let bright = self.post.bloom_a_view().clone();
         let blur_h = self.post.bloom_b_view().clone();
         let blur_v = self.post.bloom_a_view().clone();
@@ -454,7 +454,9 @@ mod tests {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
         });
         let view = target.create_view(&Default::default());
-        renderer.render(&mut sim, &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+        for _ in 0..2 {
+            renderer.render(&mut sim, &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+        }
         gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     }
 

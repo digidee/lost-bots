@@ -146,10 +146,10 @@ fn fs_composite(i : VSOut) -> @location(0) vec4<f32> {
         var weight_sum = 0.0;
         for (var k = 0; k < 5; k = k + 1) {
             let sample_pixel = clamp(vec2<i32>(i.uv * vec2<f32>(full_dims)) + offsets[k], vec2<i32>(0), full_dims - vec2<i32>(1));
-            let sample_ray = clamp(sample_pixel / 2, vec2<i32>(0), half_dims - vec2<i32>(1));
             let sample_z = lin_z(textureLoad(depth_tex, sample_pixel, 0), pu.ssao.y, pu.ssao.z);
             let weight = exp(-abs(sample_z - center_z) * 1.2);
-            denoised_sum = denoised_sum + textureLoad(ray_tex, sample_ray, 0) * weight;
+            let sample_uv = clamp(i.uv + vec2<f32>(offsets[k]) / vec2<f32>(half_dims), vec2<f32>(0.0), vec2<f32>(1.0));
+            denoised_sum = denoised_sum + textureSampleLevel(ray_tex, ray_smp, sample_uv, 0.0) * weight;
             weight_sum = weight_sum + weight;
         }
         let denoised = denoised_sum / max(weight_sum, 0.0001);

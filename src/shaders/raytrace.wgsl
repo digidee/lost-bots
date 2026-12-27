@@ -4,9 +4,11 @@
 struct RayUniforms {
     view_proj: mat4x4<f32>,
     inv_view_proj: mat4x4<f32>,
+    prev_view_proj: mat4x4<f32>,
     cam_pos: vec4<f32>,
     sun_dir: vec4<f32>,
     params: vec4<f32>, // full width, full height, time, enabled
+    temporal: vec4<f32>, // frame index, has history, unused, unused
 }
 @group(0) @binding(0) var<uniform> ru: RayUniforms;
 @group(0) @binding(1) var hdr_tex: texture_2d<f32>;
@@ -14,6 +16,7 @@ struct RayUniforms {
 @group(0) @binding(3) var height_tex: texture_2d<f32>;
 @group(0) @binding(4) var height_smp: sampler;
 @group(0) @binding(5) var out_tex: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(6) var history_tex: texture_2d<f32>;
 
 const PI: f32 = 3.14159265358979;
 
@@ -43,6 +46,32 @@ fn atlas_coord(d: vec3<f32>) -> vec2<i32> {
     return vec2<i32>(i32(face * 64.0 + clamp(u, 0.0, 63.0)), i32(clamp(v, 0.0, 63.0)));
 }
 
+fn atlas_uv(d: vec3<f32>) -> vec2<f32> {
+    let nd = normalize(d);
+    let ad = abs(nd);
+    var face = 0.0;
+    var major = nd.y;
+    var u_axis = vec3<f32>(0.0, 0.0, 1.0);
+    var v_axis = vec3<f32>(1.0, 0.0, 0.0);
+    if ad.x >= ad.y && ad.x >= ad.z {
+        major = nd.x;
+        if nd.x > 0.0 { face = 2.0; u_axis = vec3<f32>(0.0, 1.0, 0.0); v_axis = vec3<f32>(0.0, 0.0, 1.0); }
+        else { face = 3.0; u_axis = vec3<f32>(0.0, 0.0, 1.0); v_axis = vec3<f32>(0.0, 1.0, 0.0); }
+    } else if ad.y >= ad.z {
+        major = nd.y;
+        if nd.y > 0.0 { face = 0.0; u_axis = vec3<f32>(1.0, 0.0, 0.0); v_axis = vec3<f32>(0.0, 0.0, 1.0); }
+        else { face = 1.0; u_axis = vec3<f32>(0.0, 0.0, 1.0); v_axis = vec3<f32>(1.0, 0.0, 0.0); }
+    } else {
+        major = nd.z;
+        if nd.z > 0.0 { face = 4.0; u_axis = vec3<f32>(1.0, 0.0, 0.0); v_axis = vec3<f32>(0.0, 1.0, 0.0); }
+        else { face = 5.0; u_axis = vec3<f32>(0.0, 0.0, 1.0); v_axis = vec3<f32>(0.0, 1.0, 0.0); }
+    }
+    let inv = 1.0 / max(abs(major), 0.00001);
+    let u = (atan(dot(nd, u_axis) * inv) / (PI * 0.25) + 1.0) * 32.0;
+    let v = (atan(dot(nd, v_axis) * inv) / (PI * 0.25) + 1.0) * 32.0;
+    return vec2<f32>(face * 64.0 + clamp(u, 0.5, 63.5), clamp(v, 0.5, 63.5)) / vec2<f32>(384.0, 64.0);
+}
+
 fn terrain_radius(d: vec3<f32>) -> f32 {
     return 64.0 + textureLoad(height_tex, atlas_coord(d), 0).g * 255.0 * 0.85;
 }
@@ -64,6 +93,8 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let dir = normalize(world_far - ru.cam_pos.xyz);
     let view_z = (0.5 * 18000.0) / max(18000.0 - depth * (18000.0 - 0.5), 0.001);
     let p = ru.cam_pos.xyz + dir * view_z;
+    let ign = fract(52.9829189 * fract(dot(vec2<f32>(id.xy), vec2<f32>(0.06711056, 0.00583715)) + ru.temporal.x * 0.61803399));
+    let jitter = ign * PI * 2.0;
     let atlas_meta = textureLoad(height_tex, atlas_coord(p), 0);
     let discovered = atlas_meta.r;
     let mat_class = atlas_meta.b;
@@ -80,7 +111,7 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let sun_origin = p + n * 0.18;
     let sun = normalize(ru.sun_dir.xyz);
     for (var i = 0; i < 12; i = i + 1) {
-        let distance = 0.5 + 0.35 * (pow(1.32, f32(i)) - 1.0) / 0.32;
+        let distance = 0.14 + 0.08 * fract(jitter) + 0.5 + 0.35 * (pow(1.32, f32(i)) - 1.0) / 0.32;
         let q = sun_origin + sun * distance;
         let clearance = (length(q) - terrain_radius(q)) / max(distance, 0.5);
         min_clearance = min(min_clearance, clearance);
@@ -92,7 +123,7 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let t2 = normalize(cross(n, t1));
     var crevice_occlusion = 0.0;
     for (var i = 0; i < 6; i = i + 1) {
-        let angle = f32(i) * PI / 3.0;
+        let angle = f32(i) * PI / 3.0 + jitter;
         let tangent = t1 * cos(angle) + t2 * sin(angle);
         let neighbor = normalize(p + tangent * 1.1);
         let elevation = terrain_radius(neighbor) - length(p);
@@ -145,20 +176,33 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     var emissive_gi = vec3<f32>(0.0);
     for (var i = 0; i < 8; i = i + 1) {
         let angle = f32(i) * PI * 0.25;
-        let radius = select(1.5, 3.2, (i % 2) == 1);
         let tangent = t1 * cos(angle) + t2 * sin(angle);
-        let neighbor = textureLoad(height_tex, atlas_coord(normalize(p + tangent * radius)), 0);
-        if neighbor.r >= 0.5 {
-            let attenuation = 1.0 / (radius * radius);
-            if neighbor.b > 0.85 {
-                emissive_gi = emissive_gi + vec3<f32>(1.0, 0.32, 0.05) * attenuation;
-            } else if neighbor.a > 0.55 && neighbor.a < 0.85 {
-                emissive_gi = emissive_gi + vec3<f32>(0.95, 0.18, 0.65) * attenuation;
-            } else if neighbor.a > 0.20 && neighbor.a <= 0.55 {
-                emissive_gi = emissive_gi + vec3<f32>(0.15, 0.85, 1.0) * attenuation;
+        for (var r = 0; r < 2; r = r + 1) {
+            let radius = select(1.2, 2.5, r == 1);
+            let neighbor = textureSampleLevel(height_tex, height_smp, atlas_uv(normalize(p + tangent * radius)), 0.0);
+            if neighbor.r >= 0.5 {
+                let attenuation = 1.0 / (radius * radius);
+                if neighbor.b > 0.85 {
+                    emissive_gi = emissive_gi + vec3<f32>(1.0, 0.32, 0.05) * attenuation * 0.065;
+                } else if neighbor.a > 0.55 && neighbor.a < 0.85 {
+                    emissive_gi = emissive_gi + vec3<f32>(0.95, 0.18, 0.65) * attenuation * 0.045;
+                } else if neighbor.a > 0.20 && neighbor.a <= 0.55 {
+                    emissive_gi = emissive_gi + vec3<f32>(0.15, 0.85, 1.0) * attenuation * 0.045;
+                }
             }
         }
     }
-    emissive_gi = clamp(emissive_gi, vec3<f32>(0.0), vec3<f32>(0.45));
-    textureStore(out_tex, vec2<i32>(id.xy), vec4<f32>(reflection + emissive_gi, clamp(rt_shadow * rt_ao, 0.35, 1.0)));
+    emissive_gi = clamp(emissive_gi, vec3<f32>(0.0), vec3<f32>(0.38));
+    let current = vec4<f32>(reflection + emissive_gi, clamp(rt_shadow * rt_ao, 0.35, 1.0));
+    var final_val = current;
+    let prev_clip = ru.prev_view_proj * vec4<f32>(p, 1.0);
+    if ru.temporal.y > 0.5 && prev_clip.w > 0.001 {
+        let prev_uv = vec2<f32>(prev_clip.x / prev_clip.w * 0.5 + 0.5, 0.5 - prev_clip.y / prev_clip.w * 0.5);
+        if all(prev_uv > vec2<f32>(0.01)) && all(prev_uv < vec2<f32>(0.99)) {
+            let prev = textureSampleLevel(history_tex, height_smp, prev_uv, 0.0);
+            let prev_clamped = clamp(prev, current * 0.65 - vec4<f32>(0.05), current * 1.35 + vec4<f32>(0.05));
+            final_val = mix(current, prev_clamped, 0.72);
+        }
+    }
+    textureStore(out_tex, vec2<i32>(id.xy), final_val);
 }

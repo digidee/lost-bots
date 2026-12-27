@@ -73,9 +73,11 @@ pub fn fulltri_uv(vi: u32) -> [f32; 2] {
 struct RayUniforms {
     view_proj: Mat4,
     inv_view_proj: Mat4,
+    prev_view_proj: Mat4,
     cam_pos: [f32; 4],
     sun_dir: [f32; 4],
     params: [f32; 4], // width, height, time, enabled
+    params2: [f32; 4], // frame index, has history, unused, unused
 }
 
 /// Half-resolution screen-space secondary ray tracer. The height atlas provides
@@ -89,6 +91,9 @@ struct RayTracer {
     bgl: wgpu::BindGroupLayout,
     pipeline: wgpu::ComputePipeline,
     target: Option<Target>,
+    history: Option<Target>,
+    prev_view_proj: Option<Mat4>,
+    frame_index: u32,
     enabled: bool,
 }
 
@@ -109,6 +114,7 @@ impl RayTracer {
                 wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
                 wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
                 wgpu::BindGroupLayoutEntry { binding: 5, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: wgpu::TextureFormat::Rgba16Float, view_dimension: wgpu::TextureViewDimension::D2 }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 6, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
             ],
         });
         let module = device.create_shader_module(wgpu::include_wgsl!("../shaders/raytrace.wgsl"));
@@ -117,7 +123,7 @@ impl RayTracer {
             module: &module, entry_point: Some("cs_main"), compilation_options: Default::default(), cache: None,
         });
         let enabled = std::env::var("LOST_BOTS_RAY_TRACING").map(|v| v != "0" && !v.eq_ignore_ascii_case("false")).unwrap_or(true);
-        Self { device: device.clone(), queue: queue.clone(), uniform_buf, sampler: sampler.clone(), bgl, pipeline, target: None, enabled }
+        Self { device: device.clone(), queue: queue.clone(), uniform_buf, sampler: sampler.clone(), bgl, pipeline, target: None, history: None, prev_view_proj: None, frame_index: 0, enabled }
     }
 
     fn ensure(&mut self, size: [u32; 2]) {
@@ -125,16 +131,28 @@ impl RayTracer {
         if self.target.as_ref().is_some() {
             return;
         }
-        self.target = Some(make_target(&self.device, "ray-trace-half", half));
+        self.prev_view_proj = None;
+        self.frame_index = 0;
+        self.target = Some(make_ray_target(&self.device, "ray-trace-half", half, wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT));
+        self.history = Some(make_ray_target(&self.device, "ray-trace-history", half, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::STORAGE_BINDING));
     }
 
     fn view(&self) -> &wgpu::TextureView { &self.target.as_ref().expect("ray target").view }
 
     #[allow(clippy::too_many_arguments)]
-    fn dispatch(&self, encoder: &mut wgpu::CommandEncoder, hdr: &wgpu::TextureView, depth: &wgpu::TextureView, fog: &wgpu::TextureView, view_proj: Mat4, inv_view_proj: Mat4, eye: glam::Vec3, sun: glam::Vec3, time: f32, size: [u32; 2], enabled: bool) {
-        let u = RayUniforms { view_proj, inv_view_proj, cam_pos: [eye.x, eye.y, eye.z, 1.0], sun_dir: [sun.x, sun.y, sun.z, 0.0], params: [size[0] as f32, size[1] as f32, time, (self.enabled && enabled) as u32 as f32] };
+    fn dispatch(&mut self, encoder: &mut wgpu::CommandEncoder, hdr: &wgpu::TextureView, depth: &wgpu::TextureView, fog: &wgpu::TextureView, view_proj: Mat4, inv_view_proj: Mat4, eye: glam::Vec3, sun: glam::Vec3, time: f32, size: [u32; 2], enabled: bool) {
+        let target = self.target.as_ref().expect("ray target");
+        let history = self.history.as_ref().expect("ray history");
+        let u = RayUniforms {
+            view_proj,
+            inv_view_proj,
+            prev_view_proj: self.prev_view_proj.unwrap_or(view_proj),
+            cam_pos: [eye.x, eye.y, eye.z, 1.0],
+            sun_dir: [sun.x, sun.y, sun.z, 0.0],
+            params: [size[0] as f32, size[1] as f32, time, (self.enabled && enabled) as u32 as f32],
+            params2: [self.frame_index as f32, self.prev_view_proj.is_some() as u32 as f32, 0.0, 0.0],
+        };
         self.queue.write_buffer(&self.uniform_buf, 0, cast_slice(&[u]));
-        let target = self.view().clone();
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ray-trace-bg"), layout: &self.bgl,
             entries: &[
@@ -143,7 +161,8 @@ impl RayTracer {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(depth) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(fog) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&target) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&target.view) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&history.view) },
             ],
         });
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("secondary-ray-trace"), timestamp_writes: None });
@@ -151,14 +170,27 @@ impl RayTracer {
         pass.set_bind_group(0, &bg, &[]);
         let half = [(size[0] / 2).max(1), (size[1] / 2).max(1)];
         pass.dispatch_workgroups(half[0].div_ceil(8), half[1].div_ceil(8), 1);
+        drop(pass);
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo { texture: &target.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyTextureInfo { texture: &history.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::Extent3d { width: half[0], height: half[1], depth_or_array_layers: 1 },
+        );
+        self.prev_view_proj = Some(view_proj);
+        self.frame_index = self.frame_index.wrapping_add(1);
     }
 }
 
 struct Target {
+    texture: wgpu::Texture,
     view: wgpu::TextureView,
 }
 
 fn make_target(device: &wgpu::Device, label: &str, size: [u32; 2]) -> Target {
+    make_ray_target(device, label, size, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING)
+}
+
+fn make_ray_target(device: &wgpu::Device, label: &str, size: [u32; 2], usage: wgpu::TextureUsages) -> Target {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         dimension: wgpu::TextureDimension::D2,
@@ -170,11 +202,11 @@ fn make_target(device: &wgpu::Device, label: &str, size: [u32; 2]) -> Target {
         mip_level_count: 1,
         sample_count: 1,
         format: wgpu::TextureFormat::Rgba16Float,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+        usage,
         view_formats: &[],
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-    Target { view }
+    Target { texture: tex, view }
 }
 
 pub struct PostFx {
@@ -416,6 +448,7 @@ impl PostFx {
         let half = [(size[0].max(2)) / 2, (size[1].max(2)) / 2];
         self.hdr = Some(make_target(&self.device, "hdr-color", size));
         self.ray.target = None;
+        self.ray.history = None;
         self.ray.ensure(size);
         self.bloom_a = Some(make_target(&self.device, "bloom-a", half));
         self.bloom_b = Some(make_target(&self.device, "bloom-b", half));
@@ -437,7 +470,7 @@ impl PostFx {
     pub fn ray_view(&self) -> &wgpu::TextureView { self.ray.view() }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn trace_rays(&self, encoder: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView, fog: &wgpu::TextureView, view_proj: Mat4, inv_view_proj: Mat4, eye: glam::Vec3, sun: glam::Vec3, time: f32, enabled: bool) {
+    pub fn trace_rays(&mut self, encoder: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView, fog: &wgpu::TextureView, view_proj: Mat4, inv_view_proj: Mat4, eye: glam::Vec3, sun: glam::Vec3, time: f32, enabled: bool) {
         let hdr = self.hdr.as_ref().expect("hdr").view.clone();
         self.ray.dispatch(encoder, &hdr, depth, fog, view_proj, inv_view_proj, eye, sun, time, self.size, enabled);
     }
@@ -571,6 +604,25 @@ impl PostFx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ray_uniform_layout_and_resize_reset_temporal_history() {
+        assert_eq!(size_of::<RayUniforms>(), 256);
+        assert_eq!(align_of::<RayUniforms>(), 16);
+        assert_eq!(std::mem::offset_of!(RayUniforms, params2), 240);
+
+        let gpu = crate::gpu::Gpu::headless();
+        let sampler = gpu.device.create_sampler(&Default::default());
+        let mut ray = RayTracer::new(&gpu.device, &gpu.queue, &sampler);
+        ray.ensure([64, 64]);
+        ray.prev_view_proj = Some(Mat4::IDENTITY);
+        ray.frame_index = 7;
+        ray.target = None;
+        ray.history = None;
+        ray.ensure([128, 128]);
+        assert!(ray.prev_view_proj.is_none());
+        assert_eq!(ray.frame_index, 0);
+    }
 
     #[test]
     fn aces_finite_and_bounded() {
