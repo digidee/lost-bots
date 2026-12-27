@@ -57,3 +57,16 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
   - Vivid molten magma lava oceans with animated crust ripples and warm ember mist on Volcanic planets.
   - `SEED <N>` display + `New Seed` reroll button in the top HUD bar, 1–3 star victory ratings, and persistent best stars (`saves/progress.json`).
   - 100-seed headless solvability soak test (`49/49` release tests passing, 0 clippy warnings, strictly ASCII HUD).
+
+---
+
+## Phase 4: Autonomous AI, True PBR, Hero 3D Assets & Voxel Raytracing (Milestones 4–11, Completed)
+
+- **Milestone 4 & Physics Polish**: Deterministic `AutoSolver` (`[O]` toggle) with cinematic camera tracking, monotonic difficulty scaling (`EASY`..`EXPERT`), seam-safe multi-segment route generation, and strict no-free-`+1`-climb elevation physics (`new_h > old_h` requires `Climber` or `Basher`).
+- **Milestone 5 (True PBR & Hero Puzzle Props)**: Lossless 16-bit metallic/roughness PBR packing from glTF 2.0 in `src/render/models.rs`, full Cook-Torrance GGX + analytical IBL shading in `entity.wgsl`, and 4 new Blender hero `.glb` props (`portal_gate`, `energy_gate`, `pressure_plate`, `hazard_trap`) plus upgraded Drop Pod and Starship.
+- **Milestone 6 (Material-Aware Voxel Raytracing & GI)**: Upgraded `fog_tex` to `Rgba8Unorm` (`R` discovered, `G` height, `B` material class, `A` emissive GI source), raytraced soft sun shadows, 6-tap heightfield RTAO, material-aware glossy water/ice reflections, colored local lava/portal GI, and 5-tap depth-aware bilateral denoising.
+- **Milestone 7 (Atmosphere & Biome FX)**: Rayleigh/Mie solar limb scattering, biome-tuned atmospheric palettes, Cryo polar aurora ribbons, animated dual-octave water waves, convective basalt crust veins over molten lava, rising volcanic embers, drifting Cryo snow sparkles, and night/underground bot headlights.
+- **Milestone 8 (Trap-Aware Multi-Skill Optimal AI)**: Trap-penalized pathfinding, Blocker self-blocking prevention (`path_blocks`), `Climber` wall fallback when `Basher` charges are empty, and strictly-ASCII solver telemetry.
+- **Milestone 9 (Distinct Hero Bot Models)**: 4 new Blender hero bot `.glb` assets (`bot_blocker`, `bot_climber`, `bot_floater`, `bot_bomber`, 19 `.glb` models total: 98,589 verts / 165,888 tris) with dedicated skill-to-model mapping and close-up QA showcase.
+- **Milestone 10 (Temporal Raytracing Accumulation)**: Half-res history texture, `prev_view_proj` reprojection with anti-ghosting clamping, Interleaved Gradient Noise (IGN) jitter, and stripe-free bilinear emissive GI.
+- **Milestone 11 (Live AI Route Preview & 20-Planet Optimal Soak)**: `[T]` toggleable fog-safe cyan route preview waypoints, guarded Bomber trap-clearing for high-frequency traps, and 20-planet multi-seed fast-clear verification (`77/77` release tests passing, 0 clippy warnings, strictly ASCII HUD).

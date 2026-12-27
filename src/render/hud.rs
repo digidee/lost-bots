@@ -15,6 +15,7 @@ pub enum HudAction {
     NextSeed,
     Retry,
     ToggleAutoSolve,
+    ToggleRoutePreview,
 }
 
 pub struct Hud {
@@ -28,13 +29,14 @@ pub struct Hud {
     pub seed: u64,
     pub best_stars: u8,
     pub auto_solve: bool,
+    pub show_route: bool,
     pub auto_status: String,
     pub difficulty: &'static str,
 }
 
 impl Default for Hud {
     fn default() -> Self {
-        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", planet: 1, seed: 1, best_stars: 0, auto_solve: true, auto_status: String::new(), difficulty: "EASY" }
+        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, auto_status: String::new(), difficulty: "EASY" }
     }
 }
 
@@ -63,12 +65,13 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             if ui.add_enabled(hud.planet > 1, egui::Button::new("<")).clicked() { actions.push(HudAction::PrevPlanet); }
             ui.label(format!("Planet #{} ({})", hud.planet, hud.difficulty));
             button(ui, ">", HudAction::NextPlanet, &mut actions);
-            button(ui, format!("[O] Auto-Solve: {}", if hud.auto_solve { "ON" } else { "OFF" }), HudAction::ToggleAutoSolve, &mut actions);
-            ui.label(format!("SEED {}", hud.seed));
-            button(ui, "New Seed", HudAction::NextSeed, &mut actions);
+            button(ui, format!("[O] Auto:{}", if hud.auto_solve { "ON" } else { "OFF" }), HudAction::ToggleAutoSolve, &mut actions);
+            button(ui, format!("[T] Path:{}", if hud.show_route { "ON" } else { "OFF" }), HudAction::ToggleRoutePreview, &mut actions);
+            ui.label(format!("S:{}", hud.seed));
+            button(ui, "Reroll", HudAction::NextSeed, &mut actions);
             if hud.best_stars > 0 { ui.label(format!("BEST {}", "*".repeat(hud.best_stars as usize))); }
-            ui.label(format!("{} | TIME {:02}:{:02} | SAVED {}/{} | OUT {} | TOTAL {}", sim.level.world.theme.name(), seconds / 60, seconds % 60, sim.saved, sim.level.quota, out, sim.spawned));
-            ui.label(format!("SPEED {:.1}x CUTAWAY {}", hud.speed, hud.cutaway));
+            ui.label(format!("{} | {:02}:{:02} | SAVED {}/{} | OUT {} | TOT {}", sim.level.world.theme.name(), seconds / 60, seconds % 60, sim.saved, sim.level.quota, out, sim.spawned));
+            ui.label(format!("{:.1}x CUT:{}", hud.speed, hud.cutaway));
             for (label, speed) in [("||", 0.0), ("/10", 0.1), ("-", 0.5), ("1x", 1.0), ("+", 2.0), ("x10", 10.0)] {
                 button(ui, label, HudAction::Speed(speed), &mut actions);
             }

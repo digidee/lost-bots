@@ -74,8 +74,67 @@ impl AutoSolver {
         assigned
     }
 
+    fn assign_safe_bomber(&mut self, sim: &mut GameSim) {
+        if sim.level.charges(SkillKind::Bomber) == 0
+            || sim.bots.iter().any(|bot| bot.bomb_ticks.is_some())
+        {
+            return;
+        }
+        let route: Vec<TileCoord> = self
+            .route
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .map(|(tile, _)| *tile)
+            .collect();
+        let candidates: Vec<(u64, usize)> = sim
+            .bots
+            .iter()
+            .filter(|bot| bot.state == BotState::Marching)
+            .filter_map(|bot| {
+                route
+                    .iter()
+                    .position(|tile| *tile == bot.tile)
+                    .map(|index| (bot.id, index))
+            })
+            .collect();
+        for (id, bot_index) in candidates {
+            for trap_index in bot_index..route.len() {
+                let trap = route[trap_index];
+                if !sim.level.traps.get(&trap).is_some_and(|trap| trap.period <= 9)
+                    || !(2..=3).contains(&(trap_index - bot_index))
+                {
+                    continue;
+                }
+                let detonation_index = (bot_index + crate::sim::BOMB_DURATION_TICKS as usize / 4)
+                    .min(route.len() - 1);
+                let blast_is_safe = |center| {
+                    std::iter::once(center)
+                        .chain(crate::sim::CARDINALS.into_iter().map(|dir| {
+                            step_tile_with_dir(center, dir.0, dir.1).0
+                        }))
+                        .all(|tile| {
+                            tile != sim.level.pod_tile
+                                && tile != sim.level.ship_tile
+                                && !sim.level.world.is_water(tile)
+                                && !matches!(sim.level.world.surface_block(tile), Block::Lava)
+                                && !sim.bots.iter().any(|bot| {
+                                    bot.tile == tile && bot.skills.contains(&SkillKind::Blocker)
+                                })
+                        })
+                };
+                if blast_is_safe(trap) && blast_is_safe(route[detonation_index])
+                    && self.assign_skill(sim, id, SkillKind::Bomber)
+                {
+                    return;
+                }
+            }
+        }
+    }
+
     /// Issue this tick's planned actions and return an ASCII status line.
     pub fn step(&mut self, sim: &mut GameSim) -> Option<String> {
+        self.assign_safe_bomber(sim);
         let mut ids: Vec<u64> = sim
             .bots
             .iter()
@@ -211,6 +270,17 @@ impl AutoSolver {
             sim.tick, sim.saved, sim.level.quota, lost, self.skills_assigned
         );
         Some(self.status.clone())
+    }
+
+    pub fn route_tiles(&self) -> Vec<TileCoord> {
+        let mut seen = HashSet::new();
+        self.route
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .filter(|(tile, _)| seen.insert(*tile))
+            .map(|(tile, _)| *tile)
+            .collect()
     }
 
     #[cfg(test)]
@@ -802,8 +872,35 @@ mod tests {
     }
 
     #[test]
-    fn auto_solver_achieves_fast_optimal_clears_across_planets_1_to_12() {
-        for planet in 1..=12 {
+    fn safe_bomber_clears_route_trap_on_detonation_tick() {
+        let mut level = level();
+        level.ship_tile = TileCoord::new(Face::PosY, 28, 20);
+        level.world.set_height(level.ship_tile, 7);
+        let trap = TileCoord::new(Face::PosY, 23, 20);
+        level.traps.insert(
+            trap,
+            Trap {
+                hazard: Hazard::Spike,
+                period: 7,
+                active_ticks: 1,
+                offset: 0,
+            },
+        );
+        let mut solver = AutoSolver::new(&level);
+        assert!(solver.route_tiles().contains(&trap));
+        let mut sim = GameSim::new(level);
+        solver.assign_safe_bomber(&mut sim);
+        assert!(sim.bots[0].skills.contains(&SkillKind::Bomber));
+        assert_eq!(sim.bots[0].bomb_ticks, Some(crate::sim::BOMB_DURATION_TICKS));
+        for _ in 0..crate::sim::BOMB_DURATION_TICKS {
+            sim.tick();
+        }
+        assert!(!sim.level.traps.contains_key(&trap));
+    }
+
+    #[test]
+    fn auto_solver_achieves_fast_optimal_clears_across_planets_1_to_20() {
+        for planet in 1..=20 {
             for seed in 0..3 {
                 let level = crate::voxel::r#gen::generate_level(planet, seed);
                 let time_limit = level.time_limit_ticks;

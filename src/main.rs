@@ -164,6 +164,7 @@ impl State {
                 self.camera.set_cinematic(self.auto_solve);
                 self.free_camera = false;
             }
+            HudAction::ToggleRoutePreview => self.hud.show_route = !self.hud.show_route,
         }
     }
 
@@ -177,6 +178,7 @@ impl State {
             }
             KeyCode::KeyP => self.action(HudAction::Scanner),
             KeyCode::KeyO => self.action(HudAction::ToggleAutoSolve),
+            KeyCode::KeyT => self.action(HudAction::ToggleRoutePreview),
             KeyCode::KeyF | KeyCode::Home => {
                 self.free_camera = true;
                 self.camera.zoom_preset(render::camera::PRESET_SURFACE);
@@ -398,7 +400,12 @@ impl ApplicationHandler for State {
                 let jobs = self.renderer.egui_ctx.tessellate(raw.shapes, scale);
                 let frame_alpha = (self.accumulator / TICKS_PER_SECOND as f32).clamp(0.0, 1.0);
                 let blocker_redirects = self.sim.blocker_redirects().clone();
-                self.renderer.render(&mut self.sim, &self.camera, &blocker_redirects, self.scanner_until, self.selected, frame_alpha, &frame.texture.create_view(&Default::default()), [size.width, size.height], Some((jobs, descriptor)));
+                let route_preview = if self.auto_solve && self.hud.show_route {
+                    self.solver.route_tiles()
+                } else {
+                    Vec::new()
+                };
+                self.renderer.render(&mut self.sim, &route_preview, &self.camera, &blocker_redirects, self.scanner_until, self.selected, frame_alpha, &frame.texture.create_view(&Default::default()), [size.width, size.height], Some((jobs, descriptor)));
                 self.gpu.queue.present(frame);
                 for id in &raw.textures_delta.free {
                     self.renderer.egui_renderer.free_texture(id);

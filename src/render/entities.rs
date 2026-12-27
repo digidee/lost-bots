@@ -324,9 +324,25 @@ fn bot_model_id(bot: &Bot) -> ModelId {
     }
 }
 
-pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u64, Redirect>, selected_id: u64, frame_alpha: f32, sun: Vec3) -> SceneInstances {
+fn route_preview_markers(world: &World, sim: &GameSim, route_preview: &[TileCoord]) -> Vec<EInst> {
+    route_preview
+        .iter()
+        .filter(|tile| sim.level.revealed.contains(tile))
+        .map(|&tile| {
+            cube(
+                frame(world, tile, (1, 0), 0.06, 1.0)
+                    * Mat4::from_scale(Vec3::new(0.14, 0.04, 0.14)),
+                [0.15, 0.85, 1.0],
+                2.2,
+            )
+        })
+        .collect()
+}
+
+pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], scanner_until_tick: u32, redirects: &HashMap<u64, Redirect>, selected_id: u64, frame_alpha: f32, sun: Vec3) -> SceneInstances {
     let mut out = SceneInstances { models: Vec::new(), cubes: Vec::new() };
     let world = &sim.level.world;
+    out.cubes.extend(route_preview_markers(world, sim, route_preview));
     out.cubes.extend(ambient_particles(sim, frame_alpha));
     let revealed = |tile| sim.level.revealed.contains(&tile);
     out.model_glow(ModelId::DropPod, frame(world, sim.level.pod_tile, sim.level.initial_direction, 0.0, 1.0), [1.0, 0.75, 0.35], 0.6);
@@ -469,6 +485,18 @@ pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u
 mod tests {
     use super::*;
     use crate::voxel::Face;
+
+    #[test]
+    fn route_preview_marks_only_revealed_tiles_and_empty_is_empty() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let revealed = TileCoord::new(Face::PosY, 20, 20);
+        let hidden = TileCoord::new(Face::PosY, 21, 20);
+        sim.level.revealed.insert(revealed);
+        let markers = route_preview_markers(&sim.level.world, &sim, &[revealed, hidden]);
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].color[3], 2.2);
+        assert!(route_preview_markers(&sim.level.world, &sim, &[]).is_empty());
+    }
 
     #[test]
     fn skill_kinds_map_to_distinct_hero_bot_models() {

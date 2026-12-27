@@ -176,6 +176,7 @@ impl Renderer {
     pub fn render(
         &mut self,
         sim: &mut GameSim,
+        route_preview: &[TileCoord],
         cam: &camera::OrbitCamera,
         redirects: &HashMap<u64, Redirect>,
         scanner_until_tick: u32,
@@ -227,7 +228,7 @@ impl Renderer {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(1536), rows_per_image: Some(64) },
             wgpu::Extent3d { width: 384, height: 64, depth_or_array_layers: 1 });
 
-        let scene = entities::build_scene(sim, scanner_until_tick, redirects, selected_id, frame_alpha, sun);
+        let scene = entities::build_scene(sim, route_preview, scanner_until_tick, redirects, selected_id, frame_alpha, sun);
         let mut cubes = scene.cubes;
         cubes.truncate(entities::MAX_ENTITIES);
         if !cubes.is_empty() { self.queue.write_buffer(&self.inst_buf, 0, cast_slice(&cubes)); }
@@ -455,7 +456,7 @@ mod tests {
         });
         let view = target.create_view(&Default::default());
         for _ in 0..2 {
-            renderer.render(&mut sim, &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+            renderer.render(&mut sim, &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
         }
         gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     }
@@ -528,7 +529,12 @@ mod tests {
             let desc = egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: 1.0 };
             let until = sim.tick + 16;
             let blocker_redirects = sim.blocker_redirects().clone();
-            renderer.render(&mut sim, &camera, &blocker_redirects, until, 0, 0.5, &view, [w, h], Some((jobs, desc)));
+            let route_preview = if auto_solve && hud.show_route {
+                solver.as_ref().map(|solver| solver.route_tiles()).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            renderer.render(&mut sim, &route_preview, &camera, &blocker_redirects, until, 0, 0.5, &view, [w, h], Some((jobs, desc)));
             let mut enc = gpu.device.create_command_encoder(&Default::default());
             enc.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo { texture: &target, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
