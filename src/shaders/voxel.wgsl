@@ -418,14 +418,17 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let grain = 0.94 + 0.12 * micro_noise;
     var albedo : vec3<f32> = i.color * grain;
 
-    // M44: sedimentary bands follow radial distance, with a small noise
-    // warp so cliff and canyon walls read as crisp layered rock.
-    if g.params.w < 0.5 {
-        let cliff = 1.0 - smoothstep(0.42, 0.72, abs(dot(n, up)));
-        let r = length(i.wpos);
-        let strata = sin((r * 2.8 + micro_noise * 1.4) * 3.14159);
-        albedo = albedo * mix(1.0, 0.90 + 0.14 * strata, cliff);
+    var micro_bevel = 0.0;
 
+    // M21: radial sedimentary layers and a restrained sunlit bevel on cliffs.
+    if g.params.w < 0.5 && abs(dot(n, up)) < 0.55 {
+        let r = length(i.wpos);
+        let strata = sin(r * 14.0 + vnoise3(i.wpos * 0.45) * 2.5);
+        albedo = albedo * (1.0 + strata * 0.08);
+        micro_bevel = select(0.0, 1.0, fract(r / 0.85) > 0.88);
+    }
+
+    if g.params.w < 0.5 {
         let flat_top = smoothstep(0.68, 0.90, dot(n, up));
         let dapple = vnoise2(vec2<f32>(
             dot(i.wpos, vec3<f32>(0.7, 0.2, -0.5)),
@@ -455,6 +458,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let haze_day = mix(HAZE_DAY, vec3<f32>(0.48, 0.40, 0.32), golden_hour * 0.45);
 
     var col : vec3<f32> = albedo * (amb + sun_col * ndl * sun_i);
+    col = col + sun_col * (0.06 * ndl * micro_bevel);
     if g.params.w < 0.5 {
         let uv = vec2<f32>(i.lp.x / i.lp.w * 0.5 + 0.5, 0.5 - i.lp.y / i.lp.w * 0.5);
         let shadow_map_factor = shadow_factor(uv, i.lp.z / i.lp.w * 0.5 + 0.5, ndl);

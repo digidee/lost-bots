@@ -515,6 +515,24 @@ mod tests {
     }
 
     #[test]
+    fn headless_cloud_and_voxel_shaders_compile_and_submit() {
+        let gpu = Gpu::headless();
+        let mut renderer = Renderer::new(&gpu);
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let mut camera = camera::OrbitCamera::default();
+        camera.dist = 200.0;
+        let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("cloud-voxel-smoke-target"), dimension: wgpu::TextureDimension::D2,
+            size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, format: wgpu::TextureFormat::Bgra8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        renderer.render(&mut sim, &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    }
+
+    #[test]
     fn raytrace_contact_shadows_submit_in_day_and_sunset() {
         let gpu = Gpu::headless();
         let mut renderer = Renderer::new(&gpu);
