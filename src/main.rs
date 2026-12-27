@@ -79,9 +79,10 @@ impl State {
             let format = caps.formats[0];
             surface.configure(&gpu.device, &wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT, format, width: size.width.max(1), height: size.height.max(1),
-                present_mode: caps.present_modes[0], alpha_mode: caps.alpha_modes[0], view_formats: vec![], desired_maximum_frame_latency: 2, color_space: wgpu::SurfaceColorSpace::Auto,
+                present_mode: wgpu::PresentMode::Fifo, alpha_mode: caps.alpha_modes[0], view_formats: vec![], desired_maximum_frame_latency: 2, color_space: wgpu::SurfaceColorSpace::Auto,
             });
         }
+        window.request_redraw();
         let renderer = render::Renderer::new(&gpu);
         let level = generate_level(config.planet, config.seed);
         let mut camera = OrbitCamera::default();
@@ -213,8 +214,9 @@ impl ApplicationHandler for State {
     fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let scale = self.window.scale_factor() as f32;
         match &event {
-            WindowEvent::CursorMoved { position, .. } => self.egui_input.events.push(egui::Event::PointerMoved(egui::Pos2::new(position.x as f32, position.y as f32))),
+            WindowEvent::CursorMoved { position, .. } => self.egui_input.events.push(egui::Event::PointerMoved(egui::Pos2::new(position.x as f32 / scale, position.y as f32 / scale))),
             WindowEvent::MouseInput { state, button, .. } => self.egui_input.events.push(egui::Event::PointerButton {
                 pos: self.egui_input.events.iter().rev().find_map(|e| if let egui::Event::PointerMoved(p) = e { Some(*p) } else { None }).unwrap_or_default(),
                 button: match button { MouseButton::Left => egui::PointerButton::Primary, MouseButton::Right => egui::PointerButton::Secondary, MouseButton::Middle => egui::PointerButton::Middle, MouseButton::Back => egui::PointerButton::Extra1, MouseButton::Forward => egui::PointerButton::Extra2, MouseButton::Other(_) => egui::PointerButton::Primary },
@@ -228,9 +230,10 @@ impl ApplicationHandler for State {
                 if let Some(surface) = &self.gpu.surface {
                     let caps = surface.get_capabilities(&self.gpu.adapter);
                     surface.configure(&self.gpu.device, &wgpu::SurfaceConfiguration { usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                        format: caps.formats[0], width: size.width.max(1), height: size.height.max(1), present_mode: caps.present_modes[0],
+                        format: caps.formats[0], width: size.width.max(1), height: size.height.max(1), present_mode: wgpu::PresentMode::Fifo,
                         alpha_mode: caps.alpha_modes[0], view_formats: vec![], desired_maximum_frame_latency: 2, color_space: wgpu::SurfaceColorSpace::Auto });
                 }
+                self.window.request_redraw();
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(key) = event.physical_key {
@@ -266,21 +269,47 @@ impl ApplicationHandler for State {
                 ..
             } => self.camera.zoom(y),
             WindowEvent::RedrawRequested => {
+                let size = self.window.inner_size();
+                if size.width == 0 || size.height == 0 { return; }
+                let scale = self.window.scale_factor() as f32;
                 let egui_ctx = self.renderer.egui_ctx.clone();
-                let raw = egui_ctx.run_ui(std::mem::take(&mut self.egui_input), |ui| {
+                let mut input = std::mem::take(&mut self.egui_input);
+                input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.width as f32 / scale, size.height as f32 / scale)));
+                let raw = egui_ctx.run_ui(input, |ui| {
                     self.hud.selected_id = self.selected;
                     self.hud.planet = self.config.planet;
-                self.hud.speed = self.config.speed;
-                self.hud.cutaway = match self.sim.level.world.cutaway_mode { crate::voxel::CutawayMode::Off => "OFF", crate::voxel::CutawayMode::Crust => "CRUST", crate::voxel::CutawayMode::Mantle => "MANTLE", crate::voxel::CutawayMode::CoreXRay => "X-RAY" };
-                let actions = render::hud::draw(ui, &self.sim, &mut self.hud); for action in actions { self.action(action); }
+                    self.hud.speed = self.config.speed;
+                    self.hud.cutaway = match self.sim.level.world.cutaway_mode { crate::voxel::CutawayMode::Off => "OFF", crate::voxel::CutawayMode::Crust => "CRUST", crate::voxel::CutawayMode::Mantle => "MANTLE", crate::voxel::CutawayMode::CoreXRay => "X-RAY" };
+                    let actions = render::hud::draw(ui, &self.sim, &mut self.hud);
+                    for action in actions { self.action(action); }
                 });
-                let size = self.window.inner_size();
+                for (id, deltas) in &raw.textures_delta.set {
+                    for delta in deltas {
+                        self.renderer.egui_renderer.update_texture(&self.gpu.device, &self.gpu.queue, *id, delta);
+                    }
+                }
                 let surface = self.gpu.surface.as_ref().expect("window surface");
-                let wgpu::CurrentSurfaceTexture::Success(frame) = surface.get_current_texture() else { return };
-                let descriptor = egui_wgpu::ScreenDescriptor { size_in_pixels: [size.width, size.height], pixels_per_point: self.renderer.egui_ctx.pixels_per_point() };
-                let jobs = self.renderer.egui_ctx.tessellate(raw.shapes, raw.pixels_per_point);
+                let frame = match surface.get_current_texture() {
+                    wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+                    wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                        let caps = surface.get_capabilities(&self.gpu.adapter);
+                        surface.configure(&self.gpu.device, &wgpu::SurfaceConfiguration {
+                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT, format: caps.formats[0],
+                            width: size.width, height: size.height, present_mode: wgpu::PresentMode::Fifo,
+                            alpha_mode: caps.alpha_modes[0], view_formats: vec![], desired_maximum_frame_latency: 2, color_space: wgpu::SurfaceColorSpace::Auto,
+                        });
+                        return;
+                    }
+                    _ => return,
+                };
+                let descriptor = egui_wgpu::ScreenDescriptor { size_in_pixels: [size.width, size.height], pixels_per_point: scale };
+                let jobs = self.renderer.egui_ctx.tessellate(raw.shapes, scale);
                 let frame_alpha = (self.accumulator / TICKS_PER_SECOND as f32).clamp(0.0, 1.0);
                 self.renderer.render(&mut self.sim, &self.camera, &self.redirects, self.scanner_until, frame_alpha, &frame.texture.create_view(&Default::default()), [size.width, size.height], Some((jobs, descriptor)));
+                self.gpu.queue.present(frame);
+                for id in &raw.textures_delta.free {
+                    self.renderer.egui_renderer.free_texture(id);
+                }
             }
             _ => {}
         }
