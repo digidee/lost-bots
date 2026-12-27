@@ -100,6 +100,16 @@ mod tests {
     }
 
     #[test]
+    fn ring_normal_is_orthogonal_to_all_ring_vertices() {
+        let (vertices, _) = ring_mesh(92.0, 148.0, 128);
+        let normal = [-0.371572, 0.834565, 0.406737];
+        for vertex in vertices {
+            let dot = normal[0] * vertex.pos[0] + normal[1] * vertex.pos[1] + normal[2] * vertex.pos[2];
+            assert!(dot.abs() < 1e-4, "ring normal dot vertex: {dot}");
+        }
+    }
+
+    #[test]
     fn sphere_topology_and_uvs() {
         let (v, idx) = uv_sphere_mesh();
         assert_eq!(v.len(), (GLOBE_RINGS + 1) * (GLOBE_SEGS + 1));

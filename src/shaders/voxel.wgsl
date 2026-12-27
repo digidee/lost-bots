@@ -134,6 +134,28 @@ fn cloud_shadow_factor(wpos : vec3<f32>, time : f32, sun_elev : f32) -> f32 {
 
 const HAZE_DAY : vec3<f32> = vec3<f32>(0.30, 0.50, 0.82);
 
+fn ring_shadow_factor(wpos : vec3<f32>, sun : vec3<f32>) -> f32 {
+    let ring_n = normalize(vec3<f32>(-0.371572, 0.834565, 0.406737));
+    let denom = dot(sun, ring_n);
+    if abs(denom) < 0.001 {
+        return 1.0;
+    }
+    let t = -dot(wpos, ring_n) / denom;
+    if t <= 0.0 {
+        return 1.0;
+    }
+    let hit = wpos + sun * t;
+    let hr = length(hit);
+    if hr <= 92.0 || hr >= 148.0 {
+        return 1.0;
+    }
+    let r = (hr - 92.0) / 56.0;
+    let edge = smoothstep(0.0, 0.08, r) * (1.0 - smoothstep(0.90, 1.0, r));
+    let cassini = 1.0 - smoothstep(0.61, 0.63, r) * (1.0 - smoothstep(0.66, 0.68, r));
+    let bands = 0.52 + 0.32 * sin(r * 46.0) + 0.16 * sin(r * 118.0);
+    return 1.0 - clamp(edge * cassini * bands * 0.46, 0.0, 0.46);
+}
+
 fn shadow_factor(uv : vec2<f32>, depth : f32, ndl : f32) -> f32 {
     // Outside the shadow frustum => lit (no hard bisecting seam).
     if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 {
@@ -378,6 +400,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     // direction for local lighting rather than assuming a world-Y up axis.
     let up = normalize(i.wpos);
     let sun = normalize(g.sun_dir.xyz);
+    let ring_shadow = select(1.0, ring_shadow_factor(i.wpos, sun), g.curve.x < 0.5);
     let sun_elev = dot(up, sun);
     let ndl = max(dot(n, sun), 0.0);
     let fog_vis = sample_fog_vis(i.wpos);
@@ -442,7 +465,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     // M19 Pass B: ambient + sun gently tinted by the planetary era.
     let hemi = mix(vec3<f32>(0.18, 0.24, 0.36), vec3<f32>(0.36, 0.44, 0.60), dot(n, up) * 0.5 + 0.5);
     var amb = mix(hemi, hemi * 0.30, local_night) * g.era_tint.rgb;
-    let sun_i = mix(1.0, 0.16, local_night);
+    let sun_i = mix(1.0, 0.16, local_night) * ring_shadow;
     var sun_col = mix(vec3<f32>(1.0, 0.94, 0.82), vec3<f32>(0.55, 0.66, 0.98), local_night) * g.era_tint.rgb;
     amb = amb + vec3<f32>(1.0, 0.48, 0.22) * twilight * 0.12;
     // Blend rather than adding a large warm term: golden hour stays warm
@@ -556,7 +579,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         let basin = smoothstep(0.7, 1.0, depth);
         var bathymetry = mix(vec3<f32>(0.02, 0.16, 0.38), vec3<f32>(0.10, 0.68, 0.72), shelf);
         bathymetry = mix(bathymetry, vec3<f32>(0.02, 0.16, 0.38), basin);
-        var wcol : vec3<f32> = bathymetry * (0.52 + 0.62 * ndl2);
+        var wcol : vec3<f32> = bathymetry * (0.52 + 0.62 * ndl2 * ring_shadow);
         wcol = wcol + albedo * 0.30; // keep the kind's fluid tint (lava/ice)
         // March the perturbed reflection ray through the same height atlas.
         // A hit darkens the Fresnel sky colour toward a subtle cliff teal.
@@ -580,13 +603,13 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         );
         wcol = wcol + reflection_color * fres * (0.42 + 0.18 * (1.0 - local_night));
         let water_spec = ggx_specular(n2, v, sun, 0.18, 0.02);
-        wcol = wcol + sun_col * water_spec * (1.0 - local_night) * 0.65;
+        wcol = wcol + sun_col * water_spec * (1.0 - local_night) * ring_shadow * 0.65;
         // Grazing Sunsets draw a broken golden specular path across oceans.
         let sun_path = pow(max(dot(reflect(-v, n2), sun), 0.0), 48.0);
         let grazing_sun = 1.0 - smoothstep(0.08, 0.42, sun_elev);
         let ripple_glint = 0.72 + 0.28 * sin(wv.x * 3.1 + wv.y * 2.3 + t * 1.7);
         wcol = wcol + vec3<f32>(1.0, 0.62, 0.22) * sun_path
-            * grazing_sun * ripple_glint * (1.0 - local_night) * 1.65;
+            * grazing_sun * ripple_glint * (1.0 - local_night) * ring_shadow * 1.65;
         // Two incommensurate, slowly interfering wave trains create sparse
         // sunlit caustic sparks without a repeating diagonal band pattern.
         let caustic_a = sin(wv.x * 2.3 + wv.y * 1.7 + t * 1.8)
