@@ -31,6 +31,88 @@ impl Rng {
     }
 }
 
+fn lattice_hash(seed: u64, x: i32, y: i32, z: i32) -> f64 {
+    let mut h = seed
+        ^ (x as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ (y as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+        ^ (z as u64).rotate_left(23)
+        ^ 0xa57c_91d3_4e20_6b81;
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+    (h ^ (h >> 31)) as f64 / u64::MAX as f64
+}
+
+/// Smooth, allocation-free 3D value noise. Sampling unit sphere directions
+/// makes the six cube-face edges agree without a seam.
+fn value_noise(seed: u64, p: [f64; 3]) -> f64 {
+    let cell = [p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32];
+    let f = [p[0] - p[0].floor(), p[1] - p[1].floor(), p[2] - p[2].floor()];
+    let s = f.map(|v| v * v * (3.0 - 2.0 * v));
+    let mut value: f64 = 0.0;
+    for dz in 0i32..=1 {
+        for dy in 0i32..=1 {
+            for dx in 0i32..=1 {
+                let weight: f64 = [dx, dy, dz]
+                    .map(|axis| if axis == 0 { 1.0 - s[axis as usize] } else { s[axis as usize] })
+                    .into_iter()
+                    .product();
+                value += lattice_hash(seed, cell[0] + dx, cell[1] + dy, cell[2] + dz) * weight;
+            }
+        }
+    }
+    value.clamp(0.0, 1.0)
+}
+
+fn fbm(seed: u64, p: [f64; 3], octaves: usize) -> f64 {
+    let mut sum = 0.0;
+    let mut amplitude = 1.0;
+    let mut normalization = 0.0;
+    for octave in 0..octaves {
+        let scale = 2.0f64.powi(octave as i32);
+        sum += value_noise(seed + octave as u64 * 0x9e37, [p[0] * scale, p[1] * scale, p[2] * scale]) * amplitude;
+        normalization += amplitude;
+        amplitude *= 0.5;
+    }
+    sum / normalization
+}
+
+fn surface_for(theme: PlanetTheme, height: u8) -> Block {
+    use super::SEA_LEVEL;
+    if height <= SEA_LEVEL {
+        return Block::Sand;
+    }
+    match theme {
+        PlanetTheme::Terran => {
+            if height == SEA_LEVEL + 1 { Block::Sand }
+            else if height <= 9 { Block::Grass }
+            else if height >= 12 { Block::Snow }
+            else { Block::Stone }
+        }
+        PlanetTheme::Archipelago => {
+            if height == SEA_LEVEL + 1 { Block::Sand }
+            else if height <= 9 { Block::Grass }
+            else if height >= 12 { Block::Snow }
+            else { Block::Stone }
+        }
+        PlanetTheme::FrozenAlpine => {
+            if height <= 9 { Block::Stone }
+            else if height >= 12 { Block::Ice }
+            else { Block::Snow }
+        }
+        PlanetTheme::VolcanicIron => {
+            if height == SEA_LEVEL + 1 { Block::Stone }
+            else if height <= 7 { Block::Dirt }
+            else if height >= 10 { Block::Obsidian }
+            else { Block::Stone }
+        }
+        PlanetTheme::AetherDesert => {
+            if height <= 9 { Block::Sand } else { Block::Stone }
+        }
+    }
+}
+
 /// Generate planet `planet` (one-based) from an independent level seed.
 /// The same pair always produces byte-for-byte equivalent terrain and rules.
 pub fn generate_level(planet: u32, seed: u64) -> Level {
@@ -51,6 +133,75 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
         let (next, next_dir) = step_tile_with_dir(*route.last().unwrap(), direction.0, direction.1);
         route.push(next);
         direction = next_dir;
+    }
+    // Seamless continental FBM on every cube-sphere face. The route is
+    // stamped afterwards, so procedural peaks cannot break level solvability.
+    let seed = seed ^ (planet as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let (continent_offset, height_scale) = match theme {
+        PlanetTheme::Terran => (0.0, 1.0),
+        PlanetTheme::Archipelago => (-1.25, 1.05),
+        PlanetTheme::FrozenAlpine => (0.15, 1.18),
+        PlanetTheme::VolcanicIron => (-0.25, 1.08),
+        PlanetTheme::AetherDesert => (1.35, 0.95),
+    };
+    world.water_tint = match theme {
+        PlanetTheme::Terran => [0.10, 0.52, 0.72],
+        PlanetTheme::Archipelago => [0.05, 0.66, 0.62],
+        PlanetTheme::FrozenAlpine => [0.16, 0.38, 0.62],
+        PlanetTheme::VolcanicIron => [0.95, 0.30, 0.06],
+        PlanetTheme::AetherDesert => [0.06, 0.46, 0.50],
+    };
+    world.ocean_glow = if theme == PlanetTheme::VolcanicIron { 0.85 } else { 0.05 };
+    for &face in &Face::ALL {
+        for u in 0..super::FACE_N {
+            for v in 0..super::FACE_N {
+                let direction = super::cube_to_sphere(face, u as f32 + 0.5, v as f32 + 0.5);
+                let p = [direction.x as f64, direction.y as f64, direction.z as f64];
+                let continent = fbm(seed ^ 0xc077, [p[0] * 1.65, p[1] * 1.65, p[2] * 1.65], 4);
+                let detail = fbm(seed ^ 0xa5a5, [p[0] * 5.2, p[1] * 5.2, p[2] * 5.2], 3);
+                let ridge_noise = fbm(seed ^ 0x9e1d, [p[0] * 2.6, p[1] * 2.6, p[2] * 2.6], 3);
+                let ridge = (1.0 - (ridge_noise * 2.0 - 1.0).abs() * 1.65).max(0.0);
+                let mountain_mask = ((continent - 0.48) / 0.27).clamp(0.0, 1.0);
+                let height = 4.1 + (continent - 0.5) * 12.0 * height_scale
+                    + (detail - 0.5) * 1.8
+                    + ridge * 7.0 * mountain_mask
+                    + continent_offset;
+                let h = height.round().clamp(1.0, super::MAX_H as f64) as u8;
+                let tile = TileCoord::new(face, u, v);
+                world.heights[tile.index()] = h;
+                world.solid_mask[tile.index()] = World::full_column_mask(h);
+                if h > super::SEA_LEVEL {
+                    world.overlay.insert(tile, surface_for(theme, h));
+                }
+            }
+        }
+    }
+
+    // Feather the constructive corridor into the surrounding globe. Exact
+    // route heights are restored below, including the gap, cliff, and drop.
+    let route_heights: HashMap<TileCoord, u8> = route.iter().map(|&tile| (tile, 7)).collect();
+    for &face in &Face::ALL {
+        for u in 0..super::FACE_N {
+            for v in 0..super::FACE_N {
+                let tile = TileCoord::new(face, u, v);
+                if route_heights.contains_key(&tile) {
+                    continue;
+                }
+                let direction = tile.normal();
+                let nearest = route.iter().copied().max_by(|a, b| {
+                    direction.dot(a.normal()).total_cmp(&direction.dot(b.normal()))
+                }).unwrap();
+                let influence = (direction.dot(nearest.normal()) - 0.996) / 0.004;
+                if influence > 0.0 {
+                    let t = influence.clamp(0.0, 1.0);
+                    let blend = t * t * (3.0 - 2.0 * t);
+                    let original = world.height(tile) as f32;
+                    let h = (original * (1.0 - blend) + 7.0 * blend).round() as u8;
+                    world.set_height(tile, h);
+                    world.overlay.insert(tile, surface_for(theme, h));
+                }
+            }
+        }
     }
     for &tile in &route {
         world.set_height(tile, 7);

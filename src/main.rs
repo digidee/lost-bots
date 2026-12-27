@@ -63,6 +63,8 @@ struct State {
     accumulator: f32,
     previous: Instant,
     drag: Option<(MouseButton, f64, f64)>,
+    lmb_press: Option<(f64, f64, f64, f64)>,
+    lmb_dragged: bool,
     keys: std::collections::HashSet<KeyCode>,
     status_sounded: bool,
     last_saved: usize,
@@ -90,7 +92,7 @@ impl State {
         camera.set_focus_dir(voxel::tile_normal(level.pod_tile));
         Self { window, gpu, renderer, sim: GameSim::new(level), camera, hud: Hud::default(), audio: Audio::new(), config,
             redirects: Default::default(), selected: 0, scanner_until: 0, accumulator: 0.0, previous: Instant::now(), egui_input: Default::default(),
-            last_cursor_pos: egui::Pos2::ZERO, drag: None, keys: Default::default(), status_sounded: false, last_saved: 0, last_spawned: 1, last_dead: 0 }
+            last_cursor_pos: egui::Pos2::ZERO, drag: None, lmb_press: None, lmb_dragged: false, keys: Default::default(), status_sounded: false, last_saved: 0, last_spawned: 1, last_dead: 0 }
     }
 
     fn reset(&mut self, next: bool) {
@@ -252,15 +254,27 @@ impl ApplicationHandler for State {
                 }
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+                self.lmb_press = None;
+                self.lmb_dragged = false;
                 if !self.renderer.egui_ctx.egui_wants_pointer_input() {
                     let position = winit::dpi::PhysicalPosition::new(self.last_cursor_pos.x as f64 * self.window.scale_factor(), self.last_cursor_pos.y as f64 * self.window.scale_factor());
-                    if let Some(id) = self.pick_bot(position) {
-                        self.selected = id;
-                        if self.sim.bot(id).is_some_and(|bot| bot.skills.contains(&SkillKind::Blocker)) {
-                            let redirect = self.redirects.get(&id).copied().unwrap_or(self.hud.redirect).next();
-                            self.action(HudAction::Redirect(redirect));
-                        } else {
-                            self.action(HudAction::Skill(self.hud.selected_skill));
+                    self.lmb_press = Some((position.x, position.y, position.x, position.y));
+                }
+            }
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
+                if self.lmb_press.take().is_some() {
+                    let dragged = self.lmb_dragged;
+                    self.lmb_dragged = false;
+                    if !dragged && !self.renderer.egui_ctx.egui_wants_pointer_input() {
+                        let position = winit::dpi::PhysicalPosition::new(self.last_cursor_pos.x as f64 * self.window.scale_factor(), self.last_cursor_pos.y as f64 * self.window.scale_factor());
+                        if let Some(id) = self.pick_bot(position) {
+                            self.selected = id;
+                            if self.sim.bot(id).is_some_and(|bot| bot.skills.contains(&SkillKind::Blocker)) {
+                                let redirect = self.redirects.get(&id).copied().unwrap_or(self.hud.redirect).next();
+                                self.action(HudAction::Redirect(redirect));
+                            } else {
+                                self.action(HudAction::Skill(self.hud.selected_skill));
+                            }
                         }
                     }
                 }
@@ -269,6 +283,13 @@ impl ApplicationHandler for State {
                 self.drag = (state == ElementState::Pressed).then_some((button, 0.0, 0.0));
             }
             WindowEvent::CursorMoved { position, .. } => {
+                if let Some((press_x, press_y, last_x, last_y)) = self.lmb_press {
+                    self.lmb_press = Some((press_x, press_y, position.x, position.y));
+                    self.lmb_dragged = self.lmb_dragged || (position.x - press_x).hypot(position.y - press_y) >= 5.0;
+                    if self.lmb_dragged {
+                        self.camera.orbit((position.x - last_x) as f32, (position.y - last_y) as f32);
+                    }
+                }
                 if let Some((_, x, y)) = self.drag {
                     self.drag = Some((MouseButton::Right, position.x, position.y));
                     if x != 0.0 || y != 0.0 { self.camera.orbit((position.x - x) as f32, (position.y - y) as f32); }

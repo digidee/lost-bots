@@ -168,7 +168,7 @@ impl World {
         self.solid_mask[t.index()] = Self::full_column_mask(h);
         self.mark_dirty_with_neighbors(t);
     }
-    pub fn is_water(&self, t: TileCoord) -> bool { self.height(t) < SEA_LEVEL }
+    pub fn is_water(&self, t: TileCoord) -> bool { self.height(t) <= SEA_LEVEL }
     pub fn surface_block(&self, t: TileCoord) -> Block {
         if let Some(&block) = self.overlay.get(&t) { return block; }
         if self.is_water(t) { return match self.theme { PlanetTheme::VolcanicIron => Block::Lava, PlanetTheme::FrozenAlpine => Block::Ice, _ => Block::Water }; }

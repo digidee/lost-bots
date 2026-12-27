@@ -77,6 +77,7 @@ impl ChunkCache {
 
     /// Remesh dirty chunks with discovery-aware geometry and invalidate only
     /// chunks affected by known/unknown transitions.
+    #[cfg(test)]
     #[allow(dead_code)]
     pub fn sync_known(&mut self, world: &mut World, discovered: &[u8]) {
         self.sync_impl(world, Some(discovered));

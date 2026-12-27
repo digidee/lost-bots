@@ -154,12 +154,15 @@ impl Renderer {
         egui_jobs: Option<(Vec<egui::epaint::ClippedPrimitive>, egui_wgpu::ScreenDescriptor)>,
     ) {
         let discovered: Vec<u8> = (0..6 * FACE_TILES).map(|i| if sim.level.revealed.contains(&TileCoord::new(Face::ALL[i / FACE_TILES], (i % FACE_TILES) as u32 / 64, (i % 64) as u32)) { 255 } else { 0 }).collect();
-        self.chunk_cache.sync_known(&mut sim.level.world, &discovered);
+        self.chunk_cache.sync(&mut sim.level.world);
         self.post.ensure(size);
         let aspect = size[0] as f32 / size[1].max(1) as f32;
         let sun = cam.sun_dir();
         let eye = cam.eye();
         let cutaway = sim.level.world.cutaway_mode.is_active();
+        let high_fade = 1.0 - camera::smoothstepf(260.0, 380.0, cam.dist);
+        let halo_a = if cutaway { 0.0 } else { camera::smoothstepf(120.0, 230.0, cam.dist) * high_fade };
+        let cloud_a = if cutaway { 0.0 } else { camera::smoothstepf(80.0, 180.0, cam.dist) * high_fade };
         let curve = if cutaway {
             let d = cam.focus_dir;
             [sim.level.world.cutaway_mode.shader_mode(), d.x, d.y, d.z]
@@ -238,6 +241,21 @@ impl Renderer {
             }).forget_lifetime();
             let theme = sim.level.world.theme as usize as f32;
             self.post.draw_sky(&mut pass, cam.view_proj(aspect).inverse(), sim.tick as f32 / 4.0, 0.0, camera::space_alpha(cam.dist), sun, theme);
+            if halo_a > 0.01 {
+                let halo = HaloUniforms {
+                    view_proj: cam.view_proj(aspect),
+                    center: [0.0, 0.0, 0.0, PLANET_R * 1.06],
+                    sun_dir: [sun.x, sun.y, sun.z, 1.0],
+                    params: [halo_a, 0.0, 0.0, 0.0],
+                    cam_pos: [eye.x, eye.y, eye.z, 1.0],
+                };
+                self.queue.write_buffer(&self.pipes.halo_uniform_buf, 0, cast_slice(&[halo]));
+                pass.set_pipeline(&self.pipes.halo);
+                pass.set_bind_group(0, &self.pipes.halo_bg, &[]);
+                pass.set_vertex_buffer(0, self.globe_vbuf.slice(..));
+                pass.set_index_buffer(self.globe_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.globe_icount, 0, 0..1);
+            }
             let backing_mode = if cutaway { -2.0 } else { -1.0 };
             let backing = HaloUniforms { view_proj: cam.view_proj(aspect), center: [0.0, 0.0, 0.0, PLANET_R - 0.10],
                 sun_dir: [sun.x, sun.y, sun.z, 1.0], params: [backing_mode, 0.0, sim.tick as f32 / 4.0, theme], cam_pos: [eye.x, eye.y, eye.z, 1.0] };
@@ -280,6 +298,7 @@ impl Renderer {
                 }
                 if sim.level.world.cutaway_mode == crate::voxel::CutawayMode::CoreXRay {
                     pass.set_pipeline(&self.pipes.entity_xray);
+                    pass.set_bind_group(0, bg, &[]);
                     for (id, range) in &self.model_batches {
                         if let Some(slice) = lib.slices[*id as usize] {
                             pass.draw_indexed(slice.first_index..slice.first_index + slice.index_count, 0, range.clone());
@@ -295,6 +314,21 @@ impl Renderer {
                     pass.set_index_buffer(i.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..chunk.wicount, 0, 0..1);
                 }
+            }
+            if cloud_a > 0.01 {
+                let clouds = HaloUniforms {
+                    view_proj: cam.view_proj(aspect),
+                    center: [0.0, 0.0, 0.0, PLANET_R * 1.09],
+                    sun_dir: [sun.x, sun.y, sun.z, 1.0],
+                    params: [cloud_a * 0.6, 0.0, sim.tick as f32 / 4.0, 0.0],
+                    cam_pos: [eye.x, eye.y, eye.z, 1.0],
+                };
+                self.queue.write_buffer(&self.pipes.cloud_uniform_buf, 0, cast_slice(&[clouds]));
+                pass.set_pipeline(&self.pipes.clouds);
+                pass.set_bind_group(0, &self.pipes.cloud_bg, &[]);
+                pass.set_vertex_buffer(0, self.globe_vbuf.slice(..));
+                pass.set_index_buffer(self.globe_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.globe_icount, 0, 0..1);
             }
         }
         let bright = self.post.bloom_a_view().clone();

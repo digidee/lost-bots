@@ -21,7 +21,15 @@ pub struct ScenePipelines {
     /// Second scene-uniform buffer with params.w = 1 (water surface pass).
     pub water_uniform_buf: wgpu::Buffer,
     pub water_bg: wgpu::BindGroup,
-    // ---- Milestone 5: drifting translucent cloud layer ----
+    // ---- Atmospheric Fresnel rim halo ----
+    pub halo: wgpu::RenderPipeline,
+    pub halo_bg: wgpu::BindGroup,
+    pub halo_uniform_buf: wgpu::Buffer,
+    // ---- Drifting translucent cloud layer ----
+    pub clouds: wgpu::RenderPipeline,
+    pub cloud_bg: wgpu::BindGroup,
+    pub cloud_uniform_buf: wgpu::Buffer,
+    // ---- Solid fog backing and cutaway interior ----
     pub fog_shell: wgpu::RenderPipeline,
     pub cutaway_interior: wgpu::RenderPipeline,
     /// Solid inner planet crust sphere (PLANET_R - 0.10) drawn before terrain so
@@ -333,6 +341,141 @@ pub fn create(
         ],
     };
 
+    let add_blend = Some(wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::SrcAlpha,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::Zero,
+            operation: wgpu::BlendOperation::Add,
+        },
+    });
+
+    // Atmospheric Fresnel rim halo (additive back-face shell, no depth write).
+    let halo_src = device.create_shader_module(wgpu::include_wgsl!("../shaders/halo.wgsl"));
+    let halo_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("halo-bgl"),
+        entries: &[uniform_entry(0)],
+    });
+    let halo_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("halo-uniforms"),
+        size: std::mem::size_of::<crate::render::HaloUniforms>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let halo_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("halo-bg"),
+        layout: &halo_bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: halo_uniform_buf.as_entire_binding(),
+        }],
+    });
+    let halo = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("atmospheric-halo"),
+        layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&halo_bgl)],
+            immediate_size: 0,
+        })),
+        vertex: wgpu::VertexState {
+            module: &halo_src,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(globe_vertex_layout.clone())],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: Some(wgpu::Face::Front),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: depth_fmt,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &halo_src,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: add_blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    // Drifting translucent cloud shell (alpha-blended front faces, no depth write).
+    let cloud_src = device.create_shader_module(wgpu::include_wgsl!("../shaders/clouds.wgsl"));
+    let cloud_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("cloud-bgl"),
+        entries: &[uniform_entry(0)],
+    });
+    let cloud_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("cloud-uniforms"),
+        size: std::mem::size_of::<crate::render::HaloUniforms>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let cloud_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("cloud-bg"),
+        layout: &cloud_bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: cloud_uniform_buf.as_entire_binding(),
+        }],
+    });
+    let clouds = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("drifting-clouds"),
+        layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&cloud_bgl)],
+            immediate_size: 0,
+        })),
+        vertex: wgpu::VertexState {
+            module: &cloud_src,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(globe_vertex_layout.clone())],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: Some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: depth_fmt,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &cloud_src,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: alpha_blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+
     let fog_shell_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("fog-shell-bgl"),
         entries: &[
@@ -480,6 +623,12 @@ pub fn create(
         inst_bgl,
         water_uniform_buf,
         water_bg,
+        halo,
+        halo_bg,
+        halo_uniform_buf,
+        clouds,
+        cloud_bg,
+        cloud_uniform_buf,
         fog_shell,
         cutaway_interior,
         planet_backing_bg,

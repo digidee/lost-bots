@@ -207,17 +207,23 @@ fn fog_atlas_coord(dir : vec3<f32>) -> vec2<i32> {
 
 fn sample_fog_vis(wpos : vec3<f32>) -> f32 {
     let coord = fog_atlas_coord(wpos);
-    return textureLoad(fog_atlas, coord, 0).r;
+    let face_min = vec2<i32>(coord.x - coord.x % 64, 0);
+    let face_max = face_min + vec2<i32>(63, 63);
+    var sum = 0.0;
+    for (var dy = -1; dy <= 1; dy = dy + 1) {
+        for (var dx = -1; dx <= 1; dx = dx + 1) {
+            let sample_coord = clamp(coord + vec2<i32>(dx, dy), face_min, face_max);
+            sum = sum + textureLoad(fog_atlas, sample_coord, 0).r;
+        }
+    }
+    return sum / 9.0;
 }
 
-// The green channel stores the exact integer voxel height. Unknown tiles
-// return the base radius so hidden terrain cannot cast shadows or reflect.
+// The green channel always stores the exact integer voxel height so terrain
+// can cast shadows and reflect lights smoothly across the undiscovered globe.
 fn sample_terrain_r(dir : vec3<f32>) -> f32 {
     let coord = fog_atlas_coord(dir);
     let texel = textureLoad(fog_atlas, coord, 0);
-    if (texel.r < 128.0 / 255.0) {
-        return BASE_R;
-    }
     let h = texel.g * 255.0;
     return BASE_R + h * STEP_R;
 }
@@ -269,20 +275,17 @@ fn voxel_sky_ao(wpos : vec3<f32>, up : vec3<f32>) -> f32 {
     return mix(0.68, 1.0, 1.0 - horizon);
 }
 
-fn apply_mist(col: vec3<f32>, wpos: vec3<f32>, vis: f32, local_night: f32, twilight: f32) -> vec3<f32> {
-    let fog = 1.0 - smoothstep(0.05, 0.95, vis);
+fn apply_mist(col: vec3<f32>, wpos: vec3<f32>, vis: f32, sun_elev: f32) -> vec3<f32> {
+    let fog = 1.0 - smoothstep(0.0, 1.0, vis);
     if (fog <= 0.001) {
         return col;
     }
     let p = normalize(wpos) * 14.0 + vec3<f32>(g.params.z * 0.18, -g.params.z * 0.11, g.params.z * 0.14);
     let swirl = 0.5 + 0.5 * sin(p.x * 1.7 + sin(p.y * 1.3 + p.z))
         * sin(p.y * 1.9 + sin(p.z * 1.1 - p.x)) * sin(p.z * 1.5 + p.x * 0.7);
-    let tone = 0.72 + 0.56 * swirl;
-    let day_mist = vec3<f32>(0.085, 0.095, 0.11) * tone;
-    let night_mist = vec3<f32>(0.012, 0.014, 0.020) * tone;
-    var mist = mix(night_mist, day_mist, 1.0 - local_night);
-    mist = mist + vec3<f32>(0.42, 0.16, 0.08) * twilight * 0.12;
-    return mix(col, mist, fog * (0.88 + 0.12 * swirl));
+    let mist = vec3<f32>(0.18, 0.25, 0.36) * (0.45 + 0.55 * max(sun_elev, 0.0))
+        * (0.90 + 0.20 * swirl);
+    return mix(col, mist, fog * 0.60);
 }
 
 fn ggx_specular(n: vec3<f32>, view_dir: vec3<f32>, sun: vec3<f32>, roughness: f32, f0: f32) -> vec3<f32> {
@@ -308,9 +311,6 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let sun_elev = dot(up, sun);
     let ndl = max(dot(n, sun), 0.0);
     let fog_vis = sample_fog_vis(i.wpos);
-    if (fog_vis < 128.0 / 255.0) {
-        discard;
-    }
     var cut_rim = 0.0;
     if (g.curve.x > 0.5) {
         let slice_dir = normalize(g.curve.yzw);
@@ -501,7 +501,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         // M9 Bug 5: gentle distance haze matched to the sky horizon.
         let hz = smoothstep(90.0, 520.0, length(g.cam_pos.xyz - i.wpos)) * mix(0.5, 0.18, local_night);
         wcol = mix(wcol, mix(haze_day, vec3<f32>(0.045, 0.06, 0.10), local_night), hz);
-        wcol = apply_mist(wcol, i.wpos, fog_vis, local_night, twilight);
+        wcol = apply_mist(wcol, i.wpos, fog_vis, sun_elev);
         return vec4<f32>(wcol, 0.86 * g.params.x);
     }
     // M9 Bug 5: gentle distance atmospheric haze matched to the sky horizon —
@@ -509,7 +509,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     // vast and lush instead of hard-edged.
     let hz = smoothstep(90.0, 520.0, length(g.cam_pos.xyz - i.wpos)) * mix(0.5, 0.18, local_night);
     col = mix(col, mix(haze_day, vec3<f32>(0.045, 0.06, 0.10), local_night), hz);
-    col = apply_mist(col, i.wpos, fog_vis, local_night, twilight);
+    col = apply_mist(col, i.wpos, fog_vis, sun_elev);
     // M8: clean alpha LOD handoff (params.x = voxel_fade) — the matched
     // R=140 globe texture takes over seamlessly at dist 240..320.
     return vec4<f32>(col, g.params.x);
