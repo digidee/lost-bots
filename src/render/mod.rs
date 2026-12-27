@@ -490,6 +490,29 @@ mod tests {
     }
 
     #[test]
+    fn raytrace_contact_shadows_submit_in_day_and_sunset() {
+        let gpu = Gpu::headless();
+        let mut renderer = Renderer::new(&gpu);
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let camera = camera::OrbitCamera::default();
+        let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("raytrace-contact-shadow-target"),
+            dimension: wgpu::TextureDimension::D2,
+            size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, format: wgpu::TextureFormat::Bgra8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        for sun_mode in [SunMode::Day, SunMode::Sunset] {
+            renderer.sun_mode = sun_mode;
+            for _ in 0..3 {
+                renderer.render(&mut sim, &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+            }
+        }
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    }
+
+    #[test]
     fn headless_visual_qa_dump_when_env_set() {
         let Ok(out_dir) = std::env::var("LOST_BOTS_QA_DIR") else { return; };
         let gpu = Gpu::headless();

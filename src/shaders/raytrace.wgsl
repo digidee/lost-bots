@@ -104,6 +104,8 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let view_dir = normalize(ru.cam_pos.xyz - p);
     let n = normalize(p);
+    let height_above_terrain = length(p) - terrain_radius(p);
+    let is_entity = smoothstep(0.10, 0.28, height_above_terrain);
 
     // Exponential sun march: nearby blockers give contact shadows while distant
     // clearance produces a softer penumbra.
@@ -116,7 +118,32 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
         let clearance = (length(q) - terrain_radius(q)) / max(distance, 0.5);
         min_clearance = min(min_clearance, clearance);
     }
-    let rt_shadow = clamp(0.42 + min_clearance * 0.12, 0.42, 1.0);
+    let rt_height_shadow = clamp(0.42 + min_clearance * 0.12, 0.42, 1.0);
+
+    // Four depth-buffer samples catch entity contact shadows on flat ground.
+    var contact_shadow = 1.0;
+    let contact_origin = p + n * 0.04;
+    let contact_distances = array<f32, 4>(0.12, 0.28, 0.50, 0.80);
+    for (var i = 0; i < 4; i = i + 1) {
+        let q = contact_origin + sun * contact_distances[i];
+        let clip = ru.view_proj * vec4<f32>(q, 1.0);
+        if clip.w > 0.001 {
+            let ray_d = clip.z / clip.w;
+            let ray_z = (0.5 * 18000.0) / max(18000.0 - ray_d * (18000.0 - 0.5), 0.001);
+            let sample_uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+            if all(sample_uv >= vec2<f32>(0.0)) && all(sample_uv <= vec2<f32>(1.0)) {
+                let sample_pixel = clamp(vec2<i32>(sample_uv * vec2<f32>(full_size)), vec2<i32>(0), vec2<i32>(full_size) - vec2<i32>(1));
+                let sample_d = textureLoad(depth_tex, sample_pixel, 0);
+                let sample_z = (0.5 * 18000.0) / max(18000.0 - sample_d * (18000.0 - 0.5), 0.001);
+                let depth_delta = ray_z - sample_z;
+                if sample_d < 0.9995 && depth_delta > 0.06 && depth_delta < 1.2 {
+                    let occlusion = 1.0 - smoothstep(0.06, 1.2, depth_delta);
+                    contact_shadow = min(contact_shadow, 1.0 - 0.45 * occlusion);
+                }
+            }
+        }
+    }
+    let rt_shadow = rt_height_shadow * contact_shadow;
 
     let helper = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.99);
     let t1 = normalize(cross(n, helper));
@@ -143,6 +170,8 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
         gloss = 0.25;
         tint = vec3<f32>(1.0, 0.55, 0.28);
     }
+    gloss = mix(gloss, 0.78, is_entity);
+    tint = mix(tint, vec3<f32>(0.85, 0.90, 0.96), is_entity);
 
     var ray = reflect(-view_dir, n);
     if dot(ray, n) < 0.05 { ray = n; }
