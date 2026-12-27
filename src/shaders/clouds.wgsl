@@ -36,6 +36,28 @@ fn cloud_fbm(p : vec3<f32>, t : f32) -> f32 {
     return smoothstep(0.30, 0.62, n * m * k);
 }
 
+fn ring_shadow_factor(wpos : vec3<f32>, sun : vec3<f32>) -> f32 {
+    let ring_n = normalize(vec3<f32>(-0.371572, 0.834565, 0.406737));
+    let denom = dot(sun, ring_n);
+    if abs(denom) < 0.001 {
+        return 1.0;
+    }
+    let t = -dot(wpos, ring_n) / denom;
+    if t <= 0.0 {
+        return 1.0;
+    }
+    let hit = wpos + sun * t;
+    let hr = length(hit);
+    if hr <= 92.0 || hr >= 148.0 {
+        return 1.0;
+    }
+    let r = (hr - 92.0) / 56.0;
+    let edge = smoothstep(0.0, 0.08, r) * (1.0 - smoothstep(0.90, 1.0, r));
+    let cassini = 1.0 - smoothstep(0.61, 0.63, r) * (1.0 - smoothstep(0.66, 0.68, r));
+    let bands = 0.52 + 0.32 * sin(r * 46.0) + 0.16 * sin(r * 118.0);
+    return 1.0 - clamp(edge * cassini * bands * 0.46, 0.0, 0.46);
+}
+
 @fragment
 fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let t = g.params.z * 0.02; // slow drift
@@ -47,7 +69,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let powder = 1.0 - exp(-density * 2.5);
     let shadow = exp(-sun_density * 2.2);
     let sd = dot(i.nrm, sun);
-    let direct = clamp(max(sd, 0.0) * shadow + powder * 0.12, 0.0, 1.0);
+    let direct = clamp(max(sd, 0.0) * shadow * ring_shadow_factor(i.wpos - g.center.xyz, sun) + powder * 0.12, 0.0, 1.0);
     let night = g.params.y;
     var col : vec3<f32> = mix(vec3<f32>(0.42, 0.50, 0.66), vec3<f32>(1.0, 0.97, 0.92), direct);
     col = col * mix(1.0, 0.45, night);

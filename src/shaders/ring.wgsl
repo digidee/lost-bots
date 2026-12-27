@@ -47,14 +47,28 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         shadow = 0.10;
     }
 
-    var palette = vec3<f32>(0.62, 0.76, 1.0);
-    palette = mix(palette, vec3<f32>(0.86, 0.90, 1.0), dust * 0.55);
-    if g.params.w > 2.5 {
-        palette = mix(vec3<f32>(0.95, 0.48, 0.16), vec3<f32>(1.0, 0.78, 0.38), dust * 0.65);
+    var palette = vec3<f32>(0.68, 0.78, 0.94);
+    var sheen = vec3<f32>(0.82, 0.90, 1.0);
+    if g.params.w > 0.5 && g.params.w < 1.5 {
+        palette = vec3<f32>(0.54, 0.86, 0.96);
+        sheen = vec3<f32>(0.72, 0.96, 1.0);
+    } else if g.params.w > 1.5 && g.params.w < 2.5 {
+        palette = vec3<f32>(0.76, 0.92, 1.0);
+        palette = palette + vec3<f32>(0.12, 0.16, 0.18) * pow(max(sin(angle * 48.0 + r * 90.0), 0.0), 24.0);
+        sheen = vec3<f32>(0.88, 0.98, 1.0);
+    } else if g.params.w > 2.5 && g.params.w < 3.5 {
+        palette = vec3<f32>(0.32, 0.22, 0.20);
+        let thermal_dust = 1.0 - smoothstep(0.0, 0.38, r);
+        palette = mix(palette, vec3<f32>(1.0, 0.44, 0.12), thermal_dust * (0.40 + 0.60 * dust));
+        sheen = vec3<f32>(1.0, 0.44, 0.12);
+    } else if g.params.w > 3.5 {
+        palette = vec3<f32>(0.92, 0.72, 0.44);
+        sheen = vec3<f32>(1.0, 0.84, 0.58);
     }
+    palette = mix(palette, sheen, dust * 0.30);
     let view_dir = normalize(g.cam_pos.xyz - i.wpos);
     let mie = pow(max(dot(-view_dir, sun), 0.0), 6.0);
-    let color = palette * (0.52 + 0.48 * bands) * shadow + vec3<f32>(1.0, 0.82, 0.55) * mie * 0.55;
+    let color = palette * (0.52 + 0.48 * bands) * shadow + sheen * mie * 0.55;
     let alpha = edge * cassini * bands * 0.42;
     if alpha < 0.003 {
         discard;
