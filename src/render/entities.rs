@@ -5,7 +5,7 @@ use glam::{Mat3, Mat4, Vec3};
 
 use std::collections::HashMap;
 
-use crate::sim::{Bot, BotState, GameSim, GameStatus, Hazard, Redirect, SkillKind, TrapState};
+use crate::sim::{Bot, BotState, GameSim, GameStatus, Redirect, SkillKind, TrapState};
 use crate::voxel::mesher::MeshVertex;
 use crate::voxel::{surface_pos_for, sphere_to_tile, tile_normal, TileCoord, UndergroundCell, World, LAYER_H, PLANET_R};
 
@@ -238,6 +238,17 @@ fn portal_ring(world: &World, tile: TileCoord, color: [f32; 3], phase: f32) -> V
     }).collect()
 }
 
+fn portal_sparks(world: &World, tile: TileCoord, color: [f32; 3], phase: f32) -> Vec<EInst> {
+    (0..4).map(|i| {
+        let angle = i as f32 / 4.0 * std::f32::consts::TAU + phase * std::f32::consts::TAU;
+        let radius = 0.16 + 0.025 * (phase * std::f32::consts::TAU).sin();
+        let offset = (tile.face.u_axis() * angle.cos() + tile.face.v_axis() * angle.sin()) * radius;
+        let matrix = Mat4::from_translation(frame(world, tile, (1, 0), 0.18, 1.0).w_axis.truncate() + offset)
+            * frame(world, tile, (1, 0), 0.0, 1.0) * Mat4::from_scale(Vec3::splat(0.035));
+        cube(matrix, color, 2.4)
+    }).collect()
+}
+
 pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u64, Redirect>, selected_id: u64, frame_alpha: f32) -> SceneInstances {
     let mut out = SceneInstances { models: Vec::new(), cubes: Vec::new() };
     let world = &sim.level.world;
@@ -317,14 +328,14 @@ pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u
     for (tile, trap) in &sim.level.traps {
         if !revealed(*tile) { continue; }
         let state = trap.state(sim.tick);
-        let id = match trap.hazard { Hazard::Spike => ModelId::TidalBeacon, Hazard::Vent => ModelId::GeothermalVent };
+        let id = ModelId::HazardTrap;
         let (tint, glow, scale) = match state {
-            TrapState::Safe => ([0.25, 0.18, 0.16], 0.0, 0.55),
+            TrapState::Safe => ([0.12, 0.13, 0.15], 0.0, 0.55),
             TrapState::Warning => {
                 let pulse = 0.5 + 0.5 * (sim.tick as f32 * 2.4).sin();
                 ([1.0, 0.48, 0.05], 0.8 + pulse * 1.8, 0.62)
             }
-            TrapState::Active => ([1.0, 0.08, 0.01], 3.2, 0.72),
+            TrapState::Active => ([1.0, 0.18, 0.12], 3.2, 0.72),
         };
         out.model_glow(id, frame(world, *tile, (1, 0), 0.0, scale), tint, glow);
         if state == TrapState::Active {
@@ -337,18 +348,19 @@ pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u
     for gate in &sim.level.gates {
         let xray = world.cutaway_mode == crate::voxel::CutawayMode::CoreXRay;
         if revealed(gate.plate) || xray {
-            let pad = frame(world, gate.plate, (1, 0), 0.06, 1.0)
-                * Mat4::from_scale(Vec3::new(0.9, 0.06, 0.9));
-            out.cubes.push(cube(pad, [0.15, 0.95, 0.45], if gate.open { 3.5 } else { 2.0 }));
+            let tint = if gate.open { [0.15, 1.0, 0.4] } else { [1.0, 0.55, 0.08] };
+            out.model_glow(ModelId::PressurePlate, frame(world, gate.plate, (1, 0), 0.02, 1.0), tint, if gate.open { 3.5 } else { 2.0 });
         }
         if revealed(gate.barrier) || xray {
             if gate.open {
-                out.model_glow(ModelId::TunnelArch, frame(world, gate.barrier, (1, 0), 0.05, 0.8), [0.2, 1.0, 0.5], 2.5);
+                out.model_glow(ModelId::EnergyGate, frame(world, gate.barrier, (1, 0), 0.05, 0.8), [0.15, 1.0, 0.4], 2.5);
                 out.cubes.extend(portal_ring(world, gate.barrier, [0.15, 1.0, 0.45],
                     ((sim.tick as f32 + frame_alpha) * 0.5) % 1.0));
             } else {
+                out.model_glow(ModelId::EnergyGate, frame(world, gate.barrier, (1, 0), 0.05, 0.8), [1.0, 0.12, 0.16], 2.5);
                 for segment in 0..3 {
-                    let barrier = frame(world, gate.barrier, (1, 0), 0.35 + segment as f32 * 0.42, 0.65);
+                    let barrier = frame(world, gate.barrier, (1, 0), 0.35 + segment as f32 * 0.42, 1.0)
+                        * Mat4::from_scale(Vec3::new(0.65, 0.025, 0.065));
                     out.cubes.push(cube(barrier, [1.0, 0.15, 0.2], 3.0));
                 }
             }
@@ -357,17 +369,19 @@ pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u
     for &(entry, exit) in &sim.level.teleporters {
         let xray = world.cutaway_mode == crate::voxel::CutawayMode::CoreXRay;
         if revealed(entry) || xray {
-            out.model_glow(ModelId::TidalBeacon, frame(world, entry, (1, 0), 0.0, 0.75), [0.15, 0.95, 1.0], 3.0);
+            out.model_glow(ModelId::PortalGate, frame(world, entry, (1, 0), 0.0, 0.75), [0.15, 0.95, 1.0], 3.0);
         }
         if revealed(exit) || xray {
-            out.model_glow(ModelId::TidalBeacon, frame(world, exit, (1, 0), 0.0, 0.75), [1.0, 0.25, 0.95], 3.0);
+            out.model_glow(ModelId::PortalGate, frame(world, exit, (1, 0), 0.0, 0.75), [1.0, 0.25, 0.95], 3.0);
         }
         let phase = ((sim.tick as f32 + frame_alpha) * 0.5) % 1.0;
         if revealed(entry) || xray {
             out.cubes.extend(portal_ring(world, entry, [0.12, 0.9, 1.0], phase));
+            out.cubes.extend(portal_sparks(world, entry, [0.12, 0.9, 1.0], phase));
         }
         if revealed(exit) || xray {
             out.cubes.extend(portal_ring(world, exit, [1.0, 0.2, 0.9], 1.0 - phase));
+            out.cubes.extend(portal_sparks(world, exit, [1.0, 0.2, 0.9], 1.0 - phase));
         }
     }
     out.cubes.extend(scanner_pulse(world, sim, scanner_until_tick));

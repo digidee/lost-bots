@@ -55,6 +55,7 @@ struct VSOut {
     @location(2) emissive : vec3<f32>,
     @location(3) wpos     : vec3<f32>,
     @location(4) space    : f32,
+    @location(5) pbr      : vec2<f32>,
 };
 
 // M11: NO wrap — entity model matrices already place every part on the
@@ -115,12 +116,20 @@ fn vs_main(@builtin(instance_index) ii : u32, i : VSIn) -> VSOut {
     let local = animate_local(i.pos, i.normal, e.anim.x, e.anim.y);
     let wp = (e.model * vec4<f32>(local.pos, 1.0)).xyz;
     o.clip = g.view_proj * vec4<f32>(wp, 1.0);
+    // Bit 15 distinguishes packed Blender PBR from legacy cube aux values.
+    var fixed = i.aux >= 0.5;
+    var metallic = 0.20;
+    var roughness = 0.45;
+    if i.aux >= 32768.0 {
+        let p = u32(round(i.aux));
+        fixed = (p & 1u) != 0u;
+        metallic = f32((p >> 1u) & 127u) / 127.0;
+        roughness = max(f32((p >> 8u) & 127u) / 127.0, 0.08);
+    }
     // M13: sRGB -> linear so the bold palette survives the HDR pipeline.
-    // Blender multi-material meshes mark fixed-color parts with `aux >= 0.5`
-    // (already linear from glTF 2.0) while leaving tintable parts & cubes at
-    // `aux == 0.0` so genetic strain colors tint bot armor shells cleanly.
     let lin = pow(max(e.color.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
-    o.color = select(i.color * lin, i.color, i.aux >= 0.5);
+    o.color = select(i.color * lin, i.color, fixed);
+    o.pbr = vec2<f32>(metallic, roughness);
     o.nrm = normalize(mat3x3<f32>(e.model[0].xyz, e.model[1].xyz, e.model[2].xyz) * local.normal);
     // M13 + Blender GLB: per-vertex emissive uses the vertex RGB so glowing
     // visors, crystals, furnaces, and lanterns emit true colored HDR bloom.
@@ -247,7 +256,7 @@ fn apply_mist(col: vec3<f32>, wpos: vec3<f32>, vis: f32, local_night: f32, twili
     return mix(col, mist, fog * (0.88 + 0.12 * swirl));
 }
 
-fn ggx_specular(n: vec3<f32>, view_dir: vec3<f32>, sun: vec3<f32>, roughness: f32, f0: f32) -> vec3<f32> {
+fn ggx_specular(n: vec3<f32>, view_dir: vec3<f32>, sun: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
     let half_dir = normalize(sun + view_dir);
     let ndh = max(dot(n, half_dir), 0.0);
     let ndv = max(dot(n, view_dir), 0.001);
@@ -256,8 +265,12 @@ fn ggx_specular(n: vec3<f32>, view_dir: vec3<f32>, sun: vec3<f32>, roughness: f3
     let a2 = a * a;
     let denom = ndh * ndh * (a2 - 1.0) + 1.0;
     let distribution = a2 / max(3.14159265359 * denom * denom, 0.00001);
-    let fresnel = f0 + (1.0 - f0) * pow(1.0 - max(dot(view_dir, half_dir), 0.0), 5.0);
-    return vec3<f32>(distribution * fresnel * ndl / (4.0 * ndv));
+    let k = roughness * 0.5;
+    let geometry = (ndv / max(ndv * (1.0 - k) + k, 0.00001))
+        * (ndl / max(ndl * (1.0 - k) + k, 0.00001));
+    let fresnel = f0 + (vec3<f32>(1.0) - f0)
+        * pow(1.0 - max(dot(view_dir, half_dir), 0.0), 5.0);
+    return fresnel * (distribution * geometry * ndl / max(4.0 * ndv, 0.00001));
 }
 
 @fragment
@@ -318,15 +331,25 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     amb = amb + vec3<f32>(1.0, 0.48, 0.22) * twilight * 0.12;
     sun_col = mix(sun_col, vec3<f32>(1.0, 0.72, 0.42) * g.era_tint.rgb, golden_hour * 0.82);
     sun_col = sun_col + vec3<f32>(1.0, 0.48, 0.22) * twilight * 0.12;
-    var col = i.color * (amb + sun_col * ndl * sun_i);
-
-    // Neutral bright metals read as rough steel; saturated or dark paint stays matte.
-    let luma = dot(i.color, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let saturation = max(i.color.r, max(i.color.g, i.color.b)) - min(i.color.r, min(i.color.g, i.color.b));
-    let metallic = smoothstep(0.45, 0.75, luma) * (1.0 - smoothstep(0.08, 0.24, saturation));
-    let roughness = mix(0.60, 0.30, metallic);
-    let f0 = mix(0.04, 0.22, metallic);
+    let base_col = i.color;
+    let metallic = i.pbr.x;
+    let roughness = i.pbr.y;
+    let f0 = mix(vec3<f32>(0.04), base_col, metallic);
+    let view_fresnel = f0 + (vec3<f32>(1.0) - f0)
+        * pow(1.0 - max(dot(n, view_dir), 0.0), 5.0);
+    let kd = (vec3<f32>(1.0) - view_fresnel) * (1.0 - metallic);
+    var col = base_col * kd * (amb + sun_col * ndl * sun_i);
     col = col + sun_col * ggx_specular(n, view_dir, sun, roughness, f0) * sun_i;
+
+    let reflection_dir = reflect(-view_dir, n);
+    let reflection_sky = mix(
+        vec3<f32>(0.10, 0.075, 0.055),
+        vec3<f32>(0.42, 0.58, 0.82) * g.era_tint.rgb,
+        0.5 + 0.5 * reflection_dir.y
+    );
+    let ibl_reflection = reflection_sky * (1.0 - roughness)
+        * mix(0.25, 1.0, metallic) * view_fresnel * (1.0 - local_night * 0.65);
+    col = col + ibl_reflection;
 
     // Ground every asset at its base, then let the same drifting cloud
     // field pass over buildings, bots, trees, and terrain.

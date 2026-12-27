@@ -1,4 +1,4 @@
-"""Deterministically build the eleven Lost Bots GLB assets in Blender.
+"""Deterministically build the fifteen Lost Bots GLB assets in Blender.
 
 Usage:
     blender -b --python tools/generate_models.py -- --output assets/models
@@ -23,6 +23,8 @@ MODELS = {
     "bot_researcher.glb", "launchpad.glb", "starship_s4.glb",
     "ramp_wedge.glb", "bridge_deck.glb", "tunnel_arch.glb",
     "landmark_tidal_beacon.glb", "landmark_geothermal.glb",
+    "portal_gate.glb", "energy_gate.glb", "pressure_plate.glb",
+    "hazard_trap.glb",
 }
 
 
@@ -126,6 +128,27 @@ def mesh_obj(name, verts, faces, mat, bevel=0.008):
     return finish(obj, name, mat, bevel, True)
 
 
+def ring(name, loc, outer, inner, depth, mat, sides=8, rot=None):
+    verts = []
+    for z in (-depth / 2, depth / 2):
+        for radius in (outer, inner):
+            for i in range(sides):
+                a = TAU * i / sides + math.pi / sides
+                verts.append((radius * math.cos(a), radius * math.sin(a), z))
+    faces = []
+    for i in range(sides):
+        j = (i + 1) % sides
+        faces.extend([(i, j, sides + j, sides + i),
+                      (2 * sides + i, 3 * sides + i, 3 * sides + j, 2 * sides + j),
+                      (i, 2 * sides + i, 2 * sides + j, j),
+                      (sides + i, sides + j, 3 * sides + j, 3 * sides + i)])
+    obj = mesh_obj(name, verts, faces, mat, 0.008)
+    obj.location = loc
+    if rot:
+        obj.rotation_euler = rot
+    return obj
+
+
 def panel_grid(px, pz, y, rows=3, cols=2):
     for r in range(rows):
         for c in range(cols):
@@ -221,43 +244,56 @@ def build_researcher():
 
 
 def build_pod():
-    # Segmented drop pod on a broad, machined landing collar.
-    cyl('Landing foundation', (0, 0, 0.055), 0.52, 0.10, P['dark'], vertices=48, bevel=0.018)
-    cyl('Landing titanium ring', (0, 0, 0.115), 0.43, 0.045, P['metal'], vertices=48)
-    torus('Landing guide light', (0, 0, 0.145), 0.385, 0.012, P['amber'])
-    cone('Tinted pressure hull', (0, 0, 0.57), 0.31, 0.22, 0.72, P['body'], vertices=12, bevel=0.018)
-    sphere('Capsule crown', (0, 0, 0.91), (0.22, 0.22, 0.15), P['metal'])
-    cyl('Crown beacon', (0, 0, 1.07), 0.055, 0.12, P['dark'])
-    sphere('Beacon tip', (0, 0, 1.15), (0.04, 0.04, 0.065), P['amber'])
-    for i in range(8):
-        a = i * TAU / 8
-        x, y = 0.34 * math.cos(a), 0.34 * math.sin(a)
-        box('Buttress', (x, y, 0.27), (0.09, 0.09, 0.28), P['metal'], 0.012,
-            rot=(0, 0, a))
-        box('Landing marker', (0.47 * math.cos(a), 0.47 * math.sin(a), 0.11),
-            (0.07, 0.035, 0.025), P['amber'], 0.003, rot=(0, 0, a))
-    for z in (0.35, 0.58, 0.78):
-        torus('Hull reinforcement', (0, 0, z), 0.285 - (z - 0.35) * 0.12, 0.018, P['dark'])
+    # Drop pod with heat-shield petals, a beacon mast, and four landing pads.
+    cyl('Landing foundation', (0, 0, 0.055), 0.50, 0.11, P['dark'], vertices=48, bevel=0.018)
+    ring('Heat shield petals', (0, 0, 0.125), 0.49, 0.29, 0.035, P['metal'], sides=6)
+    for i in range(6):
+        a = i * TAU / 6
+        box('Heat shield overlap', (0.39 * math.cos(a), 0.39 * math.sin(a), 0.155),
+            (0.20, 0.12, 0.035), P['dark'], 0.008, rot=(0, 0, a))
+    for i in range(4):
+        a = i * TAU / 4 + math.pi / 4
+        box('Landing pad', (0.41 * math.cos(a), 0.41 * math.sin(a), 0.055),
+            (0.15, 0.12, 0.035), P['metal'], 0.009, rot=(0, 0, a))
+        box('Landing pad light', (0.43 * math.cos(a), 0.43 * math.sin(a), 0.077),
+            (0.08, 0.018, 0.008), P['amber'], 0.002, rot=(0, 0, a))
+    cyl('Landing titanium ring', (0, 0, 0.17), 0.27, 0.04, P['metal'], vertices=48)
+    torus('Landing guide light', (0, 0, 0.195), 0.24, 0.01, P['amber'])
+    cone('Tinted pressure hull', (0, 0, 0.57), 0.25, 0.18, 0.70, P['body'], vertices=12, bevel=0.018)
+    sphere('Capsule crown', (0, 0, 0.91), (0.18, 0.18, 0.13), P['metal'])
+    cyl('Crown beacon', (0, 0, 1.04), 0.035, 0.24, P['dark'], vertices=12)
+    for z in (1.00, 1.12):
+        torus('Beacon mast glow', (0, 0, z), 0.037, 0.009, P['cyan'])
+    sphere('Beacon tip', (0, 0, 1.19), (0.045, 0.045, 0.065), P['amber'])
+    for z in (0.36, 0.58, 0.77):
+        torus('Hull reinforcement', (0, 0, z), 0.24 - (z - 0.36) * 0.12, 0.014, P['dark'])
 
 
 def build_ship():
-    # Delta-wing launch vehicle, aligned with the engine's forward axis.
-    verts = [(-0.11, -0.40, 0.12), (0.11, -0.40, 0.12), (-0.08, 0.34, 0.13),
-             (0.08, 0.34, 0.13), (0, -0.40, 0.30), (0, 0.26, 0.34)]
-    faces = [(0, 1, 4), (0, 4, 2), (2, 4, 5), (1, 3, 5), (1, 5, 4), (4, 3, 5),
-             (0, 2, 3, 1)]
-    mesh_obj('Tinted delta fuselage', verts, faces, P['body'], 0.018)
-    sphere('Cockpit canopy', (0, -0.18, 0.30), (0.075, 0.16, 0.065), P['cyan'])
+    # Sleek delta fuselage with ion bells, a luminous visor, and three struts.
+    sphere('Tinted streamlined fuselage', (0, 0.01, 0.30), (0.115, 0.40, 0.105), P['body'])
+    cone('Tapered nose', (0, -0.40, 0.30), 0.105, 0.012, 0.18, P['metal'],
+         vertices=24, rot=(-math.pi / 2, 0, 0))
+    box('Glowing bridge visor', (0, -0.255, 0.365), (0.15, 0.055, 0.035), P['cyan'], 0.012,
+        rot=(0.18, 0, 0))
     for s in (-1, 1):
-        wing = [(s * 0.07, 0.10, 0.16), (s * 0.31, 0.28, 0.10),
-                (s * 0.16, -0.19, 0.15), (s * 0.07, -0.28, 0.17)]
+        wing = [(s * 0.07, 0.12, 0.25), (s * 0.32, 0.30, 0.14),
+                (s * 0.18, -0.19, 0.22), (s * 0.07, -0.30, 0.25)]
         mesh_obj('Swept wing', wing, [(0, 1, 2, 3)], P['metal'], 0.012)
-        box('Wingtip navigation', (s * 0.29, 0.27, 0.115), (0.035, 0.10, 0.035),
+        box('Wingtip navigation', (s * 0.30, 0.28, 0.15), (0.035, 0.10, 0.025),
             P['cyan'] if s < 0 else P['amber'], 0.007)
-        cyl('Engine nacelle', (s * 0.12, 0.29, 0.19), 0.065, 0.25, P['dark'], rot=(math.pi / 2, 0, 0))
-        torus('Engine glow ring', (s * 0.12, 0.425, 0.19), 0.052, 0.012, P['amber'], rot=(math.pi / 2, 0, 0))
-        cyl('Engine exhaust', (s * 0.12, 0.43, 0.19), 0.037, 0.012, P['amber'], rot=(math.pi / 2, 0, 0))
-    box('Dorsal stripe', (0, 0.06, 0.345), (0.025, 0.25, 0.015), P['light'], 0.003)
+        cyl('Engine nacelle', (s * 0.115, 0.29, 0.27), 0.061, 0.22, P['dark'],
+            rot=(math.pi / 2, 0, 0))
+        cone('Ion engine bell', (s * 0.115, 0.405, 0.27), 0.078, 0.047, 0.14, P['metal'],
+             rot=(math.pi / 2, 0, 0))
+        torus('IonCyan engine lip', (s * 0.115, 0.478, 0.27), 0.061, 0.012, P['cyan'],
+              rot=(math.pi / 2, 0, 0))
+        cyl('IonCyan exhaust', (s * 0.115, 0.479, 0.27), 0.044, 0.009, P['cyan'],
+            rot=(math.pi / 2, 0, 0))
+    box('Dorsal stripe', (0, 0.07, 0.405), (0.022, 0.25, 0.012), P['light'], 0.003)
+    leg(0, (0, -0.24, 0.25), (0, -0.34, 0.025), 0.025)
+    leg(-1, (-0.10, 0.18, 0.24), (-0.24, 0.24, 0.025), 0.025)
+    leg(1, (0.10, 0.18, 0.24), (0.24, 0.24, 0.025), 0.025)
 
 
 def build_ramp():
@@ -345,6 +381,68 @@ def build_geothermal():
             (0.17, 0.08, 0.16), P['metal'], 0.012, rot=(0, 0, a))
 
 
+def build_portal_gate():
+    # Octagonal stargate chassis with a luminous aperture and paired pylons.
+    for s in (-1, 1):
+        box('Gate pylon foot', (s * 0.34, 0, 0.055), (0.24, 0.34, 0.11), P['dark'], 0.02)
+        box('Gate base pylon', (s * 0.34, 0, 0.32), (0.17, 0.24, 0.58), P['metal'], 0.025)
+        box('Pylon ion conduit', (s * 0.34, -0.13, 0.34), (0.035, 0.018, 0.38), P['cyan'], 0.005)
+    ring('Octagonal graphite chassis', (0, 0, 0.72), 0.46, 0.32, 0.17, P['dark'],
+         rot=(math.pi / 2, 0, 0))
+    ring('Octagonal titanium face', (0, -0.105, 0.72), 0.44, 0.335, 0.055, P['metal'],
+         rot=(math.pi / 2, 0, 0))
+    ring('IonCyan energy ring', (0, -0.15, 0.72), 0.315, 0.275, 0.025, P['cyan'],
+         rot=(math.pi / 2, 0, 0))
+    for a in (math.pi / 4, 3 * math.pi / 4, 5 * math.pi / 4, 7 * math.pi / 4):
+        box('Gate chassis fastener', (0.395 * math.cos(a), -0.14, 0.72 + 0.395 * math.sin(a)),
+            (0.035, 0.025, 0.035), P['light'], 0.005, rot=(0, 0, a))
+
+
+def build_energy_gate():
+    # Twin armored emitters linked by thermal and ion energy rails.
+    for s in (-1, 1):
+        box('Emitter foundation', (s * 0.31, 0, 0.055), (0.27, 0.34, 0.11), P['dark'], 0.018)
+        box('Armored emitter', (s * 0.31, 0, 0.43), (0.20, 0.25, 0.76), P['metal'], 0.035)
+        box('Emitter graphite inset', (s * 0.31, -0.14, 0.43), (0.13, 0.035, 0.56), P['dark'], 0.012)
+        box('ThermalCoral rail', (s * 0.26, -0.17, 0.43), (0.025, 0.025, 0.51), P['coral'], 0.005)
+        box('IonCyan rail', (s * 0.36, -0.17, 0.43), (0.018, 0.025, 0.51), P['cyan'], 0.004)
+        for z in (0.20, 0.43, 0.66):
+            sphere('Capacitor node', (s * 0.31, -0.185, z), (0.055, 0.035, 0.055), P['cyan'])
+        cone('Emitter crown', (s * 0.31, 0, 0.87), 0.11, 0.055, 0.14, P['dark'], vertices=8)
+    for z in (0.29, 0.57):
+        box('Energy link', (0, 0.03, z), (0.43, 0.055, 0.035), P['coral'] if z < 0.4 else P['cyan'], 0.008)
+    for obj in bpy.context.scene.objects:
+        obj.location.y += 0.025
+
+
+def build_pressure_plate():
+    # Recessed octagonal floor plate with a raised rim and four corner latches.
+    cyl('Pressure plate foundation', (0, 0, 0.025), 0.48, 0.05, P['dark'], vertices=8, bevel=0.008)
+    cyl('Recessed ceramic panel', (0, 0, 0.058), 0.39, 0.025, P['light'], vertices=8, bevel=0.006)
+    ring('Beveled titanium rim', (0, 0, 0.075), 0.48, 0.39, 0.05, P['metal'])
+    for i in range(4):
+        a = i * TAU / 4 + math.pi / 4
+        box('Corner latch', (0.325 * math.cos(a), 0.325 * math.sin(a), 0.10),
+            (0.14, 0.075, 0.045), P['metal'], 0.01, rot=(0, 0, a))
+        box('Glowing corner latch', (0.325 * math.cos(a), 0.325 * math.sin(a), 0.127),
+            (0.085, 0.025, 0.012), P['cyan'], 0.003, rot=(0, 0, a))
+
+
+def build_hazard_trap():
+    # Circular iris trap with four heavy spikes around a thermal vent.
+    cyl('Trap circular housing', (0, 0, 0.045), 0.48, 0.09, P['dark'], vertices=48, bevel=0.015)
+    torus('Trap titanium rim', (0, 0, 0.095), 0.41, 0.055, P['metal'])
+    for i in range(4):
+        a = i * TAU / 4
+        verts = [(0.09, -0.075, 0.10), (0.41, -0.12, 0.095),
+                 (0.41, 0.12, 0.095), (0.09, 0.075, 0.10), (0.12, 0, 0.24)]
+        faces = [(0, 1, 2, 3), (0, 4, 1), (1, 4, 2), (2, 4, 3), (3, 4, 0)]
+        blade = mesh_obj('Iris spike blade', verts, faces, P['metal'], 0.008)
+        blade.rotation_euler.z = a
+    cyl('Central ThermalCoral vent', (0, 0, 0.12), 0.105, 0.07, P['coral'], vertices=32)
+    torus('Vent safety ring', (0, 0, 0.16), 0.12, 0.018, P['dark'])
+
+
 BUILDERS = {
     'bot_hauler.glb': build_hauler,
     'bot_miner.glb': build_miner,
@@ -357,6 +455,10 @@ BUILDERS = {
     'tunnel_arch.glb': build_arch,
     'landmark_tidal_beacon.glb': build_beacon,
     'landmark_geothermal.glb': build_geothermal,
+    'portal_gate.glb': build_portal_gate,
+    'energy_gate.glb': build_energy_gate,
+    'pressure_plate.glb': build_pressure_plate,
+    'hazard_trap.glb': build_hazard_trap,
 }
 
 

@@ -1,6 +1,6 @@
 //! Pure-Rust glTF 2.0 Binary (`.glb`) loader & instanced GPU model library.
 //!
-//! Loads the 30 Blender-authored low-poly 3D assets from `assets/models/*.glb`
+//! Loads the 15 Blender-authored low-poly 3D assets from `assets/models/*.glb`
 //! (zero extra Cargo crates — uses `serde_json` + standard binary parsing)
 //! into ONE merged vertex buffer (`MeshVertex`) + ONE merged index buffer so
 //! every building, bot, starship stage, road, and bridge draws in a single
@@ -11,8 +11,8 @@
 //! - `emissive`: scalar emissive strength (`KHR_materials_emissive_strength`,
 //!   or 1.0 when `emissiveFactor` is non-zero); `entity.wgsl` multiplies
 //!   `i.color * i.emissive` for full-color HDR bloom glow.
-//! - `aux`: `0.0` for tintable parts (`BotBody`, tinted by `EInst.color`
-//!   genetic strain pigment), `1.0` for fixed-color Blender materials.
+//! - `aux`: fixed-color bit plus quantized metallic/roughness factors, marked
+//!   by bit 15 for Blender assets. Legacy cubes use 0.0 or 1.0 only.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -40,13 +40,18 @@ pub enum ModelId {
     TunnelArch,
     TidalBeacon,
     GeothermalVent,
+    PortalGate,
+    EnergyGate,
+    PressurePlate,
+    HazardTrap,
 }
 
 impl ModelId {
-    pub const ALL: [ModelId; 11] = [
+    pub const ALL: [ModelId; 15] = [
         Self::BotHauler, Self::BotMiner, Self::BotDeepMiner, Self::BotResearcher,
         Self::DropPod, Self::Spaceship, Self::RampWedge, Self::BridgeDeck,
         Self::TunnelArch, Self::TidalBeacon, Self::GeothermalVent,
+        Self::PortalGate, Self::EnergyGate, Self::PressurePlate, Self::HazardTrap,
     ];
 
     pub fn filename(self) -> &'static str {
@@ -62,6 +67,10 @@ impl ModelId {
             Self::TunnelArch => "tunnel_arch.glb",
             Self::TidalBeacon => "landmark_tidal_beacon.glb",
             Self::GeothermalVent => "landmark_geothermal.glb",
+            Self::PortalGate => "portal_gate.glb",
+            Self::EnergyGate => "energy_gate.glb",
+            Self::PressurePlate => "pressure_plate.glb",
+            Self::HazardTrap => "hazard_trap.glb",
         }
     }
 }
@@ -109,6 +118,10 @@ struct GltfMaterial {
 struct GltfPbr {
     #[serde(rename = "baseColorFactor", default)]
     base_color_factor: Option<[f32; 4]>,
+    #[serde(rename = "metallicFactor", default)]
+    metallic_factor: Option<f32>,
+    #[serde(rename = "roughnessFactor", default)]
+    roughness_factor: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -282,11 +295,13 @@ pub fn parse_glb(bytes: &[u8]) -> Result<(Vec<MeshVertex>, Vec<u32>), String> {
             let mat = prim
                 .material
                 .and_then(|i| root.materials.get(i));
-            let base_color = mat
-                .and_then(|m| m.pbr.as_ref())
+            let pbr = mat.and_then(|m| m.pbr.as_ref());
+            let base_color = pbr
                 .and_then(|p| p.base_color_factor)
                 .map(|c| [c[0].powf(1.45), c[1].powf(1.45), c[2].powf(1.45)])
                 .unwrap_or([0.65, 0.65, 0.65]);
+            let metallic = pbr.and_then(|p| p.metallic_factor).unwrap_or(0.0);
+            let roughness = pbr.and_then(|p| p.roughness_factor).unwrap_or(0.5);
             let em_fac = mat
                 .and_then(|m| m.emissive_factor)
                 .unwrap_or([0.0, 0.0, 0.0]);
@@ -302,11 +317,15 @@ pub fn parse_glb(bytes: &[u8]) -> Result<(Vec<MeshVertex>, Vec<u32>), String> {
             // Emissive parts carry their emission RGB as vertex color so
             // `i.color * i.emissive` in entity.wgsl produces vivid HDR bloom.
             let vert_col = if em_strength > 0.0 { em_fac } else { base_color };
-            // `BotBody` stays tintable (`aux = 0.0`) so genetic strain hues
-            // color each bot's armor shell; all other Blender materials lock
-            // their rich authored color (`aux = 1.0`).
+            // `BotBody` stays tintable, while all other materials lock their
+            // authored color. The high bit marks packed Blender PBR data; the
+            // low two bits hold fixed-color and seven-bit metallic factors.
             let tintable = mat.is_some_and(|m| m.name == "BotBody");
-            let aux = if tintable { 0.0 } else { 1.0 };
+            let is_fixed_color = !tintable;
+            let m = (metallic.clamp(0.0, 1.0) * 127.0).round() as u32;
+            let r = (roughness.clamp(0.04, 1.0) * 127.0).round() as u32;
+            let fixed = u32::from(is_fixed_color);
+            let aux = (32768u32 | (r << 8) | (m << 1) | fixed) as f32;
 
             let base_v = verts.len() as u32;
             for (p, n) in positions.iter().zip(normals.iter()) {
@@ -359,7 +378,7 @@ pub struct ModelLibrary {
     pub vbuf: wgpu::Buffer,
     pub ibuf: wgpu::Buffer,
     pub inst_buf: wgpu::Buffer,
-    pub slices: [Option<ModelSlice>; 11],
+    pub slices: [Option<ModelSlice>; 15],
 }
 
 impl ModelLibrary {
@@ -369,7 +388,7 @@ impl ModelLibrary {
         let dir = resolve_models_dir()?;
         let mut all_verts: Vec<MeshVertex> = Vec::new();
         let mut all_indices: Vec<u32> = Vec::new();
-        let mut slices: [Option<ModelSlice>; 11] = [None; 11];
+        let mut slices: [Option<ModelSlice>; 15] = [None; 15];
         let mut loaded_count = 0usize;
 
         for id in ModelId::ALL {
@@ -437,8 +456,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn model_library_decodes_nonzero_blender_pbr_values() {
+        let dir = resolve_models_dir().expect("assets/models directory must exist");
+        let mut found_metal = false;
+        let mut found_roughness = false;
+        for id in ModelId::ALL {
+            let bytes = std::fs::read(dir.join(id.filename())).expect("model must exist");
+            let (verts, _) = parse_glb(&bytes).expect("model must parse");
+            for vertex in verts {
+                assert!(vertex.aux >= 32768.0, "Blender vertex lacks PBR packing");
+                let packed = vertex.aux as u32;
+                let metallic = ((packed >> 1u32) & 127u32) as f32 / 127.0;
+                let roughness = ((packed >> 8u32) & 127u32) as f32 / 127.0;
+                found_metal |= metallic > 0.0;
+                found_roughness |= roughness > 0.0;
+            }
+        }
+        assert!(found_metal, "no non-zero metallic factors decoded");
+        assert!(found_roughness, "no non-zero roughness factors decoded");
+    }
+
+    #[test]
     fn all_blender_glb_models_parse_cleanly_with_valid_geometry() {
-        assert_eq!(ModelId::ALL.len(), 11);
+        assert_eq!(ModelId::ALL.len(), 15);
         let dir = resolve_models_dir().expect("assets/models directory must exist");
         for id in ModelId::ALL {
             let path = dir.join(id.filename());
