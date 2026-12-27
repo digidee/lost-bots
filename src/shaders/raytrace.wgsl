@@ -1,6 +1,5 @@
-// Half-resolution secondary diffuse/reflection tracing over the planet's
-// height atlas. One exponential ray march resolves terrain occlusion and a
-// direct-sun/sky second-bounce radiance estimate without requiring a G-buffer.
+// Half-resolution material-aware secondary tracing over the planet's height
+// atlas: soft sun shadows, local AO, glossy reflections, and emissive GI.
 
 struct RayUniforms {
     view_proj: mat4x4<f32>,
@@ -56,7 +55,7 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let uv = (vec2<f32>(id.xy) + vec2<f32>(0.5)) / vec2<f32>(half_size);
     let depth = textureLoad(depth_tex, vec2<i32>(uv * vec2<f32>(full_size)), 0);
     if depth >= 0.9995 || ru.params.w < 0.5 {
-        textureStore(out_tex, vec2<i32>(id.xy), vec4<f32>(0.0));
+        textureStore(out_tex, vec2<i32>(id.xy), vec4<f32>(0.0, 0.0, 0.0, 1.0));
         return;
     }
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
@@ -65,9 +64,55 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let dir = normalize(world_far - ru.cam_pos.xyz);
     let view_z = (0.5 * 18000.0) / max(18000.0 - depth * (18000.0 - 0.5), 0.001);
     let p = ru.cam_pos.xyz + dir * view_z;
+    let atlas_meta = textureLoad(height_tex, atlas_coord(p), 0);
+    let discovered = atlas_meta.r;
+    let mat_class = atlas_meta.b;
+    if discovered < 0.5 {
+        textureStore(out_tex, vec2<i32>(id.xy), vec4<f32>(0.0, 0.0, 0.0, 1.0));
+        return;
+    }
     let view_dir = normalize(ru.cam_pos.xyz - p);
-    let up = normalize(p);
-    let n = up;
+    let n = normalize(p);
+
+    // Exponential sun march: nearby blockers give contact shadows while distant
+    // clearance produces a softer penumbra.
+    var min_clearance = 1000.0;
+    let sun_origin = p + n * 0.18;
+    let sun = normalize(ru.sun_dir.xyz);
+    for (var i = 0; i < 12; i = i + 1) {
+        let distance = 0.5 + 0.35 * (pow(1.32, f32(i)) - 1.0) / 0.32;
+        let q = sun_origin + sun * distance;
+        let clearance = (length(q) - terrain_radius(q)) / max(distance, 0.5);
+        min_clearance = min(min_clearance, clearance);
+    }
+    let rt_shadow = clamp(0.42 + min_clearance * 0.12, 0.42, 1.0);
+
+    let helper = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.99);
+    let t1 = normalize(cross(n, helper));
+    let t2 = normalize(cross(n, t1));
+    var crevice_occlusion = 0.0;
+    for (var i = 0; i < 6; i = i + 1) {
+        let angle = f32(i) * PI / 3.0;
+        let tangent = t1 * cos(angle) + t2 * sin(angle);
+        let neighbor = normalize(p + tangent * 1.1);
+        let elevation = terrain_radius(neighbor) - length(p);
+        crevice_occlusion = crevice_occlusion + clamp(elevation / 1.1, 0.0, 1.0);
+    }
+    let rt_ao = clamp(1.0 - (crevice_occlusion / 6.0) * 0.38, 0.62, 1.0);
+
+    var gloss = 0.14;
+    var tint = vec3<f32>(0.55, 0.62, 0.58);
+    if mat_class > 0.20 && mat_class < 0.50 {
+        gloss = 0.85;
+        tint = vec3<f32>(0.35, 0.72, 1.0);
+    } else if mat_class >= 0.50 && mat_class < 0.85 {
+        gloss = 0.72;
+        tint = vec3<f32>(0.65, 0.85, 1.0);
+    } else if mat_class >= 0.85 {
+        gloss = 0.25;
+        tint = vec3<f32>(1.0, 0.55, 0.28);
+    }
+
     var ray = reflect(-view_dir, n);
     if dot(ray, n) < 0.05 { ray = n; }
     let origin = p + n * 0.16;
@@ -82,20 +127,38 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
             break;
         }
     }
-    let sun = normalize(ru.sun_dir.xyz);
-    var second_bounce = vec3<f32>(0.012, 0.020, 0.038);
-    second_bounce = second_bounce + vec3<f32>(1.0, 0.85, 0.65) * max(dot(ray, sun), 0.0) * 0.22;
+    var reflection = tint * 0.012;
     if hit {
         let clip = ru.view_proj * vec4<f32>(origin + ray * hit_distance, 1.0);
         let hit_uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
-        if (all(hit_uv > vec2<f32>(0.01)) && all(hit_uv < vec2<f32>(0.99))) {
+        if all(hit_uv > vec2<f32>(0.01)) && all(hit_uv < vec2<f32>(0.99)) {
             let hit_pixel = clamp(vec2<i32>(hit_uv * vec2<f32>(full_size)), vec2<i32>(0), vec2<i32>(full_size) - vec2<i32>(1));
-            let reflected = min(textureLoad(hdr_tex, hit_pixel, 0).rgb, vec3<f32>(2.0));
-            second_bounce = mix(second_bounce, reflected, 0.60) * 0.75;
+            let reflected = min(textureLoad(hdr_tex, hit_pixel, 0).rgb, vec3<f32>(2.2));
+            reflection = reflected * tint;
         } else {
-            second_bounce *= vec3<f32>(0.20, 0.24, 0.22);
+            reflection = tint * max(dot(ray, sun), 0.0) * 0.08;
         }
     }
     let fresnel = 0.06 + 0.94 * pow(1.0 - max(dot(n, view_dir), 0.0), 5.0);
-    textureStore(out_tex, vec2<i32>(id.xy), vec4<f32>(second_bounce * mix(0.10, 0.35, fresnel), 1.0));
+    reflection = reflection * gloss * mix(0.20, 0.85, fresnel);
+
+    var emissive_gi = vec3<f32>(0.0);
+    for (var i = 0; i < 8; i = i + 1) {
+        let angle = f32(i) * PI * 0.25;
+        let radius = select(1.5, 3.2, (i % 2) == 1);
+        let tangent = t1 * cos(angle) + t2 * sin(angle);
+        let neighbor = textureLoad(height_tex, atlas_coord(normalize(p + tangent * radius)), 0);
+        if neighbor.r >= 0.5 {
+            let attenuation = 1.0 / (radius * radius);
+            if neighbor.b > 0.85 {
+                emissive_gi = emissive_gi + vec3<f32>(1.0, 0.32, 0.05) * attenuation;
+            } else if neighbor.a > 0.55 && neighbor.a < 0.85 {
+                emissive_gi = emissive_gi + vec3<f32>(0.95, 0.18, 0.65) * attenuation;
+            } else if neighbor.a > 0.20 && neighbor.a <= 0.55 {
+                emissive_gi = emissive_gi + vec3<f32>(0.15, 0.85, 1.0) * attenuation;
+            }
+        }
+    }
+    emissive_gi = clamp(emissive_gi, vec3<f32>(0.0), vec3<f32>(0.45));
+    textureStore(out_tex, vec2<i32>(id.xy), vec4<f32>(reflection + emissive_gi, clamp(rt_shadow * rt_ao, 0.35, 1.0)));
 }

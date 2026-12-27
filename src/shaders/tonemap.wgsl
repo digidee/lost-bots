@@ -135,8 +135,25 @@ fn fs_composite(i : VSOut) -> @location(0) vec4<f32> {
     var hdr = fxaa(i.uv);
     hdr = hdr * compute_ssao(i.uv, vec2<i32>(i.uv * vec2<f32>(textureDimensions(depth_tex))));
     if depth < 0.9995 {
-        let bounce = textureSample(ray_tex, ray_smp, i.uv).rgb;
-        hdr = hdr + bounce * 0.22;
+        let full_dims = vec2<i32>(textureDimensions(depth_tex));
+        let half_dims = vec2<i32>(textureDimensions(ray_tex));
+        let center_z = lin_z(depth, pu.ssao.y, pu.ssao.z);
+        let offsets = array<vec2<i32>, 5>(
+            vec2<i32>(0, 0), vec2<i32>(2, 0), vec2<i32>(-2, 0),
+            vec2<i32>(0, 2), vec2<i32>(0, -2)
+        );
+        var denoised_sum = vec4<f32>(0.0);
+        var weight_sum = 0.0;
+        for (var k = 0; k < 5; k = k + 1) {
+            let sample_pixel = clamp(vec2<i32>(i.uv * vec2<f32>(full_dims)) + offsets[k], vec2<i32>(0), full_dims - vec2<i32>(1));
+            let sample_ray = clamp(sample_pixel / 2, vec2<i32>(0), half_dims - vec2<i32>(1));
+            let sample_z = lin_z(textureLoad(depth_tex, sample_pixel, 0), pu.ssao.y, pu.ssao.z);
+            let weight = exp(-abs(sample_z - center_z) * 1.2);
+            denoised_sum = denoised_sum + textureLoad(ray_tex, sample_ray, 0) * weight;
+            weight_sum = weight_sum + weight;
+        }
+        let denoised = denoised_sum / max(weight_sum, 0.0001);
+        hdr = hdr * mix(1.0, denoised.a, 0.55) + denoised.rgb * 0.50;
     }
     let bloom = textureSample(bloom_tex, bloom_smp, i.uv).rgb;
     var c = (hdr + bloom * pu.params.z) * pu.params.w;

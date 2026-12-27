@@ -17,6 +17,7 @@ use wgpu::util::DeviceExt;
 
 use crate::gpu::Gpu;
 use crate::sim::{GameSim, Redirect};
+use crate::voxel::block::Block;
 use crate::voxel::{CutawayMode, Face, FACE_TILES, PLANET_R, TileCoord};
 
 use chunks::ChunkCache;
@@ -74,6 +75,36 @@ pub struct Renderer {
     pub egui_ctx: egui::Context,
 }
 
+fn material_atlas_texel(sim: &GameSim, tile: TileCoord, discovered: bool) -> [u8; 4] {
+    let world = &sim.level.world;
+    let surface = world.surface_block(tile);
+    let material = if surface == Block::Lava {
+        255
+    } else if matches!(surface, Block::Ice | Block::Snow) {
+        170
+    } else if world.is_water(tile) {
+        85
+    } else {
+        0
+    };
+    let emissive = if surface == Block::Lava {
+        255
+    } else if sim.level.teleporters.iter().any(|&(_, exit)| exit == tile)
+        || sim.level.gates.iter().any(|gate| gate.barrier == tile && !gate.open)
+    {
+        170
+    } else if sim.level.teleporters.iter().any(|&(entry, _)| entry == tile)
+        || sim.level.gates.iter().any(|gate| gate.barrier == tile && gate.open)
+        || sim.level.pod_tile == tile
+        || (sim.level.ship_tile == tile && sim.level.revealed.contains(&tile))
+    {
+        85
+    } else {
+        0
+    };
+    [u8::from(discovered) * 255, world.heights[tile.index()], material, emissive]
+}
+
 impl Renderer {
     pub fn new(gpu: &Gpu<'static>) -> Self {
         let device = gpu.device.clone();
@@ -95,7 +126,7 @@ impl Renderer {
         let fog_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("fog"), dimension: wgpu::TextureDimension::D2,
             size: wgpu::Extent3d { width: 384, height: 64, depth_or_array_layers: 1 },
-            mip_level_count: 1, sample_count: 1, format: wgpu::TextureFormat::Rg8Unorm,
+            mip_level_count: 1, sample_count: 1, format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[],
         });
         let fog_view = fog_tex.create_view(&Default::default());
@@ -181,19 +212,19 @@ impl Renderer {
         self.queue.write_buffer(&self.uniform_buf, 0, cast_slice(&[uniforms]));
         self.queue.write_buffer(&self.pipes.water_uniform_buf, 0, cast_slice(&[water]));
 
-        let mut atlas = vec![0u8; 384 * 64 * 2];
+        let mut atlas = vec![0u8; 384 * 64 * 4];
         for face in 0..6usize {
             for u in 0..64usize {
                 for v in 0..64usize {
                     let source = (face * 64 + u) * 64 + v;
-                    let target = (v * 384 + face * 64 + u) * 2;
-                    atlas[target] = u8::from(discovered[source] != 0) * 255;
-                    atlas[target + 1] = sim.level.world.heights[source];
+                    let target = (v * 384 + face * 64 + u) * 4;
+                    let tile = TileCoord::new(Face::ALL[face], u as u32, v as u32);
+                    atlas[target..target + 4].copy_from_slice(&material_atlas_texel(sim, tile, discovered[source] != 0));
                 }
             }
         }
         self.queue.write_texture(wgpu::TexelCopyTextureInfo { texture: &self.fog_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All }, &atlas,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(768), rows_per_image: Some(64) },
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(1536), rows_per_image: Some(64) },
             wgpu::Extent3d { width: 384, height: 64, depth_or_array_layers: 1 });
 
         let scene = entities::build_scene(sim, scanner_until_tick, redirects, selected_id, frame_alpha);
@@ -374,6 +405,39 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_emissive_atlas_packing() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let tile = |u| TileCoord::new(Face::PosY, u, 1);
+        let tiles = [tile(1), tile(2), tile(3), tile(4), tile(5), tile(6), tile(7), tile(8), tile(9), tile(10)];
+        for &t in &tiles {
+            sim.level.world.set_height(t, 12);
+        }
+        sim.level.world.overlay.insert(tiles[0], Block::Stone);
+        sim.level.world.set_height(tiles[1], 1);
+        sim.level.world.overlay.insert(tiles[2], Block::Ice);
+        sim.level.world.overlay.insert(tiles[3], Block::Lava);
+        sim.level.teleporters = vec![(tiles[4], tiles[5])];
+        sim.level.gates = vec![
+            crate::sim::Gate { plate: tiles[4], barrier: tiles[6], open: false },
+            crate::sim::Gate { plate: tiles[4], barrier: tiles[7], open: true },
+        ];
+        sim.level.pod_tile = tiles[8];
+        sim.level.ship_tile = tiles[9];
+        sim.level.revealed.insert(tiles[9]);
+
+        assert_eq!(material_atlas_texel(&sim, tiles[0], true), [255, 12, 0, 0]);
+        assert_eq!(material_atlas_texel(&sim, tiles[1], true)[2..], [85, 0]);
+        assert_eq!(material_atlas_texel(&sim, tiles[2], true)[2..], [170, 0]);
+        assert_eq!(material_atlas_texel(&sim, tiles[3], false), [0, 12, 255, 255]);
+        assert_eq!(material_atlas_texel(&sim, tiles[4], true)[3], 85);
+        assert_eq!(material_atlas_texel(&sim, tiles[5], true)[3], 170);
+        assert_eq!(material_atlas_texel(&sim, tiles[6], true)[3], 170);
+        assert_eq!(material_atlas_texel(&sim, tiles[7], true)[3], 85);
+        assert_eq!(material_atlas_texel(&sim, tiles[8], true)[3], 85);
+        assert_eq!(material_atlas_texel(&sim, tiles[9], true)[3], 85);
+    }
 
     #[test]
     fn headless_frame_submits_with_solid_crust_and_xray_pipelines() {
