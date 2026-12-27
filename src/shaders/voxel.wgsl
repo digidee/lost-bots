@@ -492,6 +492,14 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
 
         // GGX sun highlight plus a restrained hemisphere sky-fill rim.
         let view_dir = normalize(g.cam_pos.xyz - i.wpos);
+        // M28: backlit Cryo ice transmits a crisp cyan-sapphire glow through
+        // bright snow and ice tiles, strongest on the sunlit side of the planet.
+        if g.model_offset.w > 1.5 && g.model_offset.w < 2.5 {
+            let back_scatter = pow(max(dot(-view_dir, sun), 0.0), 3.0) * 0.45 + (1.0 - max(dot(n, view_dir), 0.0)) * 0.35;
+            let ice_weight = smoothstep(0.35, 0.75, dot(albedo, vec3<f32>(0.33)));
+            col = col + vec3<f32>(0.12, 0.58, 0.88) * back_scatter * 0.24
+                * ice_weight * (1.0 - local_night) * ring_shadow;
+        }
         // Biome-specific PBR response: wet oceans, polished ice, dry rock and
         // molten volcanic surfaces now read differently under the same sun.
         var roughness = 0.78;
@@ -580,6 +588,11 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         var bathymetry = mix(vec3<f32>(0.02, 0.16, 0.38), vec3<f32>(0.10, 0.68, 0.72), shelf);
         bathymetry = mix(bathymetry, vec3<f32>(0.02, 0.16, 0.38), basin);
         var wcol : vec3<f32> = bathymetry * (0.52 + 0.62 * ndl2 * ring_shadow);
+        // M28: animated dual-layer caustics shimmer across sunlit shelves.
+        if shelf > 0.05 {
+            let caustic_net = pow(abs(sin(wv.x * 2.7 + sin(wv.y * 2.1 + t * 1.4)) * cos(wv.y * 2.9 - sin(wv.x * 1.9 - t * 1.1))), 3.0);
+            wcol = wcol + vec3<f32>(0.32, 0.88, 0.96) * caustic_net * shelf * (1.0 - local_night) * ring_shadow * 0.36;
+        }
         wcol = wcol + albedo * 0.30; // keep the kind's fluid tint (lava/ice)
         // March the perturbed reflection ray through the same height atlas.
         // A hit darkens the Fresnel sky colour toward a subtle cliff teal.
