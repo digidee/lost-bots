@@ -14,6 +14,22 @@ use crate::voxel::{TileCoord, step_tile_with_dir};
 
 type State = (TileCoord, (i32, i32));
 
+#[derive(Clone, Copy, Debug)]
+pub struct PolicyWeights {
+    step_cost: u32,
+    turn_cost: u32,
+    skill_cost: u32,
+    trap_cost: u32,
+    blocker_trap_cost: u32,
+}
+
+type Candidate = (
+    &'static str,
+    Vec<State>,
+    BTreeMap<State, SolverAction>,
+    (GameSim, u32),
+);
+
 /// An action attached to the planned state at `tile`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SolverAction {
@@ -42,17 +58,77 @@ pub struct AutoSolver {
     scanner_used: bool,
     last_ping: Option<crate::sim::ScannerPing>,
     skills_assigned: u32,
+    policy_name: &'static str,
     status: String,
 }
 
 impl AutoSolver {
     pub fn new(level: &Level) -> Self {
         let start = (level.pod_tile, level.initial_direction);
-        let (route, actions) = plan(level, start);
+        let policies = [
+            (
+                "FAST",
+                PolicyWeights {
+                    step_cost: 10,
+                    turn_cost: 4,
+                    skill_cost: 24,
+                    trap_cost: 18,
+                    blocker_trap_cost: 60,
+                },
+            ),
+            (
+                "SAFE",
+                PolicyWeights {
+                    step_cost: 10,
+                    turn_cost: 4,
+                    skill_cost: 22,
+                    trap_cost: 90,
+                    blocker_trap_cost: 160,
+                },
+            ),
+            (
+                "THRIFTY",
+                PolicyWeights {
+                    step_cost: 10,
+                    turn_cost: 12,
+                    skill_cost: 36,
+                    trap_cost: 45,
+                    blocker_trap_cost: 120,
+                },
+            ),
+        ];
+        let mut candidates: Vec<Candidate> = Vec::new();
+        for (policy_name, weights) in policies {
+            let (route, actions) = plan_with_weights(level, start, weights);
+            let Some(route) = route else {
+                continue;
+            };
+            if candidates.iter().any(|(_, other_route, other_actions, _)| {
+                *other_route == route && *other_actions == actions
+            }) {
+                continue;
+            }
+            let evaluation = evaluate_candidate(level, &route, &actions);
+            candidates.push((policy_name, route, actions, evaluation));
+        }
+        let mut best: Option<Candidate> = None;
+        for candidate in candidates {
+            let replace = match &best {
+                None => true,
+                Some(current) => candidate_rank(&candidate.3) > candidate_rank(&current.3),
+            };
+            if replace {
+                best = Some(candidate);
+            }
+        }
+        let (policy_name, route, actions) = match best {
+            Some((policy_name, route, actions, _)) => (policy_name, Some(route), actions),
+            None => ("FAST", None, BTreeMap::new()),
+        };
         let status = if route.is_some() {
-            "AUTO: ROUTE READY".to_string()
+            format!("AUTO[{policy_name}]: ROUTE READY")
         } else {
-            "AUTO: NO ROUTE".to_string()
+            format!("AUTO[{policy_name}]: NO ROUTE")
         };
         Self {
             route,
@@ -62,7 +138,26 @@ impl AutoSolver {
             scanner_used: false,
             last_ping: None,
             skills_assigned: 0,
+            policy_name,
             status,
+        }
+    }
+
+    fn from_plan(
+        route: Vec<State>,
+        actions: BTreeMap<State, SolverAction>,
+        policy_name: &'static str,
+    ) -> Self {
+        Self {
+            route: Some(route),
+            actions,
+            completed_tiles: HashSet::new(),
+            issued_skills: HashSet::new(),
+            scanner_used: false,
+            last_ping: None,
+            skills_assigned: 0,
+            policy_name,
+            status: String::new(),
         }
     }
 
@@ -266,8 +361,8 @@ impl AutoSolver {
             })
             .count();
         self.status = format!(
-            "AUTO: TICK {} | SAVED {}/{} | LOST {} | SKILLS {}",
-            sim.tick, sim.saved, sim.level.quota, lost, self.skills_assigned
+            "AUTO[{}]: TICK {} | SAVED {}/{} | LOST {} | SKILLS {}",
+            self.policy_name, sim.tick, sim.saved, sim.level.quota, lost, self.skills_assigned
         );
         Some(self.status.clone())
     }
@@ -323,6 +418,44 @@ impl std::fmt::Display for AutoSolver {
     }
 }
 
+fn evaluate_candidate(
+    level: &Level,
+    route: &[State],
+    actions: &BTreeMap<State, SolverAction>,
+) -> (GameSim, u32) {
+    let mut sim = GameSim::new(level.clone());
+    let mut solver = AutoSolver::from_plan(route.to_vec(), actions.clone(), "FAST");
+    while sim.status == crate::sim::GameStatus::Running && sim.tick < level.time_limit_ticks {
+        solver.step(&mut sim);
+        sim.tick();
+    }
+    (sim, solver.skills_assigned)
+}
+
+fn candidate_rank(
+    evaluation: &(GameSim, u32),
+) -> (
+    bool,
+    u8,
+    Reverse<usize>,
+    Reverse<u32>,
+    Reverse<u32>,
+) {
+    let (sim, skills) = evaluation;
+    let casualties = sim
+        .bots
+        .iter()
+        .filter(|bot| matches!(bot.state, BotState::Splatted | BotState::LostToHazard))
+        .count();
+    (
+        sim.status == crate::sim::GameStatus::Won,
+        sim.victory_stars(),
+        Reverse(casualties),
+        Reverse(sim.tick),
+        Reverse(*skills),
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct SearchState {
     state: State,
@@ -365,7 +498,7 @@ fn path_blocks(
     false
 }
 
-fn plan(level: &Level, start: State) -> (Option<Vec<State>>, BTreeMap<State, SolverAction>) {
+fn plan_with_weights(level: &Level, start: State, weights: PolicyWeights) -> (Option<Vec<State>>, BTreeMap<State, SolverAction>) {
     assert!(level.gates.len() <= u8::BITS as usize);
     let mut remaining = [0; 6];
     for (index, skill) in [
@@ -428,19 +561,19 @@ fn plan(level: &Level, start: State) -> (Option<Vec<State>>, BTreeMap<State, Sol
                 next.state = (tile, redirect.apply(direction));
                 next.remaining[0] -= 1;
                 let trap_penalty = if level.traps.contains_key(&overshoot) {
-                    60
+                    weights.blocker_trap_cost
                 } else {
                     0
                 };
                 let extra_cost = trap_penalty + match fix_skill {
-                    Ok(None) => 4,
+                    Ok(None) => weights.turn_cost,
                     Ok(Some(skill)) => {
                         let idx = skill_index(skill);
                         if next.remaining[idx] == 0 {
                             continue;
                         }
                         next.remaining[idx] -= 1;
-                        24
+                        weights.skill_cost
                     }
                     Err(()) => continue,
                 };
@@ -516,7 +649,7 @@ fn plan(level: &Level, start: State) -> (Option<Vec<State>>, BTreeMap<State, Sol
             next.remaining[skill_index(skill)] -= 1;
         }
         let trap_penalty = if level.traps.contains_key(&raw_next) {
-            18
+            weights.trap_cost
         } else {
             0
         };
@@ -528,7 +661,11 @@ fn plan(level: &Level, start: State) -> (Option<Vec<State>>, BTreeMap<State, Sol
             current,
             next,
             cost.saturating_add(
-                trap_penalty + if action.is_some() { 24 } else { 10 },
+                trap_penalty + if action.is_some() {
+                    weights.skill_cost
+                } else {
+                    weights.step_cost
+                },
             ),
             action,
         );
@@ -814,34 +951,46 @@ mod tests {
     }
 
     #[test]
-    fn trap_avoidance_prefers_safe_detour_over_trap_tile() {
+    fn multi_policy_selector_picks_zero_casualty_safe_plan() {
         let mut level = level();
+        for u in 20..=26 {
+            level.world.set_height(TileCoord::new(Face::PosY, u, 19), 7);
+            level.world.set_height(TileCoord::new(Face::PosY, u, 18), 7);
+        }
         let trap = TileCoord::new(Face::PosY, 23, 20);
-        level.ship_tile = TileCoord::new(Face::PosY, 23, 19);
-        level.world.set_height(level.ship_tile, 7);
+        level.ship_tile = TileCoord::new(Face::PosY, 24, 20);
+        level.quota = 4;
+        level.drop_count = 12;
+        level.skill_charges.insert(SkillKind::Bomber, 0);
         level.traps.insert(
             trap,
             Trap {
                 hazard: Hazard::Spike,
-                period: 7,
+                period: 2,
                 active_ticks: 1,
                 offset: 0,
             },
         );
         let mut solver = AutoSolver::new(&level);
+        assert_eq!(solver.policy_name, "SAFE");
         assert!(
             solver
                 .route()
                 .unwrap()
                 .iter()
-                .all(|(tile, _)| *tile != trap)
+                .all(|(tile, _)| *tile != trap),
+            "policy={} route={:?} actions={:?}",
+            solver.policy_name,
+            solver.route(),
+            solver.actions()
         );
         let mut sim = GameSim::new(level);
-        for _ in 0..100 {
+        for _ in 0..200 {
             solver.step(&mut sim);
             sim.tick();
         }
-        assert_eq!(sim.saved, 1);
+        assert_eq!(sim.status, crate::sim::GameStatus::Won);
+        assert_eq!(sim.saved, 4);
         assert!(
             sim.bots
                 .iter()
@@ -886,7 +1035,19 @@ mod tests {
                 offset: 0,
             },
         );
-        let mut solver = AutoSolver::new(&level);
+        let start = (level.pod_tile, level.initial_direction);
+        let (route, actions) = plan_with_weights(
+            &level,
+            start,
+            PolicyWeights {
+                step_cost: 10,
+                turn_cost: 4,
+                skill_cost: 24,
+                trap_cost: 0,
+                blocker_trap_cost: 60,
+            },
+        );
+        let mut solver = AutoSolver::from_plan(route.unwrap(), actions, "FAST");
         assert!(solver.route_tiles().contains(&trap));
         let mut sim = GameSim::new(level);
         solver.assign_safe_bomber(&mut sim);
@@ -900,6 +1061,10 @@ mod tests {
 
     #[test]
     fn auto_solver_achieves_fast_optimal_clears_across_planets_1_to_20() {
+        let mut total_saved = 0usize;
+        let mut total_lost = 0usize;
+        let mut total_time_left_pct = 0u64;
+        let mut runs = 0u64;
         for planet in 1..=20 {
             for seed in 0..3 {
                 let level = crate::voxel::r#gen::generate_level(planet, seed);
@@ -927,8 +1092,22 @@ mod tests {
                     sim.tick
                 );
                 assert!(solver.status().is_ascii());
+                total_saved += sim.saved;
+                total_lost += sim
+                    .bots
+                    .iter()
+                    .filter(|bot| {
+                        matches!(bot.state, BotState::Splatted | BotState::LostToHazard)
+                    })
+                    .count();
+                total_time_left_pct += u64::from(sim.time_left_ticks() * 100 / time_limit);
+                runs += 1;
             }
         }
+        let avg_time_left_pct = total_time_left_pct as f64 / runs as f64;
+        println!(
+            "20-planet AI benchmark: runs={runs} total_saved={total_saved} total_lost={total_lost} avg_time_left_pct={avg_time_left_pct:.2}"
+        );
     }
 
     #[test]
