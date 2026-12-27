@@ -179,17 +179,12 @@ pub fn bot_tint(state: BotState) -> [f32; 3] {
     }
 }
 
-fn redirect_arrow(world: &World, bot: &Bot, frame_alpha: f32, redirect: Redirect) -> [EInst; 3] {
+fn redirect_arrow(world: &World, bot: &Bot, frame_alpha: f32, redirect: Redirect) -> (ModelId, EInst) {
     let direction = redirect.apply(bot.direction);
     let up = bot_position(world, bot, frame_alpha).normalize();
     let center = bot_position(world, bot, frame_alpha);
-    let base = frame_at(center, up, bot.tile, direction, 1.15, 1.0);
-    let shaft = base * Mat4::from_scale(Vec3::new(0.16, 0.16, 0.85));
-    let left = base * Mat4::from_translation(Vec3::new(-0.24, 0.0, 0.48))
-        * Mat4::from_rotation_y(0.65) * Mat4::from_scale(Vec3::new(0.16, 0.16, 0.58));
-    let right = base * Mat4::from_translation(Vec3::new(0.24, 0.0, 0.48))
-        * Mat4::from_rotation_y(-0.65) * Mat4::from_scale(Vec3::new(0.16, 0.16, 0.58));
-    [cube(shaft, [1.0, 0.72, 0.08], 1.8), cube(left, [1.0, 0.55, 0.04], 1.6), cube(right, [1.0, 0.55, 0.04], 1.6)]
+    let base = frame_at(center, up, bot.tile, direction, 1.15, 0.85);
+    (ModelId::HoloArrow, cube(base, [1.0, 0.72, 0.08], 1.8))
 }
 
 fn scanner_pulse(world: &World, sim: &GameSim, scanner_until_tick: u32) -> Vec<EInst> {
@@ -301,7 +296,7 @@ fn gate_open_halo(world: &World, tile: TileCoord, tick: u32, frame_alpha: f32) -
     }).collect()
 }
 
-fn scanner_beacon(world: &World, sim: &GameSim, scanner_until_tick: u32) -> Vec<EInst> {
+fn scanner_beacon(world: &World, sim: &GameSim, scanner_until_tick: u32) -> Vec<(ModelId, EInst)> {
     if sim.tick > scanner_until_tick || scanner_until_tick == 0 {
         return Vec::new();
     }
@@ -310,15 +305,11 @@ fn scanner_beacon(world: &World, sim: &GameSim, scanner_until_tick: u32) -> Vec<
     let forward = (sim.level.ship_tile.normal() - up * sim.level.ship_tile.normal().dot(up))
         .normalize_or(up.cross(Vec3::X).normalize());
     let right = up.cross(forward).normalize();
-    let base = Mat4::from_translation(frame(world, origin, (1, 0), 2.2, 1.0).w_axis.truncate())
-        * Mat4::from_mat3(Mat3::from_cols(right, up, forward));
+    let base = Mat4::from_translation(frame(world, origin, (1, 0), 2.2, 0.55).w_axis.truncate())
+        * Mat4::from_mat3(Mat3::from_cols(right, up, forward))
+        * Mat4::from_scale(Vec3::splat(0.55));
     let color = if sim.scanner_ping().warm { [1.0, 0.72, 0.08] } else { [0.15, 0.72, 1.0] };
-    let shaft = base * Mat4::from_scale(Vec3::new(0.14, 0.14, 0.85));
-    let left = base * Mat4::from_translation(Vec3::new(-0.22, 0.0, 0.40))
-        * Mat4::from_rotation_y(0.65) * Mat4::from_scale(Vec3::new(0.14, 0.14, 0.55));
-    let right_arm = base * Mat4::from_translation(Vec3::new(0.22, 0.0, 0.40))
-        * Mat4::from_rotation_y(-0.65) * Mat4::from_scale(Vec3::new(0.14, 0.14, 0.55));
-    [cube(shaft, color, 3.0), cube(left, color, 3.0), cube(right_arm, color, 3.0)].to_vec()
+    vec![(ModelId::HoloArrow, cube(base, color, 3.0))]
 }
 
 fn portal_ring(world: &World, tile: TileCoord, color: [f32; 3], phase: f32) -> Vec<EInst> {
@@ -538,7 +529,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], scanner_until_tic
         }
         if bot.skills.contains(&SkillKind::Blocker) {
             let redirect = redirects.get(&bot.id).copied().unwrap_or(Redirect::Left);
-            out.cubes.extend(redirect_arrow(world, bot, frame_alpha, redirect));
+            out.models.push(redirect_arrow(world, bot, frame_alpha, redirect));
         }
     }
     for &tile in &sim.level.built_tiles {
@@ -626,7 +617,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], scanner_until_tic
         }
     }
     out.cubes.extend(scanner_pulse(world, sim, scanner_until_tick));
-    out.cubes.extend(scanner_beacon(world, sim, scanner_until_tick));
+    out.models.extend(scanner_beacon(world, sim, scanner_until_tick));
     out
 }
 
@@ -776,9 +767,14 @@ mod tests {
         let tile = TileCoord::new(Face::PosY, 20, 20);
         let mut bot = Bot::new(0, tile, (1, 0), 7);
         bot.skills.insert(SkillKind::Blocker);
-        assert_eq!(redirect_arrow(&world, &bot, 0.0, Redirect::Right).len(), 3);
+        let (id, arrow) = redirect_arrow(&world, &bot, 0.0, Redirect::Right);
+        assert_eq!(id, ModelId::HoloArrow);
+        assert_eq!(arrow.color[..3], [1.0, 0.72, 0.08]);
 
         let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let bearing = scanner_beacon(&sim.level.world, &sim, 16);
+        assert_eq!(bearing.len(), 1);
+        assert_eq!(bearing[0].0, ModelId::HoloArrow);
         assert!(scanner_pulse(&sim.level.world, &sim, 16).len() == 20);
         sim.tick = 8;
         let first = scanner_pulse(&sim.level.world, &sim, 16)[0].model.w_axis.truncate();

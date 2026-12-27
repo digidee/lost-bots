@@ -1,4 +1,4 @@
-"""Deterministically build the nineteen Lost Bots GLB assets in Blender.
+"""Deterministically build the twenty Lost Bots GLB assets in Blender.
 
 Usage:
     blender -b --python tools/generate_models.py -- --output assets/models
@@ -25,7 +25,7 @@ MODELS = {
     "ramp_wedge.glb", "bridge_deck.glb", "tunnel_arch.glb",
     "landmark_tidal_beacon.glb", "landmark_geothermal.glb",
     "portal_gate.glb", "energy_gate.glb", "pressure_plate.glb",
-    "hazard_trap.glb",
+    "hazard_trap.glb", "holo_arrow.glb",
 }
 
 
@@ -316,7 +316,7 @@ def build_miner():
 
 
 def build_deep_miner():
-    # Heavy six-legged excavation platform with paired front drill outriggers.
+    # Heavy excavation platform dominated by a ventral plasma auger and roll cage.
     box('Heavy tinted shell', (0, 0.035, 0.39), (0.40, 0.38, 0.25), P['body'], 0.065)
     box('Lower armored chassis', (0, 0.015, 0.25), (0.50, 0.37, 0.14), P['dark'], 0.035)
     for s in (-1, 1):
@@ -324,29 +324,47 @@ def build_deep_miner():
         box('Side luminous seam', (s * 0.342, 0.05, 0.41), (0.015, 0.23, 0.035), P['amber'], 0.004)
         for y in (-0.13, 0.10, 0.20):
             leg(s, (s * 0.25, y, 0.26), (s * 0.32, y * 1.35, 0.05), 0.047)
-        cyl('Outrigger drill', (s * 0.23, -0.25, 0.27), 0.065, 0.15, P['dark'], rot=(math.pi / 2, 0, 0))
-        cone('Outrigger bit', (s * 0.23, -0.35, 0.27), 0.06, 0.003, 0.12, P['light'], rot=(-math.pi / 2, 0, 0))
-    box('Roof instrument', (0, 0.04, 0.545), (0.24, 0.20, 0.07), P['metal'], 0.02)
-    box('Roof scanner', (0, -0.04, 0.59), (0.13, 0.07, 0.025), P['cyan'], 0.007)
+        rod('Roll cage side rail', (s * 0.24, -0.15, 0.50),
+            (s * 0.24, 0.24, 0.61), 0.025, P['metal'])
+        rod('Roll cage front upright', (s * 0.24, -0.15, 0.30),
+            (s * 0.24, -0.15, 0.55), 0.025, P['metal'])
+    rod('Roll cage crown', (-0.24, -0.15, 0.55), (0.24, -0.15, 0.55), 0.026, P['metal'])
+    rod('Roll cage dorsal spine', (0, -0.15, 0.61), (0, 0.25, 0.65), 0.025, P['metal'])
+    cyl('Central auger motor', (0, -0.22, 0.24), 0.145, 0.22, P['dark'],
+        vertices=32, rot=(math.pi / 2, 0, 0))
+    cone('Heavy ventral auger cone', (0, -0.43, 0.24), 0.155, 0.003, 0.34, P['metal'],
+         vertices=32, rot=(-math.pi / 2, 0, 0))
+    for y, radius in ((-0.30, 0.145), (-0.38, 0.115), (-0.46, 0.078), (-0.53, 0.042)):
+        torus('SolarAmber auger plasma coil', (0, y, 0.24), radius, 0.014, P['amber'],
+              rot=(math.pi / 2, 0, 0))
+    for a in (0, math.pi / 2, math.pi, 3 * math.pi / 2):
+        x, z = 0.12 * math.cos(a), 0.12 * math.sin(a)
+        box('Auger titanium flute', (x, -0.40, 0.24 + z), (0.025, 0.27, 0.025), P['metal'], 0.004,
+            rot=(0, a, 0))
+    box('Roof instrument', (0, 0.04, 0.56), (0.24, 0.20, 0.07), P['metal'], 0.02)
+    box('Roof scanner', (0, -0.04, 0.61), (0.13, 0.07, 0.025), P['cyan'], 0.007)
     common_greebles(0.27, -0.165, 0.43, 5)
 
 
 def build_researcher():
-    # Tall surveying tripod with sensor dish and fine antenna array.
+    # Sleek sensor dome, paired optics, and an articulated armored tripod.
     cyl('Pelvis', (0, 0, 0.29), 0.13, 0.18, P['dark'], vertices=12)
-    sphere('Tinted sensor thorax', (0, 0, 0.46), (0.20, 0.15, 0.20), P['body'])
+    sphere('Tinted sensor thorax', (0, 0, 0.43), (0.19, 0.15, 0.17), P['body'])
+    sphere('Sleek domed sensor head', (0, -0.015, 0.54), (0.22, 0.18, 0.16), P['light'])
+    box('Domed optics recess', (0, -0.165, 0.54), (0.28, 0.035, 0.085), P['dark'], 0.025)
     for s in (-1, 1):
-        leg(s, (s * 0.10, 0, 0.28), (s * 0.24, -0.08, 0.05), 0.027)
-        leg(s, (s * 0.09, 0.07, 0.29), (s * 0.17, 0.23, 0.05), 0.027)
-    box('Optical visor', (0, -0.145, 0.49), (0.23, 0.035, 0.065), P['dark'], 0.012)
-    box('Optical line', (0, -0.168, 0.50), (0.17, 0.012, 0.018), P['cyan'], 0.004)
-    cyl('Dish mast', (0, 0.04, 0.68), 0.025, 0.23, P['metal'])
-    cone('Survey dish', (0, 0.04, 0.76), 0.14, 0.035, 0.045, P['light'], vertices=32,
-        rot=(0.35, 0, 0))
-    cyl('Dish receiver', (0, -0.015, 0.78), 0.025, 0.09, P['cyan'], rot=(0.7, 0, 0))
-    for x in (-0.075, 0, 0.075):
-        cyl('Antenna', (x, 0.06, 0.63), 0.007, 0.20 + abs(x), P['metal'], vertices=8, bevel=0.001)
-        sphere('Antenna tip', (x, 0.06, 0.74 + abs(x) / 2), (0.014,) * 3, P['amber'])
+        cyl('Twin IonCyan optic lens', (s * 0.078, -0.190, 0.54), 0.038, 0.025,
+            P['cyan'], vertices=24, rot=(math.pi / 2, 0, 0))
+        leg(s, (s * 0.10, -0.015, 0.28), (s * 0.25, -0.13, 0.05), 0.032)
+        rod('Upper leg armor', (s * 0.105, -0.015, 0.29),
+            (s * 0.20, -0.075, 0.17), 0.043, P['metal'])
+        rod('Foreleg armor', (s * 0.20, -0.075, 0.17),
+            (s * 0.25, -0.13, 0.06), 0.035, P['light'])
+    leg(0, (0, 0.08, 0.28), (0, 0.27, 0.05), 0.032)
+    rod('Rear leg armor', (0, 0.09, 0.29), (0, 0.24, 0.06), 0.04, P['metal'])
+    cyl('Compact telemetry antenna', (0, 0.07, 0.70), 0.012, 0.19, P['metal'], vertices=12)
+    torus('Telemetry antenna collar', (0, 0.07, 0.65), 0.022, 0.006, P['amber'])
+    sphere('Telemetry beacon', (0, 0.07, 0.80), (0.018, 0.018, 0.025), P['cyan'])
 
 
 def build_pod():
@@ -564,6 +582,22 @@ def build_hazard_trap():
     torus('Vent safety ring', (0, 0, 0.16), 0.12, 0.018, P['dark'])
 
 
+def build_holo_arrow():
+    # A grounded chevron pointing Blender -Y (glTF +Z after export).
+    def chevron(name, scale, z, thickness, mat):
+        outline = [(-0.55, 0.25), (0, -0.50), (0.55, 0.25),
+                   (0.55, 0.05), (0, -0.25), (-0.55, 0.05)]
+        verts = [(x * scale, y * scale, z) for z in (z, z + thickness) for x, y in outline]
+        faces = [tuple(reversed(range(6))), tuple(range(6, 12))]
+        faces += [(i, (i + 1) % 6, (i + 1) % 6 + 6, i + 6) for i in range(6)]
+        return mesh_obj(name, verts, faces, mat, 0.012)
+
+    chevron('Beveled Titanium outer chevron frame', 1.0, 0.0, 0.11, P['metal'])
+    chevron('SolarAmber outer energy fin', 0.80, 0.115, 0.025, P['amber'])
+    chevron('BotBody inner energy fin', 0.56, 0.145, 0.018, P['body'])
+    box('Subtle dorsal stabilizer', (0, 0.08, 0.14), (0.055, 0.34, 0.07), P['dark'], 0.018)
+
+
 BUILDERS = {
     'bot_hauler.glb': build_hauler,
     'bot_miner.glb': build_miner,
@@ -584,6 +618,7 @@ BUILDERS = {
     'energy_gate.glb': build_energy_gate,
     'pressure_plate.glb': build_pressure_plate,
     'hazard_trap.glb': build_hazard_trap,
+    'holo_arrow.glb': build_holo_arrow,
 }
 
 
@@ -667,6 +702,7 @@ def validate_glb(path):
                 triangles += acc['count'] // 3
     assert vertices and triangles
     assert bounds_min[1] >= -0.0001, f'{path.name} is not grounded: min Y={bounds_min[1]}'
+    assert bounds_min[1] <= 0.0001, f'{path.name} is not exactly grounded: min Y={bounds_min[1]}'
     return {'vertices': vertices, 'triangles': triangles,
             'dimensions_glb_xyz': [round(bounds_max[k] - bounds_min[k], 4) for k in range(3)],
             'min_glb_xyz': [round(v, 4) for v in bounds_min],

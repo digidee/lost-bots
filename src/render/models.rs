@@ -1,6 +1,6 @@
 //! Pure-Rust glTF 2.0 Binary (`.glb`) loader & instanced GPU model library.
 //!
-//! Loads the 19 Blender-authored low-poly 3D assets from `assets/models/*.glb`
+//! Loads the 20 Blender-authored low-poly 3D assets from `assets/models/*.glb`
 //! (zero extra Cargo crates — uses `serde_json` + standard binary parsing)
 //! into ONE merged vertex buffer (`MeshVertex`) + ONE merged index buffer so
 //! every building, bot, starship stage, road, and bridge draws in a single
@@ -48,15 +48,17 @@ pub enum ModelId {
     EnergyGate,
     PressurePlate,
     HazardTrap,
+    HoloArrow,
 }
 
 impl ModelId {
-    pub const ALL: [ModelId; 19] = [
+    pub const ALL: [ModelId; 20] = [
         Self::BotHauler, Self::BotMiner, Self::BotDeepMiner, Self::BotResearcher,
         Self::BotBlocker, Self::BotClimber, Self::BotFloater, Self::BotBomber,
         Self::DropPod, Self::Spaceship, Self::RampWedge, Self::BridgeDeck,
         Self::TunnelArch, Self::TidalBeacon, Self::GeothermalVent,
         Self::PortalGate, Self::EnergyGate, Self::PressurePlate, Self::HazardTrap,
+        Self::HoloArrow,
     ];
 
     pub fn filename(self) -> &'static str {
@@ -80,6 +82,7 @@ impl ModelId {
             Self::EnergyGate => "energy_gate.glb",
             Self::PressurePlate => "pressure_plate.glb",
             Self::HazardTrap => "hazard_trap.glb",
+            Self::HoloArrow => "holo_arrow.glb",
         }
     }
 }
@@ -387,7 +390,7 @@ pub struct ModelLibrary {
     pub vbuf: wgpu::Buffer,
     pub ibuf: wgpu::Buffer,
     pub inst_buf: wgpu::Buffer,
-    pub slices: [Option<ModelSlice>; 19],
+    pub slices: [Option<ModelSlice>; 20],
 }
 
 impl ModelLibrary {
@@ -397,7 +400,7 @@ impl ModelLibrary {
         let dir = resolve_models_dir()?;
         let mut all_verts: Vec<MeshVertex> = Vec::new();
         let mut all_indices: Vec<u32> = Vec::new();
-        let mut slices: [Option<ModelSlice>; 19] = [None; 19];
+        let mut slices: [Option<ModelSlice>; 20] = [None; 20];
         let mut loaded_count = 0usize;
 
         for id in ModelId::ALL {
@@ -487,7 +490,7 @@ mod tests {
 
     #[test]
     fn all_blender_glb_models_parse_cleanly_with_valid_geometry() {
-        assert_eq!(ModelId::ALL.len(), 19);
+        assert_eq!(ModelId::ALL.len(), 20);
         let dir = resolve_models_dir().expect("assets/models directory must exist");
         for id in ModelId::ALL {
             let path = dir.join(id.filename());
