@@ -403,52 +403,67 @@ def build_ship():
 
 
 def build_ramp():
-    # Single-tile rising ramp with side rails and luminous traction strips.
+    # Single-tile rising ramp with corrugated treads and armored side guards.
     verts = [(-0.46, -0.45, 0.02), (0.46, -0.45, 0.02), (-0.46, 0.45, 0.02),
              (0.46, 0.45, 0.02), (-0.46, -0.45, 0.18), (0.46, -0.45, 0.18),
              (-0.46, 0.45, 0.40), (0.46, 0.45, 0.40)]
     faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6),
              (0, 2, 6, 4), (1, 5, 7, 3)]
-    mesh_obj('Ramp armored wedge', verts, faces, P['dark'], 0.018)
+    mesh_obj('Ramp graphite wedge', verts, faces, P['dark'], 0.018)
+    incline = math.atan2(0.22, 0.9)
     for s in (-1, 1):
-        rail = box('Raised side rail', (s * 0.42, 0.02, 0.27), (0.055, 0.86, 0.08), P['metal'], 0.012,
-            rot=(math.atan2(0.22, 0.9), 0, 0))
-        for y in (-0.28, 0, 0.28):
-            z = 0.15 + (y + 0.45) / 0.9 * 0.22
-            box('Traction strip', (s * 0.30, y, z + 0.015), (0.11, 0.12, 0.018), P['amber'], 0.003,
-                rot=(math.atan2(0.22, 0.9), 0, 0))
-    box('Ramp end stop', (0, 0.43, 0.39), (0.78, 0.05, 0.07), P['metal'], 0.012)
+        box('Graphite armored side guard', (s * 0.42, 0.02, 0.29), (0.075, 0.88, 0.13), P['dark'], 0.012,
+            rot=(incline, 0, 0))
+        box('IonCyan inclined edge guide', (s * 0.355, 0, 0.335), (0.026, 0.86, 0.018), P['cyan'], 0.004,
+            rot=(incline, 0, 0))
+    for i in range(11):
+        y = -0.38 + i * 0.076
+        z = 0.10 + (y + 0.45) / 0.9 * 0.22
+        box('Titanium corrugated traction tread', (0, y, z + 0.025), (0.66, 0.048, 0.026), P['metal'], 0.004,
+            rot=(incline, 0, 0))
+    box('Ramp end stop', (0, 0.43, 0.43), (0.76, 0.05, 0.07), P['metal'], 0.012)
 
 
 def build_bridge():
-    # Single-tile floating span with an open, engineered underside.
-    box('Bridge deck', (0, 0, 0.15), (0.96, 0.96, 0.10), P['dark'], 0.018)
+    # Modular truss causeway with ribbed graphite deck and an open underside.
+    box('Graphite causeway deck', (0, 0, 0.15), (0.96, 0.96, 0.08), P['dark'], 0.012)
+    for i in range(9):
+        y = -0.40 + i * 0.10
+        box('Graphite deck rib', (0, y, 0.198), (0.80, 0.045, 0.035), P['dark'], 0.005)
     for s in (-1, 1):
-        box('Longitudinal spar', (s * 0.40, 0, 0.075), (0.09, 0.96, 0.13), P['metal'], 0.015)
-        box('Outer light rail', (s * 0.46, 0, 0.24), (0.025, 0.88, 0.04), P['cyan'], 0.005)
-        for y in (-0.38, 0, 0.38):
-            box('Deck cross rib', (0, y, 0.225), (0.72, 0.035, 0.055), P['metal'], 0.006)
-    box('Bridge cross spar', (0, 0, 0.065), (0.72, 0.11, 0.10), P['metal'], 0.012)
-    for x in (-0.30, 0, 0.30):
-        for y in (-0.30, 0.30):
-            cyl('Deck fastener', (x, y, 0.207), 0.018, 0.012, P['light'], vertices=12, bevel=0.002)
+        box('IonCyan deck edge guide', (s * 0.36, 0, 0.205), (0.026, 0.90, 0.018), P['cyan'], 0.004)
+        box('Titanium truss lower chord', (s * 0.45, 0, 0.28), (0.045, 0.96, 0.045), P['metal'], 0.008)
+        box('Titanium truss handrail', (s * 0.45, 0, 0.52), (0.055, 0.96, 0.055), P['metal'], 0.008)
+        for y in (-0.40, 0.40):
+            box('Titanium truss upright', (s * 0.45, y, 0.40), (0.05, 0.05, 0.27), P['metal'], 0.007)
+        rod('Titanium diagonal truss', (s * 0.45, -0.40, 0.28),
+            (s * 0.45, 0.40, 0.52), 0.022, P['metal'])
+        rod('Titanium diagonal truss', (s * 0.45, -0.40, 0.52),
+            (s * 0.45, 0.40, 0.28), 0.022, P['metal'])
+        for y in (-0.32, 0, 0.32):
+            rod('Underside longitudinal support', (s * 0.39, y, 0.11), (0, y, 0.025), 0.027, P['metal'])
+    box('Underside cross support', (0, 0, 0.055), (0.80, 0.10, 0.07), P['metal'], 0.010)
 
 
 def build_arch():
-    # Open portal for clear bot/skiff passage, with segmented arch keystones.
+    # Reinforced mining portal with clear passage and an amber work-light bar.
     for s in (-1, 1):
-        box('Portal foot', (s * 0.40, 0, 0.07), (0.18, 0.44, 0.14), P['dark'], 0.025)
-        box('Portal upright', (s * 0.40, 0, 0.53), (0.15, 0.34, 0.90), P['metal'], 0.035)
-        box('Inner luminous guide', (s * 0.315, -0.02, 0.55), (0.022, 0.25, 0.69), P['cyan'], 0.006)
+        box('Portal graphite foot', (s * 0.40, 0, 0.07), (0.22, 0.48, 0.14), P['dark'], 0.020)
+        box('Portal heavy graphite rib', (s * 0.40, 0, 0.54), (0.19, 0.38, 0.90), P['dark'], 0.025)
+        box('Titanium side buttress', (s * 0.47, 0.11, 0.34), (0.12, 0.18, 0.55), P['metal'], 0.022,
+            rot=(0, s * -0.12, 0))
+        for z in (0.24, 0.48, 0.72, 0.94):
+            box('Buttress armored bolt plate', (s * 0.49, -0.015, z), (0.055, 0.24, 0.055), P['metal'], 0.006)
     # Semi-circular crown lies in X/Z plane.
     for i in range(9):
         a = math.pi * i / 8
         x, z = 0.40 * math.cos(a), 0.96 + 0.25 * math.sin(a)
-        box('Crown segment', (x, 0, z), (0.15, 0.35, 0.15), P['metal'], 0.025,
+        box('Graphite portal crown rib', (x, 0, z), (0.18, 0.40, 0.17), P['dark'], 0.022,
             rot=(0, -a + math.pi / 2, 0))
-    box('Portal keystone', (0, -0.19, 1.23), (0.16, 0.035, 0.12), P['cyan'], 0.015)
+    box('Portal keystone armor', (0, -0.22, 1.23), (0.24, 0.055, 0.15), P['metal'], 0.015)
+    box('SolarAmber overhead work light', (0, -0.255, 1.19), (0.48, 0.025, 0.045), P['amber'], 0.006)
     for s in (-1, 1):
-        box('Foot guide light', (s * 0.40, -0.225, 0.075), (0.11, 0.015, 0.04), P['cyan'], 0.004)
+        box('Work light mounting bracket', (s * 0.27, -0.22, 1.19), (0.07, 0.08, 0.09), P['metal'], 0.008)
 
 
 def build_beacon():
@@ -583,6 +598,8 @@ def export_asset(filename):
     # retaining per-part normals, UV-free material colors and emission.
     bpy.ops.object.join()
     bpy.context.object.name = filename.removesuffix('.glb')
+    for modifier in list(bpy.context.object.modifiers):
+        bpy.ops.object.modifier_apply(modifier=modifier.name)
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
     ground = min(v.co.z for v in bpy.context.object.data.vertices)
     for vertex in bpy.context.object.data.vertices:

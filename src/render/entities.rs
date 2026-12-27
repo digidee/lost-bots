@@ -6,8 +6,9 @@ use glam::{Mat3, Mat4, Vec3};
 use std::collections::HashMap;
 
 use crate::sim::{Bot, BotState, GameSim, GameStatus, Redirect, SkillKind, TrapState};
+use crate::voxel::block::Block;
 use crate::voxel::mesher::MeshVertex;
-use crate::voxel::{surface_pos_for, sphere_to_tile, tile_normal, PlanetTheme, TileCoord, UndergroundCell, World, LAYER_H, PLANET_R};
+use crate::voxel::{step_tile, surface_pos_for, sphere_to_tile, tile_normal, PlanetTheme, TileCoord, UndergroundCell, World, LAYER_H, PLANET_R};
 
 use super::models::ModelId;
 
@@ -339,6 +340,47 @@ fn route_preview_markers(world: &World, sim: &GameSim, route_preview: &[TileCoor
         .collect()
 }
 
+fn biome_landmarks(sim: &GameSim) -> Vec<(ModelId, Mat4, [f32; 3], f32)> {
+    let world = &sim.level.world;
+    let volcanic = world.theme == PlanetTheme::VolcanicIron;
+    if !volcanic && world.theme != PlanetTheme::Archipelago && world.theme != PlanetTheme::FrozenAlpine {
+        return Vec::new();
+    }
+    let (id, tint, glow) = if volcanic {
+        (ModelId::GeothermalVent, [1.0, 0.35, 0.05], 1.2)
+    } else {
+        (ModelId::TidalBeacon, [0.1, 0.75, 1.0], 0.6)
+    };
+    let pod = sim.level.pod_tile;
+    let mut candidates: Vec<TileCoord> = sim.level.revealed.iter().copied().filter(|&tile| {
+        let hash = tile.u.wrapping_mul(73_856_093)
+            ^ tile.v.wrapping_mul(19_349_663)
+            ^ (tile.face as u32).wrapping_mul(83_492_791);
+        if !hash.is_multiple_of(37)
+            || tile == sim.level.ship_tile
+            || pod == tile
+            || [(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().any(|(du, dv)| step_tile(tile, du, dv) == pod)
+            || sim.level.gates.iter().any(|gate| gate.plate == tile || gate.barrier == tile)
+            || sim.level.teleporters.iter().any(|&(entry, exit)| entry == tile || exit == tile)
+            || sim.level.traps.contains_key(&tile)
+            || sim.level.built_tiles.contains(&tile)
+            || sim.level.tunnel_tiles.contains(&tile)
+            || world.is_water(tile)
+        {
+            return false;
+        }
+        [(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().any(|(du, dv)| {
+            let adjacent = world.surface_block(step_tile(tile, du, dv));
+            if volcanic { adjacent == Block::Lava }
+            else { matches!(adjacent, Block::Water | Block::Ice) }
+        }) && (!volcanic || world.surface_block(tile) == Block::Obsidian)
+    }).collect();
+    candidates.sort_by_key(|tile| tile.index());
+    candidates.into_iter().take(8)
+        .map(|tile| (id, frame(world, tile, (1, 0), 0.0, 0.65), tint, glow))
+        .collect()
+}
+
 pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], scanner_until_tick: u32, redirects: &HashMap<u64, Redirect>, selected_id: u64, frame_alpha: f32, sun: Vec3) -> SceneInstances {
     let mut out = SceneInstances { models: Vec::new(), cubes: Vec::new() };
     let world = &sim.level.world;
@@ -408,6 +450,9 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], scanner_until_tic
         if revealed(tile) {
             out.model_glow(ModelId::TunnelArch, frame(world, tile, (1, 0), 0.05, 0.8), [0.25, 0.85, 1.0], 0.8);
         }
+    }
+    for (id, matrix, tint, glow) in biome_landmarks(sim) {
+        out.model_glow(id, matrix, tint, glow);
     }
     if world.cutaway_mode == crate::voxel::CutawayMode::CoreXRay {
         for ((tile, depth), cell) in &world.underground.overrides {
@@ -484,7 +529,8 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], scanner_until_tic
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::voxel::Face;
+    use crate::sim::{Gate, Hazard, Trap};
+    use crate::voxel::{Face, FACE_N};
 
     #[test]
     fn route_preview_marks_only_revealed_tiles_and_empty_is_empty() {
@@ -618,6 +664,86 @@ mod tests {
         }
         let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
         assert!(ambient_particles(&sim, 0.25).is_empty());
+    }
+
+    #[test]
+    fn biome_landmarks_are_deterministic_bounded_and_non_gameplay() {
+        for (planet, expected) in [(2, ModelId::TidalBeacon), (3, ModelId::TidalBeacon), (4, ModelId::GeothermalVent)] {
+            let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(planet, 1));
+            let volcanic = sim.level.world.theme == PlanetTheme::VolcanicIron;
+            let mut all = Vec::new();
+            for face in Face::ALL {
+                for u in 0..FACE_N {
+                    for v in 0..FACE_N {
+                        all.push(TileCoord::new(face, u, v));
+                    }
+                }
+            }
+            sim.level.revealed = all.iter().copied().collect();
+            if volcanic {
+                let lava_spots: Vec<TileCoord> = all.iter().copied().filter(|tile| {
+                    let hash = tile.u.wrapping_mul(73_856_093)
+                        ^ tile.v.wrapping_mul(19_349_663)
+                        ^ (tile.face as u32).wrapping_mul(83_492_791);
+                    hash.is_multiple_of(37) && sim.level.world.surface_block(*tile) == Block::Obsidian
+                }).map(|tile| step_tile(tile, 1, 0))
+                .filter(|adjacent| sim.level.world.surface_block(*adjacent) == Block::Obsidian)
+                .take(20)
+                .collect();
+                for adjacent in lava_spots {
+                    sim.level.world.overlay.insert(adjacent, Block::Lava);
+                }
+            }
+            let world = &sim.level.world;
+            let mut candidates: Vec<TileCoord> = all.iter().copied().filter(|&tile| {
+                let hash = tile.u.wrapping_mul(73_856_093)
+                    ^ tile.v.wrapping_mul(19_349_663)
+                    ^ (tile.face as u32).wrapping_mul(83_492_791);
+                if !hash.is_multiple_of(37) || world.is_water(tile) { return false; }
+                if volcanic && world.surface_block(tile) != Block::Obsidian { return false; }
+                [(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().any(|(du, dv)| {
+                    let block = world.surface_block(step_tile(tile, du, dv));
+                    if volcanic { block == Block::Lava } else { matches!(block, Block::Water | Block::Ice) }
+                })
+            }).collect();
+            candidates.sort_by_key(|tile| tile.index());
+            assert!(candidates.len() > 12, "not enough test candidates on planet {planet}");
+            sim.level.built_tiles.insert(candidates[0]);
+            sim.level.built_tiles.insert(candidates[8]);
+            sim.level.tunnel_tiles.insert(candidates[1]);
+            sim.level.traps.insert(candidates[2], Trap { hazard: Hazard::Vent, period: 8, active_ticks: 1, offset: 0 });
+            sim.level.gates.push(Gate { plate: candidates[3], barrier: candidates[4], open: false });
+            sim.level.teleporters.push((candidates[5], candidates[6]));
+            sim.level.ship_tile = candidates[7];
+            sim.level.pod_tile = candidates[9];
+            sim.level.revealed.remove(&candidates[10]);
+
+            let first = biome_landmarks(&sim);
+            assert_eq!(first, biome_landmarks(&sim));
+            assert_eq!(first.len(), 8);
+            assert!(first.iter().all(|landmark| landmark.0 == expected));
+            let mut excluded = candidates[..9].to_vec();
+            excluded.push(candidates[9]);
+            excluded.push(candidates[10]);
+            excluded.extend([(1, 0), (-1, 0), (0, 1), (0, -1)]
+                .into_iter().map(|(du, dv)| step_tile(candidates[9], du, dv)));
+            for (index, tile) in excluded.into_iter().enumerate() {
+                let position = frame(world, tile, (1, 0), 0.0, 0.65).w_axis.truncate();
+                assert!(first.iter().all(|(_, matrix, _, _)| matrix.w_axis.truncate().distance(position) > 0.001),
+                    "gameplay or hidden tile spawned a landmark at exclusion {index}: {tile:?}");
+            }
+            for (id, matrix, tint, glow) in first {
+                assert_eq!(id, expected);
+                let tile = all.iter().copied().find(|tile| {
+                    frame(world, *tile, (1, 0), 0.0, 0.65).w_axis.truncate().distance(matrix.w_axis.truncate()) < 0.001
+                }).unwrap();
+                assert!(sim.level.revealed.contains(&tile));
+                assert!(!world.is_water(tile));
+                assert!(tint == [0.1, 0.75, 1.0] && glow == 0.6 || tint == [1.0, 0.35, 0.05] && glow == 1.2);
+            }
+        }
+        let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        assert!(biome_landmarks(&sim).is_empty());
     }
 
     #[test]
