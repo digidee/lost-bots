@@ -364,7 +364,8 @@ fn ambient_particles(sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
     let world = &sim.level.world;
     let volcanic = world.theme == PlanetTheme::VolcanicIron;
     let cryo = world.theme == PlanetTheme::FrozenAlpine;
-    if !volcanic && !cryo {
+    let desert = world.theme == PlanetTheme::AetherDesert;
+    if !volcanic && !cryo && !desert {
         return Vec::new();
     }
     let pod_up = sim.level.pod_tile.normal();
@@ -383,14 +384,16 @@ fn ambient_particles(sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
         let c = particle_hash(tile, mote + 67);
         let phase = (time * (0.10 + a * 0.08) + b).fract();
         let base = frame(world, tile, (1, 0), 0.0, 1.0);
-        let (offset, color) = if volcanic {
-            (Vec3::new((b - 0.5) * 0.45, 0.12 + phase * 1.25, (c - 0.5) * 0.45), [1.0, 0.32, 0.06])
+        let (offset, color, glow) = if volcanic {
+            (Vec3::new((b - 0.5) * 0.45, 0.12 + phase * 1.25, (c - 0.5) * 0.45), [1.0, 0.32, 0.06], 2.8)
+        } else if desert {
+            (Vec3::new((phase - 0.5) * 1.4, 0.08 + a * 0.18 + (time + b).sin() * 0.04, (c - 0.5) * 0.35), [1.0, 0.78, 0.36], 1.6)
         } else {
-            (Vec3::new((phase - 0.5) * 1.4, 0.18 + a * 0.75 + (time + b).sin() * 0.10, (c - 0.5) * 0.7), [0.55, 0.85, 1.0])
+            (Vec3::new((phase - 0.5) * 1.4, 0.18 + a * 0.75 + (time + b).sin() * 0.10, (c - 0.5) * 0.7), [0.55, 0.85, 1.0], 2.8)
         };
         let fade = (phase * std::f32::consts::PI).sin().max(0.15);
         cube(base * Mat4::from_translation(offset) * Mat4::from_scale(Vec3::splat(0.025 + 0.018 * (1.0 - phase))),
-            color, 2.8 * fade)
+            color, if desert { glow } else { glow * fade })
     }).collect()
 }
 
@@ -829,10 +832,16 @@ mod tests {
 
     #[test]
     fn biome_particles_are_bounded_deterministic_and_animated() {
-        for planet in [3, 4] {
+        for planet in [3, 4, 5] {
             let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(planet, 1));
+            if planet == 5 {
+                assert_eq!(sim.level.world.theme, PlanetTheme::AetherDesert);
+            }
             let first = ambient_particles(&sim, 0.25);
             assert_eq!(first.len(), 16);
+            if planet == 5 {
+                assert!(first.iter().all(|mote| mote.color == [1.0, 0.78, 0.36, 1.6]));
+            }
             assert_eq!(first, ambient_particles(&sim, 0.25));
             sim.tick = 4;
             assert!(first.iter().zip(ambient_particles(&sim, 0.25)).any(|(a, b)|

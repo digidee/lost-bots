@@ -458,6 +458,10 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
             dot(i.wpos, vec3<f32>(-0.4, 0.6, 0.7))
         ) * 0.45);
         albedo = albedo * mix(1.0, 0.94 + 0.12 * dapple, flat_top);
+        if g.model_offset.w > 3.5 {
+            let dune = sin(dot(i.wpos, vec3<f32>(2.4, 0.5, 1.3)) * 2.2 + vnoise3(i.wpos * 0.45) * 3.0);
+            albedo = albedo * (1.0 + dune * 0.055 * flat_top);
+        }
     }
 
     // Hemisphere ambient: cool indigo ground bounce below, sky blue above —
