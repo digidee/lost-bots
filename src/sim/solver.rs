@@ -109,6 +109,19 @@ impl AutoSolver {
                 continue;
             }
             let evaluation = evaluate_candidate(level, &route, &actions);
+            if policy_name == "FAST" {
+                let casualties = evaluation.0.bots.iter().filter(|bot| {
+                    matches!(bot.state, BotState::Splatted | BotState::LostToHazard)
+                }).count();
+                if evaluation.0.status == crate::sim::GameStatus::Won
+                    && casualties == 0
+                    && evaluation.0.time_left_ticks() * 100 > level.time_limit_ticks * 75
+                {
+                    let mut solver = Self::from_plan(route, actions, "FAST");
+                    solver.status = "AUTO[FAST]: ROUTE READY".to_string();
+                    return solver;
+                }
+            }
             candidates.push((policy_name, route, actions, evaluation));
         }
         let mut best: Option<Candidate> = None;

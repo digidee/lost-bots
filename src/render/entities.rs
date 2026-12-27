@@ -207,6 +207,66 @@ fn selection_ring(position: Vec3, bot: &Bot) -> Vec<EInst> {
     }).collect()
 }
 
+fn blocker_ground_halo(world: &World, bot: &Bot, tick: u32, frame_alpha: f32) -> Vec<EInst> {
+    if bot.state != BotState::Marching || !bot.skills.contains(&SkillKind::Blocker) {
+        return Vec::new();
+    }
+    let position = bot_position(world, bot, frame_alpha);
+    let base = frame_at(position, position.normalize(), bot.tile, bot.direction, 0.04, 1.0);
+    let pulse = 0.9 + 0.1 * ((tick as f32 + frame_alpha) * 3.0).sin();
+    (0..12).map(|i| {
+        let angle = i as f32 / 12.0 * std::f32::consts::TAU;
+        let matrix = base * Mat4::from_rotation_y(angle)
+            * Mat4::from_translation(Vec3::new(0.44, 0.0, 0.0))
+            * Mat4::from_scale(Vec3::new(0.12, 0.025, 0.055) * pulse);
+        cube(matrix, [1.0, 0.68, 0.12], 2.6)
+    }).collect()
+}
+
+fn bomber_warning_ring(world: &World, bot: &Bot, tick: u32, frame_alpha: f32) -> Vec<EInst> {
+    let Some(bomb_ticks) = bot.bomb_ticks else { return Vec::new(); };
+    let progress = (1.0 - bomb_ticks as f32 / crate::sim::BOMB_DURATION_TICKS as f32).clamp(0.0, 1.0);
+    let position = bot_position(world, bot, frame_alpha);
+    let base = frame_at(position, position.normalize(), bot.tile, bot.direction, 0.06 + progress * 0.08, 1.0);
+    let pulse = 0.5 + 0.5 * ((tick as f32 + frame_alpha) * 4.0).sin();
+    let color = [1.0, 0.12 + 0.58 * progress, 0.04 * (1.0 - progress)];
+    (0..16).map(|i| {
+        let angle = i as f32 / 16.0 * std::f32::consts::TAU;
+        let matrix = base * Mat4::from_rotation_y(angle)
+            * Mat4::from_translation(Vec3::new(0.32 + progress * 0.72, 0.0, 0.0))
+            * Mat4::from_scale(Vec3::new(0.12, 0.035, 0.055 * (0.8 + pulse * 0.4)));
+        cube(matrix, color, 2.4 + pulse * 1.8)
+    }).collect()
+}
+
+fn boarding_beam(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    if sim.saved == 0 || !sim.level.revealed.contains(&sim.level.ship_tile) {
+        return Vec::new();
+    }
+    let time = sim.tick as f32 + frame_alpha;
+    let base = frame(world, sim.level.ship_tile, (1, 0), 0.0, 1.0);
+    (0..8).map(|i| {
+        let phase = (i as f32 / 8.0 + time * 0.07).fract();
+        let angle = i as f32 / 8.0 * std::f32::consts::TAU + time * 0.45;
+        let offset = Vec3::new(0.32 * angle.cos(), 0.15 + phase * 1.4, 0.32 * angle.sin());
+        let color = if i % 2 == 0 { [0.15, 0.9, 1.0] } else { [1.0, 0.78, 0.12] };
+        cube(base * Mat4::from_translation(offset) * Mat4::from_scale(Vec3::splat(0.05 + phase * 0.025)),
+            color, 2.2 + 1.2 * (phase * std::f32::consts::PI).sin())
+    }).collect()
+}
+
+fn gate_open_halo(world: &World, tile: TileCoord, tick: u32, frame_alpha: f32) -> Vec<EInst> {
+    let time = tick as f32 + frame_alpha;
+    let base = frame(world, tile, (1, 0), 0.0, 1.0);
+    let glow = 2.2 + 0.8 * (time * 3.0).sin();
+    (0..6).map(|i| {
+        let t = i as f32 / 5.0;
+        let offset = Vec3::new((t - 0.5) * 0.72, 0.25 + (t * std::f32::consts::PI).sin() * 0.85, 0.0);
+        cube(base * Mat4::from_translation(offset) * Mat4::from_scale(Vec3::splat(0.07)),
+            [0.1, 1.0, 0.45], glow)
+    }).collect()
+}
+
 fn scanner_beacon(world: &World, sim: &GameSim, scanner_until_tick: u32) -> Vec<EInst> {
     if sim.tick > scanner_until_tick || scanner_until_tick == 0 {
         return Vec::new();
@@ -393,6 +453,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], scanner_until_tic
             sim.status == GameStatus::Won, frame_alpha);
         out.model(ModelId::Spaceship, Mat4::from_translation(launch)
             * frame(world, sim.level.ship_tile, (1, 0), 0.0, 1.0), [0.8, 0.9, 1.0]);
+        out.cubes.extend(boarding_beam(world, sim, frame_alpha));
         if sim.status == GameStatus::Won {
             let ship_base = frame(world, sim.level.ship_tile, (1, 0), 0.0, 1.0);
             let exhaust_phase = frame_alpha;
@@ -421,6 +482,8 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], scanner_until_tic
         if let Some(headlight) = bot_headlight(world, bot, frame_alpha, sun) {
             out.cubes.push(headlight);
         }
+        out.cubes.extend(blocker_ground_halo(world, bot, sim.tick, frame_alpha));
+        out.cubes.extend(bomber_warning_ring(world, bot, sim.tick, frame_alpha));
         let pose = match bot_animation(bot) {
             BotAnimation::Idle => 1.0,
             BotAnimation::Walk => 2.0,
@@ -493,6 +556,9 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], scanner_until_tic
                 out.model_glow(ModelId::EnergyGate, frame(world, gate.barrier, (1, 0), 0.05, 0.8), [0.15, 1.0, 0.4], 2.5);
                 out.cubes.extend(portal_ring(world, gate.barrier, [0.15, 1.0, 0.45],
                     ((sim.tick as f32 + frame_alpha) * 0.5) % 1.0));
+                if revealed(gate.barrier) {
+                    out.cubes.extend(gate_open_halo(world, gate.barrier, sim.tick, frame_alpha));
+                }
             } else {
                 out.model_glow(ModelId::EnergyGate, frame(world, gate.barrier, (1, 0), 0.05, 0.8), [1.0, 0.12, 0.16], 2.5);
                 for segment in 0..3 {
@@ -757,5 +823,58 @@ mod tests {
         assert!(bot_headlight(&world, &bot, 0.0, Vec3::Y).is_some());
         bot.state = BotState::Falling;
         assert!(bot_headlight(&world, &bot, 0.0, Vec3::Y).is_none());
+    }
+
+    #[test]
+    fn blocker_ground_halo_is_deterministic_instanced_geometry() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let tile = TileCoord::new(Face::PosY, 20, 20);
+        let mut bot = Bot::new(0, tile, (1, 0), 7);
+        bot.skills.insert(SkillKind::Blocker);
+        sim.bots = vec![bot.clone()];
+        let first = build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let second = build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert_eq!(first.cubes, second.cubes);
+        let halo: Vec<_> = first.cubes.iter().filter(|p| p.color == [1.0, 0.68, 0.12, 2.6]).collect();
+        assert_eq!(halo.len(), 12);
+        assert_eq!(blocker_ground_halo(&sim.level.world, &bot, 3, 0.25),
+            blocker_ground_halo(&sim.level.world, &bot, 3, 0.25));
+        bot.state = BotState::Splatted;
+        assert!(blocker_ground_halo(&sim.level.world, &bot, 3, 0.25).is_empty());
+    }
+
+    #[test]
+    fn bomber_warning_ring_is_deterministic_and_expands() {
+        let world = World::new(1);
+        let tile = TileCoord::new(Face::PosY, 20, 20);
+        let mut bot = Bot::new(0, tile, (1, 0), 7);
+        bot.bomb_ticks = Some(crate::sim::BOMB_DURATION_TICKS);
+        let early = bomber_warning_ring(&world, &bot, 3, 0.25);
+        assert_eq!(early, bomber_warning_ring(&world, &bot, 3, 0.25));
+        bot.bomb_ticks = Some(1);
+        let late = bomber_warning_ring(&world, &bot, 3, 0.25);
+        assert_eq!(late.len(), 16);
+        let center = bot_position(&world, &bot, 0.25);
+        let average_radius = |ring: &[EInst]| ring.iter()
+            .map(|p| p.model.w_axis.truncate().distance(center)).sum::<f32>() / ring.len() as f32;
+        assert!(average_radius(&late) > average_radius(&early));
+        bot.bomb_ticks = None;
+        assert!(bomber_warning_ring(&world, &bot, 3, 0.25).is_empty());
+    }
+
+    #[test]
+    fn open_gate_halo_is_deterministic_instanced_geometry() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        sim.bots.clear();
+        let barrier = TileCoord::new(Face::PosY, 22, 20);
+        sim.level.gates.push(Gate { plate: TileCoord::new(Face::PosY, 21, 20), barrier, open: true });
+        sim.level.revealed.insert(barrier);
+        let first = build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let second = build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert_eq!(first.cubes, second.cubes);
+        assert_eq!(first.cubes.iter().filter(|p| p.color[..3] == [0.1, 1.0, 0.45]).count(), 6);
+        sim.level.gates[0].open = false;
+        assert!(build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y)
+            .cubes.iter().all(|p| p.color[..3] != [0.1, 1.0, 0.45]));
     }
 }
