@@ -1,0 +1,63 @@
+// Tilted planetary rings with procedural bands and an analytic sphere shadow.
+
+struct HaloUniforms {
+    view_proj: mat4x4<f32>,
+    center: vec4<f32>,
+    sun_dir: vec4<f32>,
+    params: vec4<f32>, // xyz = alpha/night/time, w = planet theme
+    cam_pos: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> g : HaloUniforms;
+
+struct VSOut {
+    @builtin(position) clip : vec4<f32>,
+    @location(0) uv : vec2<f32>,
+    @location(1) wpos : vec3<f32>,
+};
+
+@vertex
+fn vs_main(@location(0) pos : vec3<f32>, @location(1) uv : vec2<f32>) -> VSOut {
+    var o : VSOut;
+    o.clip = g.view_proj * vec4<f32>(pos + g.center.xyz, 1.0);
+    o.uv = uv;
+    o.wpos = pos + g.center.xyz;
+    return o;
+}
+
+fn ring_hash(x : f32) -> f32 {
+    return fract(sin(x * 127.1 + 311.7) * 43758.5453);
+}
+
+@fragment
+fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
+    let r = i.uv.x;
+    let angle = i.uv.y * 6.2831853;
+    let edge = smoothstep(0.0, 0.08, r) * (1.0 - smoothstep(0.90, 1.0, r));
+    let broad = 0.52 + 0.48 * sin(r * 54.0 + sin(angle * 3.0) * 0.7);
+    let fine = 0.5 + 0.5 * sin(r * 317.0 + ring_hash(floor(r * 83.0)) * 9.0);
+    let dust = ring_hash(floor(r * 173.0) + floor(angle * 8.0));
+    let bands = (0.30 + 0.70 * broad) * (0.58 + 0.42 * fine) * (0.76 + 0.24 * dust);
+    let cassini = 1.0 - 0.97 * smoothstep(0.62, 0.625, r) * (1.0 - smoothstep(0.665, 0.67, r));
+
+    let sun = normalize(g.sun_dir.xyz);
+    let b = dot(i.wpos, sun);
+    var shadow = 1.0;
+    if b < 0.0 && length(i.wpos - sun * b) < 65.0 {
+        shadow = 0.10;
+    }
+
+    var palette = vec3<f32>(0.62, 0.76, 1.0);
+    palette = mix(palette, vec3<f32>(0.86, 0.90, 1.0), dust * 0.55);
+    if g.params.w > 2.5 {
+        palette = mix(vec3<f32>(0.95, 0.48, 0.16), vec3<f32>(1.0, 0.78, 0.38), dust * 0.65);
+    }
+    let view_dir = normalize(g.cam_pos.xyz - i.wpos);
+    let mie = pow(max(dot(-view_dir, sun), 0.0), 6.0);
+    let color = palette * (0.52 + 0.48 * bands) * shadow + vec3<f32>(1.0, 0.82, 0.55) * mie * 0.55;
+    let alpha = edge * cassini * bands * 0.42;
+    if alpha < 0.003 {
+        discard;
+    }
+    return vec4<f32>(color, alpha);
+}

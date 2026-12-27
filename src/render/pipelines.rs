@@ -29,6 +29,10 @@ pub struct ScenePipelines {
     pub clouds: wgpu::RenderPipeline,
     pub cloud_bg: wgpu::BindGroup,
     pub cloud_uniform_buf: wgpu::Buffer,
+    // ---- Tilted double-sided planetary ring ----
+    pub ring: wgpu::RenderPipeline,
+    pub ring_bg: wgpu::BindGroup,
+    pub ring_uniform_buf: wgpu::Buffer,
     // ---- Solid fog backing and cutaway interior ----
     pub fog_shell: wgpu::RenderPipeline,
     pub cutaway_interior: wgpu::RenderPipeline,
@@ -476,6 +480,67 @@ pub fn create(
         cache: None,
     });
 
+    // Planetary rings: double-sided, alpha blended, depth-tested but not written.
+    let ring_src = device.create_shader_module(wgpu::include_wgsl!("../shaders/ring.wgsl"));
+    let ring_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("ring-bgl"),
+        entries: &[uniform_entry(0)],
+    });
+    let ring_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ring-uniforms"),
+        size: std::mem::size_of::<crate::render::HaloUniforms>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let ring_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("ring-bg"),
+        layout: &ring_bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: ring_uniform_buf.as_entire_binding(),
+        }],
+    });
+    let ring = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("planetary-rings"),
+        layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&ring_bgl)],
+            immediate_size: 0,
+        })),
+        vertex: wgpu::VertexState {
+            module: &ring_src,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(globe_vertex_layout.clone())],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: depth_fmt,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &ring_src,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: alpha_blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+
     let fog_shell_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("fog-shell-bgl"),
         entries: &[
@@ -629,6 +694,9 @@ pub fn create(
         clouds,
         cloud_bg,
         cloud_uniform_buf,
+        ring,
+        ring_bg,
+        ring_uniform_buf,
         fog_shell,
         cutaway_interior,
         planet_backing_bg,

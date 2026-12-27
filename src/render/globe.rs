@@ -14,6 +14,39 @@ pub struct GlobeVertex {
     pub uv: [f32; 2],
 }
 
+pub type GlobeVert = GlobeVertex;
+
+/// Tilted annulus with radial UVs, suitable for a double-sided ring pipeline.
+pub fn ring_mesh(inner_r: f32, outer_r: f32, segs: usize) -> (Vec<GlobeVert>, Vec<u32>) {
+    let tilt_x = 24.0f32.to_radians();
+    let tilt_z = 24.0f32.to_radians();
+    let (sx, cx) = (tilt_x.sin(), tilt_x.cos());
+    let (sz, cz) = (tilt_z.sin(), tilt_z.cos());
+    let mut v = Vec::with_capacity(2 * (segs + 1));
+    for ring in 0..2 {
+        let radius = if ring == 0 { inner_r } else { outer_r };
+        for j in 0..=segs {
+            let angle = std::f32::consts::TAU * j as f32 / segs as f32;
+            let x = radius * angle.cos();
+            let z = radius * angle.sin();
+            let y = -z * sx;
+            let z = z * cx;
+            v.push(GlobeVert {
+                pos: [cz * x - sz * y, sz * x + cz * y, z],
+                uv: [ring as f32, j as f32 / segs as f32],
+            });
+        }
+    }
+    let stride = (segs + 1) as u32;
+    let mut idx = Vec::with_capacity(segs * 6);
+    for j in 0..segs {
+        let inner = j as u32;
+        let outer = stride + inner;
+        idx.extend_from_slice(&[inner, outer, inner + 1, inner + 1, outer, outer + 1]);
+    }
+    (v, idx)
+}
+
 /// UV sphere, CCW outward winding (FrontFace::Ccw golden rule), uv = (lon, lat).
 pub fn uv_sphere_mesh() -> (Vec<GlobeVertex>, Vec<u32>) {
     let mut v = Vec::with_capacity((GLOBE_RINGS + 1) * (GLOBE_SEGS + 1));
@@ -45,6 +78,26 @@ pub fn uv_sphere_mesh() -> (Vec<GlobeVertex>, Vec<u32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ring_topology_radial_bounds_and_indices() {
+        let (v, idx) = ring_mesh(92.0, 148.0, 128);
+        assert_eq!(v.len(), 2 * 129);
+        assert_eq!(idx.len(), 128 * 6);
+        let mut min_r = f32::INFINITY;
+        let mut max_r = 0.0f32;
+        for (i, vertex) in v.iter().enumerate() {
+            let radius = (vertex.pos[0].powi(2) + vertex.pos[1].powi(2) + vertex.pos[2].powi(2)).sqrt();
+            min_r = min_r.min(radius);
+            max_r = max_r.max(radius);
+            assert_eq!(vertex.uv[0], if i < 129 { 0.0 } else { 1.0 });
+            assert!((0.0..=1.0).contains(&vertex.uv[1]));
+        }
+        assert!((min_r - 92.0).abs() < 1e-4);
+        assert!((max_r - 148.0).abs() < 1e-4);
+        assert!(v.iter().any(|vertex| vertex.pos[1].abs() > 1.0));
+        assert!(idx.iter().all(|&index| (index as usize) < v.len()));
+    }
 
     #[test]
     fn sphere_topology_and_uvs() {

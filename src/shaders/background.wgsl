@@ -145,6 +145,39 @@ fn spiral_galaxy(dir : vec3<f32>, time : f32) -> vec3<f32> {
     return light;
 }
 
+// Rich teal/indigo/violet dust concentrated in a tilted galactic plane.
+fn galactic_dust(dir : vec3<f32>, time : f32) -> vec3<f32> {
+    let g = vec3<f32>(dir.x, 0.8660254 * dir.y - 0.5 * dir.z, 0.5 * dir.y + 0.8660254 * dir.z);
+    let band = exp(-g.y * g.y / 0.075);
+    let drift = vec3<f32>(time * 0.001, 0.0, -time * 0.0007);
+    let cloud = fbm(g * 5.4 + vec3<f32>(7.1) + drift);
+    let detail = fbm(g * 13.0 - vec3<f32>(3.2) - drift);
+    let luminous = smoothstep(0.34, 0.76, cloud) * (0.65 + detail * 0.55);
+    let lane = 1.0 - smoothstep(0.40, 0.63, detail) * 0.68;
+    let teal = vec3<f32>(0.035, 0.30, 0.34);
+    let indigo = vec3<f32>(0.16, 0.10, 0.48);
+    let violet = vec3<f32>(0.42, 0.12, 0.52);
+    var color = mix(teal, indigo, smoothstep(0.30, 0.68, cloud));
+    color = mix(color, violet, smoothstep(0.56, 0.86, detail) * 0.72);
+    return color * band * luminous * lane * 0.62;
+}
+
+// Orthographic sphere normal for a fixed distant companion moon.
+fn companion_moon(dir : vec3<f32>, sun : vec3<f32>) -> vec3<f32> {
+    let center = normalize(vec3<f32>(-0.58, 0.44, -0.68));
+    let radius = 0.055;
+    let cosine = clamp(dot(dir, center), -1.0, 1.0);
+    let angle = acos(cosine);
+    let mask = 1.0 - smoothstep(radius - 0.002, radius, angle);
+    let tangent = dir - center * cosine;
+    let z = sqrt(max(0.0, 1.0 - dot(tangent, tangent) / (radius * radius)));
+    let normal = normalize(tangent / radius + center * z);
+    let craters = fbm2(normal * 19.0 + vec3<f32>(4.7));
+    let albedo = 0.60 + craters * 0.40;
+    let lighting = 0.055 + 0.945 * smoothstep(-0.10, 0.20, dot(normal, sun));
+    return vec3<f32>(0.82, 0.88, 1.0) * albedo * lighting * mask * 1.35;
+}
+
 // Rippling two-octave curtains: horizontal folds steer the ribbon while a
 // second vertical octave breaks it into shimmering, hanging strips.
 fn aurora(dir : vec3<f32>, time : f32) -> vec3<f32> {
@@ -253,6 +286,8 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     // ---- Deep space: multi-layer pinpoint starfield + spiral galaxy band ----
     var col = vec3<f32>(0.004, 0.007, 0.020); // rich velvet deep space base
     col = col + nebula(dir, time) * 0.48;
+    col = col + galactic_dust(dir, time) * (0.55 + 0.45 * space);
+    col = col + companion_moon(dir, sun);
     let galactic_frame = vec3<f32>(dir.x, 0.8660254 * dir.y - 0.5 * dir.z, 0.5 * dir.y + 0.8660254 * dir.z);
     let plane_stars = 0.45 + 2.10 * exp(-galactic_frame.y * galactic_frame.y / 0.025);
     col = col + star_layer(dir, 115.0, 0.11, time) * plane_stars * 1.45;

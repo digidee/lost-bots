@@ -22,7 +22,7 @@ use crate::voxel::{CutawayMode, Face, FACE_TILES, PLANET_R, TileCoord};
 
 use chunks::ChunkCache;
 use entities::{CUBE_INDICES, EInst};
-use globe::uv_sphere_mesh;
+use globe::{ring_mesh, uv_sphere_mesh};
 use pipelines::ScenePipelines;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +84,9 @@ pub struct Renderer {
     globe_vbuf: wgpu::Buffer,
     globe_ibuf: wgpu::Buffer,
     globe_icount: u32,
+    ring_vbuf: wgpu::Buffer,
+    ring_ibuf: wgpu::Buffer,
+    ring_icount: u32,
     post: post::PostFx,
     pub egui_renderer: egui_wgpu::Renderer,
     pub egui_ctx: egui::Context,
@@ -177,6 +180,11 @@ impl Renderer {
         let (vertices, indices) = uv_sphere_mesh();
         let globe_vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("globe"), contents: cast_slice(&vertices), usage: wgpu::BufferUsages::VERTEX });
         let globe_ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("globe"), contents: cast_slice(&indices), usage: wgpu::BufferUsages::INDEX });
+        let globe_icount = indices.len() as u32;
+        let (vertices, indices) = ring_mesh(92.0, 148.0, 128);
+        let ring_vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("planetary-ring"), contents: cast_slice(&vertices), usage: wgpu::BufferUsages::VERTEX });
+        let ring_ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("planetary-ring"), contents: cast_slice(&indices), usage: wgpu::BufferUsages::INDEX });
+        let ring_icount = indices.len() as u32;
         let post = post::PostFx::new(&device, &queue, surface_format, wgpu::TextureFormat::Rgba16Float);
         let egui_renderer = egui_wgpu::Renderer::new(&device, surface_format, Default::default());
         let egui_ctx = egui::Context::default();
@@ -184,7 +192,9 @@ impl Renderer {
         let chunk_cache = ChunkCache::new(&device);
         Self { device, queue, pipes, uniform_buf, shadow_view, fog_tex, chunk_cache,
             entity_vbuf, entity_ibuf, inst_buf, inst_bg, models_bg, model_lib, model_batches: Vec::new(), packed: Vec::new(),
-            globe_vbuf, globe_ibuf, globe_icount: indices.len() as u32, post, egui_renderer, egui_ctx, sun_mode: SunMode::Day }
+            globe_vbuf, globe_ibuf, globe_icount,
+            ring_vbuf, ring_ibuf, ring_icount,
+            post, egui_renderer, egui_ctx, sun_mode: SunMode::Day }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -381,6 +391,21 @@ impl Renderer {
                 pass.set_vertex_buffer(0, self.globe_vbuf.slice(..));
                 pass.set_index_buffer(self.globe_ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.globe_icount, 0, 0..1);
+            }
+            if !cutaway {
+                let rings = HaloUniforms {
+                    view_proj: cam.view_proj(aspect),
+                    center: [0.0; 4],
+                    sun_dir: [sun.x, sun.y, sun.z, 1.0],
+                    params: [1.0, night, sim.tick as f32 / 4.0, theme],
+                    cam_pos: [eye.x, eye.y, eye.z, 1.0],
+                };
+                self.queue.write_buffer(&self.pipes.ring_uniform_buf, 0, cast_slice(&[rings]));
+                pass.set_pipeline(&self.pipes.ring);
+                pass.set_bind_group(0, &self.pipes.ring_bg, &[]);
+                pass.set_vertex_buffer(0, self.ring_vbuf.slice(..));
+                pass.set_index_buffer(self.ring_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.ring_icount, 0, 0..1);
             }
         }
         let fog_view = self.fog_tex.create_view(&Default::default());
