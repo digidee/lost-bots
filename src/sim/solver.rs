@@ -41,6 +41,7 @@ pub struct AutoSolver {
     issued_skills: HashSet<(u64, SkillKind)>,
     scanner_used: bool,
     last_ping: Option<crate::sim::ScannerPing>,
+    skills_assigned: u32,
     status: String,
 }
 
@@ -60,8 +61,17 @@ impl AutoSolver {
             issued_skills: HashSet::new(),
             scanner_used: false,
             last_ping: None,
+            skills_assigned: 0,
             status,
         }
+    }
+
+    fn assign_skill(&mut self, sim: &mut GameSim, id: u64, skill: SkillKind) -> bool {
+        let assigned = GameSim::assign_skill(sim, id, skill);
+        if assigned {
+            self.skills_assigned += 1;
+        }
+        assigned
     }
 
     /// Issue this tick's planned actions and return an ASCII status line.
@@ -97,12 +107,19 @@ impl AutoSolver {
                     let old_height = sim.level.world.height(bot.tile);
                     let new_height = sim.level.world.height(next);
                     if !closed_gate && !hazard {
-                        if new_height > old_height && !bot.skills.contains(&SkillKind::Basher) {
-                            sim.assign_skill(id, SkillKind::Basher);
+                        if new_height > old_height
+                            && !bot.skills.contains(&SkillKind::Basher)
+                            && !bot.skills.contains(&SkillKind::Climber)
+                        {
+                            if sim.level.charges(SkillKind::Basher) > 0 {
+                                self.assign_skill(sim, id, SkillKind::Basher);
+                            } else {
+                                self.assign_skill(sim, id, SkillKind::Climber);
+                            }
                         } else if old_height > new_height + SAFE_DROP
                             && !bot.skills.contains(&SkillKind::Builder)
                         {
-                            sim.assign_skill(id, SkillKind::Builder);
+                            self.assign_skill(sim, id, SkillKind::Builder);
                         }
                     }
                 }
@@ -120,7 +137,7 @@ impl AutoSolver {
                         continue;
                     }
                     if !bot.skills.contains(&SkillKind::Blocker)
-                        && sim.assign_skill(id, SkillKind::Blocker)
+                        && self.assign_skill(sim, id, SkillKind::Blocker)
                     {
                         sim.set_blocker_redirect(id, redirect);
                     }
@@ -165,7 +182,7 @@ impl AutoSolver {
                             continue;
                         }
                     }
-                    if already_assigned || sim.assign_skill(id, skill) {
+                    if already_assigned || self.assign_skill(sim, id, skill) {
                         self.issued_skills.insert(key);
                         if is_terrain {
                             self.completed_tiles.insert(state);
@@ -182,14 +199,23 @@ impl AutoSolver {
             self.scanner_used = true;
         }
 
-        self.status = match (&self.route, sim.status) {
-            (None, _) => "AUTO: NO ROUTE".to_string(),
-            (Some(_), _) => format!(
-                "AUTO: TICK {} SAVED {}/{}",
-                sim.tick, sim.saved, sim.level.quota
-            ),
-        };
+        let lost = sim
+            .bots
+            .iter()
+            .filter(|bot| {
+                matches!(bot.state, BotState::Splatted | BotState::LostToHazard)
+            })
+            .count();
+        self.status = format!(
+            "AUTO: TICK {} | SAVED {}/{} | LOST {} | SKILLS {}",
+            sim.tick, sim.saved, sim.level.quota, lost, self.skills_assigned
+        );
         Some(self.status.clone())
+    }
+
+    #[cfg(test)]
+    pub fn skills_assigned(&self) -> u32 {
+        self.skills_assigned
     }
 
     #[cfg(test)]
@@ -231,9 +257,9 @@ impl std::fmt::Display for AutoSolver {
 struct SearchState {
     state: State,
     elev: u8,
-    // Blocker, Builder, Basher, Floater. Skills owned by earlier bots are not
-    // implicitly shared: every permanent action in the plan has a charge.
-    remaining: [u8; 4],
+    // Blocker, Builder, Basher, Floater, Climber, Bomber. Skills owned by
+    // earlier bots are not implicitly shared: every permanent action needs a charge.
+    remaining: [u8; 6],
     gates_open: u8,
 }
 
@@ -243,18 +269,42 @@ fn skill_index(skill: SkillKind) -> usize {
         SkillKind::Builder => 1,
         SkillKind::Basher => 2,
         SkillKind::Floater => 3,
+        SkillKind::Climber => 4,
+        SkillKind::Bomber => 5,
         _ => unreachable!(),
     }
 }
 
+fn path_blocks(
+    parents: &HashMap<SearchState, (SearchState, Option<SolverAction>)>,
+    mut current: SearchState,
+    tile: TileCoord,
+) -> bool {
+    while let Some((parent, action)) = parents.get(&current).copied() {
+        let blocked = match action {
+            Some(SolverAction::Redirect { tile: t, in_dir, .. }) => {
+                step_tile_with_dir(t, in_dir.0, in_dir.1).0 == tile
+            }
+            _ => false,
+        };
+        if blocked {
+            return true;
+        }
+        current = parent;
+    }
+    false
+}
+
 fn plan(level: &Level, start: State) -> (Option<Vec<State>>, BTreeMap<State, SolverAction>) {
     assert!(level.gates.len() <= u8::BITS as usize);
-    let mut remaining = [0; 4];
+    let mut remaining = [0; 6];
     for (index, skill) in [
         SkillKind::Blocker,
         SkillKind::Builder,
         SkillKind::Basher,
         SkillKind::Floater,
+        SkillKind::Climber,
+        SkillKind::Bomber,
     ]
     .into_iter()
     .enumerate()
@@ -290,7 +340,10 @@ fn plan(level: &Level, start: State) -> (Option<Vec<State>>, BTreeMap<State, Sol
         let overshoot_blocked_by_gate = level.gates.iter().enumerate().any(|(index, gate)| {
             gate.barrier == overshoot && current.gates_open & (1 << index) == 0
         });
-        if !overshoot_blocked_by_gate {
+        if !overshoot_blocked_by_gate
+            && overshoot != level.ship_tile
+            && !path_blocks(&parents, current, overshoot)
+        {
             let fix_skill = overshoot_fix_skill(
                 level,
                 overshoot,
@@ -304,7 +357,12 @@ fn plan(level: &Level, start: State) -> (Option<Vec<State>>, BTreeMap<State, Sol
                 let mut next = current;
                 next.state = (tile, redirect.apply(direction));
                 next.remaining[0] -= 1;
-                let extra_cost = match fix_skill {
+                let trap_penalty = if level.traps.contains_key(&overshoot) {
+                    60
+                } else {
+                    0
+                };
+                let extra_cost = trap_penalty + match fix_skill {
                     Ok(None) => 4,
                     Ok(Some(skill)) => {
                         let idx = skill_index(skill);
@@ -334,9 +392,11 @@ fn plan(level: &Level, start: State) -> (Option<Vec<State>>, BTreeMap<State, Sol
         }
 
         let (raw_next, next_direction) = step_tile_with_dir(tile, direction.0, direction.1);
-        if level.gates.iter().enumerate().any(|(index, gate)| {
-            gate.barrier == raw_next && current.gates_open & (1 << index) == 0
-        }) {
+        if path_blocks(&parents, current, raw_next)
+            || level.gates.iter().enumerate().any(|(index, gate)| {
+                gate.barrier == raw_next && current.gates_open & (1 << index) == 0
+            })
+        {
             continue;
         }
         let next_tile = teleport_exit(level, raw_next);
@@ -349,6 +409,8 @@ fn plan(level: &Level, start: State) -> (Option<Vec<State>>, BTreeMap<State, Sol
 
         let skill = if wall && !hazard && current.remaining[2] > 0 {
             Some(SkillKind::Basher)
+        } else if wall && !hazard && current.remaining[4] > 0 {
+            Some(SkillKind::Climber)
         } else if (hazard || dangerous_drop) && current.remaining[1] > 0 {
             Some(SkillKind::Builder)
         } else if dangerous_drop && current.remaining[3] > 0 {
@@ -383,6 +445,11 @@ fn plan(level: &Level, start: State) -> (Option<Vec<State>>, BTreeMap<State, Sol
         if action.is_some() {
             next.remaining[skill_index(skill)] -= 1;
         }
+        let trap_penalty = if level.traps.contains_key(&raw_next) {
+            18
+        } else {
+            0
+        };
         relax(
             level,
             &mut distances,
@@ -390,7 +457,9 @@ fn plan(level: &Level, start: State) -> (Option<Vec<State>>, BTreeMap<State, Sol
             &mut heap,
             current,
             next,
-            cost.saturating_add(if action.is_some() { 24 } else { 10 }),
+            cost.saturating_add(
+                trap_penalty + if action.is_some() { 24 } else { 10 },
+            ),
             action,
         );
     }
@@ -444,7 +513,7 @@ fn overshoot_fix_skill(
     level: &Level,
     overshoot: TileCoord,
     old_height: u8,
-    remaining: [u8; 4],
+    remaining: [u8; 6],
 ) -> Result<Option<SkillKind>, ()> {
     let new_height = level.world.height(overshoot);
     let hazard = level.world.is_water(overshoot)
@@ -455,6 +524,8 @@ fn overshoot_fix_skill(
         Ok(None)
     } else if wall && !hazard && remaining[2] > 0 {
         Ok(Some(SkillKind::Basher))
+    } else if wall && !hazard && remaining[4] > 0 {
+        Ok(Some(SkillKind::Climber))
     } else if (hazard || drop) && remaining[1] > 0 {
         Ok(Some(SkillKind::Builder))
     } else if drop && remaining[3] > 0 {
@@ -496,7 +567,7 @@ fn relax(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::{EAST, Gate};
+    use crate::sim::{EAST, Gate, Hazard, Trap};
     use crate::voxel::Face;
     use std::collections::HashMap;
 
@@ -673,7 +744,65 @@ mod tests {
     }
 
     #[test]
-    fn auto_solver_wins_planets_1_through_12_across_multiple_seeds() {
+    fn trap_avoidance_prefers_safe_detour_over_trap_tile() {
+        let mut level = level();
+        let trap = TileCoord::new(Face::PosY, 23, 20);
+        level.ship_tile = TileCoord::new(Face::PosY, 23, 19);
+        level.world.set_height(level.ship_tile, 7);
+        level.traps.insert(
+            trap,
+            Trap {
+                hazard: Hazard::Spike,
+                period: 7,
+                active_ticks: 1,
+                offset: 0,
+            },
+        );
+        let mut solver = AutoSolver::new(&level);
+        assert!(
+            solver
+                .route()
+                .unwrap()
+                .iter()
+                .all(|(tile, _)| *tile != trap)
+        );
+        let mut sim = GameSim::new(level);
+        for _ in 0..100 {
+            solver.step(&mut sim);
+            sim.tick();
+        }
+        assert_eq!(sim.saved, 1);
+        assert!(
+            sim.bots
+                .iter()
+                .all(|bot| !matches!(bot.state, BotState::Splatted | BotState::LostToHazard))
+        );
+    }
+
+    #[test]
+    fn climber_fallback_scales_wall_when_basher_empty() {
+        let mut level = level();
+        level
+            .world
+            .set_height(TileCoord::new(Face::PosY, 21, 20), 12);
+        level.skill_charges.insert(SkillKind::Basher, 0);
+        level.skill_charges.insert(SkillKind::Climber, 2);
+        let mut solver = AutoSolver::new(&level);
+        let mut sim = GameSim::new(level);
+        solver.step(&mut sim);
+        solver.step(&mut sim);
+        assert_eq!(solver.skills_assigned(), 1);
+        assert!(sim.bots[0].skills.contains(&SkillKind::Climber));
+        assert_eq!(sim.level.charges(SkillKind::Basher), 0);
+        for _ in 0..100 {
+            solver.step(&mut sim);
+            sim.tick();
+        }
+        assert_eq!(sim.status, crate::sim::GameStatus::Won);
+    }
+
+    #[test]
+    fn auto_solver_achieves_fast_optimal_clears_across_planets_1_to_12() {
         for planet in 1..=12 {
             for seed in 0..3 {
                 let level = crate::voxel::r#gen::generate_level(planet, seed);
@@ -695,6 +824,12 @@ mod tests {
                     sim.tick,
                     solver.status()
                 );
+                assert!(
+                    sim.time_left_ticks() * 100 > time_limit * 40,
+                    "planet {planet}, seed {seed}, tick {} / {time_limit}",
+                    sim.tick
+                );
+                assert!(solver.status().is_ascii());
             }
         }
     }
