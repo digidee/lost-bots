@@ -5,7 +5,7 @@ use glam::{Mat3, Mat4, Vec3};
 
 use std::collections::HashMap;
 
-use crate::sim::{Bot, BotState, GameSim, Hazard, Redirect, SkillKind, TrapState};
+use crate::sim::{Bot, BotState, GameSim, GameStatus, Hazard, Redirect, SkillKind, TrapState};
 use crate::voxel::mesher::MeshVertex;
 use crate::voxel::{surface_pos_for, sphere_to_tile, tile_normal, TileCoord, UndergroundCell, World, LAYER_H, PLANET_R};
 
@@ -17,11 +17,13 @@ pub const SCANNER_DURATION_TICKS: u32 = 16;
 pub const SCANNER_RADIUS_TILES: f32 = 24.0;
 
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, Pod, Zeroable, PartialEq, Debug)]
 pub struct EInst {
     pub model: Mat4,
     pub color: [f32; 4],
     pub emissive: [f32; 4],
+    /// x = bot pose (0 idle, 1 walk, 2 skill, 3 fall), y = animation phase.
+    pub anim: [f32; 4],
 }
 
 pub fn cube_mesh() -> (Vec<MeshVertex>, Vec<u32>) {
@@ -57,7 +59,7 @@ fn frame(world: &World, tile: TileCoord, direction: (i32, i32), lift: f32, scale
 }
 
 fn cube(model: Mat4, color: [f32; 3], glow: f32) -> EInst {
-    EInst { model, color: [color[0], color[1], color[2], glow], emissive: [color[0]*glow, color[1]*glow, color[2]*glow, 0.0] }
+    EInst { model, color: [color[0], color[1], color[2], glow], emissive: [color[0]*glow, color[1]*glow, color[2]*glow, 0.0], anim: [0.0; 4] }
 }
 
 pub struct SceneInstances {
@@ -75,6 +77,7 @@ impl SceneInstances {
             model: matrix,
             color: [tint[0], tint[1], tint[2], 1.0],
             emissive: [tint[0] * glow, tint[1] * glow, tint[2] * glow, 0.0],
+            anim: [0.0; 4],
         }));
     }
 }
@@ -98,6 +101,52 @@ pub fn bot_position(world: &World, bot: &Bot, frame_alpha: f32) -> Vec3 {
         PLANET_R - bot.depth as f32 * crate::voxel::LAYER_H * 2.0
     };
     up * radius
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BotAnimation {
+    Idle,
+    Walk,
+    Skill,
+    Fall,
+}
+
+fn bot_animation(bot: &Bot) -> BotAnimation {
+    match bot.state {
+        BotState::Falling | BotState::Splatted | BotState::LostToHazard => BotAnimation::Fall,
+        BotState::Marching if [SkillKind::Builder, SkillKind::Basher, SkillKind::Digger, SkillKind::Climber]
+            .into_iter().any(|skill| bot.skills.contains(&skill)) => BotAnimation::Skill,
+        BotState::Marching if bot.prev_tile != bot.tile => BotAnimation::Walk,
+        BotState::Marching => BotAnimation::Idle,
+        BotState::Rescued => BotAnimation::Idle,
+    }
+}
+
+fn skill_particles(world: &World, bot: &Bot, frame_alpha: f32, phase: f32) -> Vec<EInst> {
+    let position = bot_position(world, bot, frame_alpha);
+    let up = position.normalize();
+    let base = frame_at(position, up, bot.tile, bot.direction, 0.0, 1.0);
+    let digger = bot.skills.contains(&SkillKind::Digger);
+    let color = if digger { [1.0, 0.62, 0.12] }
+        else if bot.skills.contains(&SkillKind::Builder) { [0.15, 0.85, 1.0] }
+        else { [1.0, 0.25, 0.06] };
+    (0..6).map(|i| {
+        let side = (i as f32 - 2.5) * 0.09;
+        let travel = phase * 0.42;
+        let offset = if digger {
+            Vec3::new(side, -0.08 - travel, (i % 2) as f32 * 0.08 - 0.04)
+        } else {
+            Vec3::new(side, 0.10 + phase * 0.18, 0.25 + travel)
+        };
+        cube(base * Mat4::from_translation(offset)
+            * Mat4::from_scale(Vec3::splat(0.045 + 0.025 * (1.0 - phase))), color, 3.2)
+    }).collect()
+}
+
+fn ship_launch_offset(position: Vec3, won: bool, frame_alpha: f32) -> Vec3 {
+    if !won { return Vec3::ZERO; }
+    let t = frame_alpha.clamp(0.0, 1.0);
+    position.normalize() * (12.0 * t)
 }
 
 pub fn bot_tint(state: BotState) -> [f32; 3] {
@@ -177,13 +226,41 @@ fn scanner_beacon(world: &World, sim: &GameSim, scanner_until_tick: u32) -> Vec<
     [cube(shaft, color, 3.0), cube(left, color, 3.0), cube(right_arm, color, 3.0)].to_vec()
 }
 
+fn portal_ring(world: &World, tile: TileCoord, color: [f32; 3], phase: f32) -> Vec<EInst> {
+    let radius = 0.18 + 0.38 * phase;
+    let lift = 0.08 + 0.28 * (1.0 - phase);
+    (0..16).map(|i| {
+        let angle = i as f32 / 16.0 * std::f32::consts::TAU + phase * 0.8;
+        let offset = frame(world, tile, (1, 0), lift, 0.055).w_axis.truncate();
+        let center = offset + (tile.face.u_axis() * angle.cos() + tile.face.v_axis() * angle.sin()) * radius;
+        cube(Mat4::from_translation(center) * frame(world, tile, (1, 0), 0.0, 1.0)
+            * Mat4::from_scale(Vec3::splat(0.07)), color, 3.5)
+    }).collect()
+}
+
 pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u64, Redirect>, selected_id: u64, frame_alpha: f32) -> SceneInstances {
     let mut out = SceneInstances { models: Vec::new(), cubes: Vec::new() };
     let world = &sim.level.world;
     let revealed = |tile| sim.level.revealed.contains(&tile);
     out.model_glow(ModelId::DropPod, frame(world, sim.level.pod_tile, sim.level.initial_direction, 0.0, 1.0), [1.0, 0.75, 0.35], 0.6);
     if revealed(sim.level.ship_tile) {
-        out.model(ModelId::Spaceship, frame(world, sim.level.ship_tile, (1, 0), 0.0, 1.0), [0.8, 0.9, 1.0]);
+        let launch = ship_launch_offset(surface_pos_for(sim.level.ship_tile, world.height(sim.level.ship_tile)),
+            sim.status == GameStatus::Won, frame_alpha);
+        out.model(ModelId::Spaceship, Mat4::from_translation(launch)
+            * frame(world, sim.level.ship_tile, (1, 0), 0.0, 1.0), [0.8, 0.9, 1.0]);
+        if sim.status == GameStatus::Won {
+            let ship_base = frame(world, sim.level.ship_tile, (1, 0), 0.0, 1.0);
+            let exhaust_phase = frame_alpha;
+            for i in 0..12 {
+                let angle = i as f32 * 2.399963;
+                let radius = 0.025 + 0.11 * exhaust_phase;
+                let offset = Vec3::new(angle.cos() * radius, -0.12 - exhaust_phase * (0.8 + (i % 4) as f32 * 0.2),
+                    angle.sin() * radius);
+                out.cubes.push(cube(ship_base * Mat4::from_translation(offset)
+                    * Mat4::from_scale(Vec3::splat(0.055 * (1.0 - exhaust_phase * 0.6))),
+                    [1.0, 0.32 + 0.35 * (1.0 - exhaust_phase), 0.06], 4.0));
+            }
+        }
     }
     for bot in &sim.bots {
         let position = bot_position(world, bot, frame_alpha);
@@ -199,6 +276,17 @@ pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u
             (bot_tint(bot.state), 0.5)
         };
         out.model_glow(id, frame_at(position, up, bot.tile, bot.direction, 0.05, 1.0), tint, glow);
+        let pose = match bot_animation(bot) {
+            BotAnimation::Idle => 1.0,
+            BotAnimation::Walk => 2.0,
+            BotAnimation::Skill => 3.0,
+            BotAnimation::Fall => 4.0,
+        };
+        out.models.last_mut().unwrap().1.anim = [pose, sim.tick as f32 / 4.0 + frame_alpha, 0.0, 0.0];
+        if matches!(bot_animation(bot), BotAnimation::Skill) {
+            let phase = ((sim.tick as f32 + frame_alpha) * 0.75) % 1.0;
+            out.cubes.extend(skill_particles(world, bot, frame_alpha, phase));
+        }
         if bot.id == selected_id {
             out.cubes.extend(selection_ring(position, bot));
         }
@@ -256,6 +344,8 @@ pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u
         if revealed(gate.barrier) || xray {
             if gate.open {
                 out.model_glow(ModelId::TunnelArch, frame(world, gate.barrier, (1, 0), 0.05, 0.8), [0.2, 1.0, 0.5], 2.5);
+                out.cubes.extend(portal_ring(world, gate.barrier, [0.15, 1.0, 0.45],
+                    ((sim.tick as f32 + frame_alpha) * 0.5) % 1.0));
             } else {
                 for segment in 0..3 {
                     let barrier = frame(world, gate.barrier, (1, 0), 0.35 + segment as f32 * 0.42, 0.65);
@@ -271,6 +361,13 @@ pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u
         }
         if revealed(exit) || xray {
             out.model_glow(ModelId::TidalBeacon, frame(world, exit, (1, 0), 0.0, 0.75), [1.0, 0.25, 0.95], 3.0);
+        }
+        let phase = ((sim.tick as f32 + frame_alpha) * 0.5) % 1.0;
+        if revealed(entry) || xray {
+            out.cubes.extend(portal_ring(world, entry, [0.12, 0.9, 1.0], phase));
+        }
+        if revealed(exit) || xray {
+            out.cubes.extend(portal_ring(world, exit, [1.0, 0.2, 0.9], 1.0 - phase));
         }
     }
     out.cubes.extend(scanner_pulse(world, sim, scanner_until_tick));
@@ -308,6 +405,46 @@ mod tests {
         assert!((bot_position(&world, &bot, 0.0) - World::underground_pos(tile, 2)).length() < 1e-4);
         bot.state = BotState::Falling;
         assert_eq!(bot_tint(bot.state), [1.0, 0.82, 0.16]);
+    }
+
+    #[test]
+    fn terrain_actions_emit_deterministic_state_driven_particles() {
+        let world = World::new(1);
+        let tile = TileCoord::new(Face::PosY, 20, 20);
+        let mut bot = Bot::new(0, tile, (1, 0), 7);
+        bot.skills.insert(SkillKind::Digger);
+        let first = skill_particles(&world, &bot, 0.25, 0.5);
+        assert_eq!(first.len(), 6);
+        assert_eq!(first, skill_particles(&world, &bot, 0.25, 0.5));
+        let origin = bot_position(&world, &bot, 0.5);
+        assert!(first.iter().any(|p| p.model.w_axis.truncate().y < origin.y));
+        bot.skills.clear();
+        bot.skills.insert(SkillKind::Builder);
+        assert!(skill_particles(&world, &bot, 0.25, 0.5).iter()
+            .any(|p| (p.model.w_axis.truncate() - bot_position(&world, &bot, 0.5)).length() > 0.2));
+    }
+
+    #[test]
+    fn real_bot_states_select_walk_idle_skill_and_fall_poses() {
+        let tile = TileCoord::new(Face::PosY, 20, 20);
+        let mut bot = Bot::new(0, tile, (1, 0), 7);
+        assert_eq!(bot_animation(&bot), BotAnimation::Idle);
+        bot.prev_tile = TileCoord::new(Face::PosY, 19, 20);
+        assert_eq!(bot_animation(&bot), BotAnimation::Walk);
+        bot.skills.insert(SkillKind::Digger);
+        assert_eq!(bot_animation(&bot), BotAnimation::Skill);
+        bot.state = BotState::Falling;
+        assert_eq!(bot_animation(&bot), BotAnimation::Fall);
+    }
+
+    #[test]
+    fn victory_only_launches_the_ship_with_bounded_offset() {
+        let base = Vec3::Y * PLANET_R;
+        assert_eq!(ship_launch_offset(base, false, 1.0), Vec3::ZERO);
+        assert_eq!(ship_launch_offset(base, true, 0.0), Vec3::ZERO);
+        assert!(ship_launch_offset(base, true, 0.5).length() > 4.0);
+        assert!(ship_launch_offset(base, true, 1.0).length() >= 12.0);
+        assert!(ship_launch_offset(base, true, 4.0).length() <= 12.0);
     }
 
     #[test]

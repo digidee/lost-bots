@@ -27,13 +27,15 @@ pub struct OrbitCamera {
     pub pitch: f32,
     pub dist: f32,
     pub focus_target: Option<Vec3>,
+    pub cinematic: bool,
+    cinematic_time: f32,
 }
 
 impl Default for OrbitCamera {
     fn default() -> Self {
         Self { focus_dir: Vec3::Y, north: Vec3::NEG_Z, east: Vec3::X,
             yaw: std::f32::consts::FRAC_PI_4, pitch: 50f32.to_radians(),
-            dist: PRESET_SURFACE, focus_target: None }
+            dist: PRESET_SURFACE, focus_target: None, cinematic: false, cinematic_time: 0.0 }
     }
 }
 
@@ -50,7 +52,18 @@ impl OrbitCamera {
     }
 
     pub fn glide_to_dir(&mut self, dir: Vec3) {
+        self.cinematic = false;
         if dir.length_squared() > 1e-9 { self.focus_target = Some(dir.normalize()); }
+    }
+
+    pub fn cinematic_glide_to_dir(&mut self, dir: Vec3) {
+        self.cinematic = true;
+        if dir.length_squared() > 1e-9 { self.focus_target = Some(dir.normalize()); }
+    }
+
+    pub fn set_cinematic(&mut self, enabled: bool) {
+        self.cinematic = enabled;
+        self.cinematic_time = 0.0;
     }
 
     pub fn look_target(&self) -> Vec3 {
@@ -83,11 +96,13 @@ impl OrbitCamera {
     }
 
     pub fn orbit(&mut self, dx: f32, dy: f32) {
+        self.cinematic = false;
         self.yaw -= dx * 0.008;
         self.pitch = (self.pitch + dy * 0.008).clamp(22f32.to_radians(), 80f32.to_radians());
     }
 
     pub fn pan(&mut self, fwd: f32, right: f32, dt: f32) {
+        self.cinematic = false;
         let movement = -(self.north * self.yaw.cos() + self.east * self.yaw.sin()) * fwd
             + (self.north * self.yaw.sin() - self.east * self.yaw.cos()) * right;
         if movement.length_squared() < 1e-12 { return; }
@@ -99,12 +114,19 @@ impl OrbitCamera {
     }
 
     pub fn zoom(&mut self, delta: f32) {
+        self.cinematic = false;
         self.dist = (self.dist * (-delta * 0.002).exp()).clamp(DIST_MIN, DIST_MAX);
     }
 
     pub fn zoom_preset(&mut self, dist: f32) { self.dist = dist.clamp(DIST_MIN, DIST_MAX); }
 
     pub fn tick(&mut self, dt: f32) {
+        if self.cinematic {
+            self.cinematic_time += dt;
+            self.yaw += dt * 0.10;
+            self.pitch += (33f32.to_radians() - self.pitch) * (1.0 - (-dt * 1.4).exp());
+            self.dist += (16.0 - self.dist) * (1.0 - (-dt * 1.2).exp());
+        }
         let Some(target) = self.focus_target else { return };
         let axis = self.focus_dir.cross(target).normalize_or(Vec3::X);
         let rotation = glam::Quat::from_axis_angle(axis, self.focus_dir.dot(target).acos() * (1.0 - (-dt * 4.0).exp()));
@@ -119,6 +141,19 @@ impl OrbitCamera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cinematic_motion_is_smooth_and_manual_input_takes_over() {
+        let mut camera = OrbitCamera::default();
+        camera.cinematic_glide_to_dir(Vec3::X);
+        let yaw = camera.yaw;
+        camera.tick(0.25);
+        assert!(camera.cinematic);
+        assert!(camera.yaw > yaw);
+        assert!(camera.dist < PRESET_SURFACE);
+        camera.orbit(1.0, 0.0);
+        assert!(!camera.cinematic);
+    }
 
     #[test]
     fn projection_matches_screen_picking_coordinates() {

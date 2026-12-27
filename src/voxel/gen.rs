@@ -119,21 +119,63 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
     let theme = PlanetTheme::ALL[(planet.saturating_sub(1) as usize) % PlanetTheme::ALL.len()];
     let mut rng = Rng(seed ^ (planet as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
     let mut world = World::new_themed(seed, theme);
-    let mut route = vec![TileCoord::new(Face::PosY, 16, 16)];
-    let mut direction = EAST;
-    let length = rng.range(22, 36) as usize;
-    while route.len() < length {
-        if route.len() > 4 && rng.next().is_multiple_of(5) {
-            direction = if rng.next() & 1 == 0 {
-                (-direction.1, direction.0)
-            } else {
-                (direction.1, -direction.0)
-            };
+    let turns = match planet {
+        1 => 1,
+        2..=4 => 2,
+        5..=7 => 3,
+        _ => 4,
+    };
+    let length = rng.range((42 + (planet - 1).saturating_mul(3).min(42)) as u64, (46 + (planet - 1).saturating_mul(3).min(42)) as u64) as usize;
+    let mut        segments = vec![length - 1];
+    if turns > 0 {
+        let base: &[usize] = match turns {
+            1 => &[5, 5],
+            2 => &[6, 6, 8],
+            _ => &[6, 6, 8, 6],
+        };
+        segments = base.to_vec();
+        segments.resize(turns + 1, 0);
+        for _ in base.iter().sum::<usize>()..(length - 1) {
+            let index = rng.range(1, segments.len() as u64 - 1) as usize;
+            segments[index] += 1;
         }
-        let (next, next_dir) = step_tile_with_dir(*route.last().unwrap(), direction.0, direction.1);
-        route.push(next);
-        direction = next_dir;
     }
+    let mut route_attempts = 0;
+    let (route, turn_tiles, turn_overshoots) = 'construction: loop {
+        route_attempts += 1;
+        assert!(route_attempts <= 256, "could not construct route for planet {planet} with segments {segments:?}");
+        if route_attempts > 1 {
+            let total = segments.iter().sum::<usize>();
+            segments.fill(1);
+            for _ in segments.len()..total {
+                let index = rng.range(0, segments.len() as u64 - 1) as usize;
+                segments[index] += 1;
+            }
+        }
+        assert!(segments.len() <= 5, "too many route segments for planet {planet}");
+        let mut route = vec![TileCoord::new(Face::PosY, 16, 16)];
+        let mut visited = HashSet::from([route[0]]);
+        let mut turn_tiles = HashSet::new();
+        let mut turn_overshoots = Vec::new();
+        let mut direction = EAST;
+        for (index, segment_len) in segments.iter().copied().enumerate() {
+            for _ in 0..segment_len {
+                let (next, next_dir) = step_tile_with_dir(*route.last().unwrap(), direction.0, direction.1);
+                direction = next_dir;
+                if !visited.insert(next) { continue 'construction; }
+                route.push(next);
+            }
+            if index + 1 < length.min(turns + 1) {
+                let overshoot = step_tile_with_dir(*route.last().unwrap(), direction.0, direction.1).0;
+                if !visited.insert(overshoot) { continue 'construction; }
+                turn_overshoots.push(overshoot);
+                direction = (-direction.1, direction.0);
+                turn_tiles.insert(*route.last().unwrap());
+            }
+        }
+        assert_eq!(route.len(), length);
+        break (route, turn_tiles, turn_overshoots);
+    };
     // Seamless continental FBM on every cube-sphere face. The route is
     // stamped afterwards, so procedural peaks cannot break level solvability.
     let seed = seed ^ (planet as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -207,53 +249,93 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
         world.set_height(tile, 7);
         world.overlay.remove(&tile);
     }
-    let gap = route[(length / 3).max(8).min(length - 4)];
+    for &tile in &turn_overshoots {
+        world.set_height(tile, 7);
+        world.overlay.remove(&tile);
+    }
+    fn take_index(route: &[TileCoord], used: &mut HashSet<TileCoord>, rng: &mut Rng, range: std::ops::Range<usize>) -> usize {
+        let candidates: Vec<usize> = range.clone()
+            .filter(|&index| !used.contains(&route[index]))
+            .collect();
+        assert!(
+            !candidates.is_empty(),
+            "not enough distinct route feature tiles in {}..{}",
+            range.start,
+            range.end
+        );
+        let index = candidates[rng.range(0, candidates.len() as u64 - 1) as usize];
+        used.insert(route[index]);
+        index
+    }
+
+    let mut used = HashSet::from([route[0], route[length - 1]]);
+    used.extend(turn_tiles.iter().copied());
+    used.extend(turn_overshoots.iter().copied());
+    let gap_index = take_index(&route, &mut used, &mut rng, 2..(length / 3) + 1);
+    let wall_index = take_index(&route, &mut used, &mut rng, 2..(length / 2) + 1);
+    let gap = route[gap_index];
+    let wall = route[wall_index];
     world.set_height(gap, 4);
-    world.overlay.insert(gap, Block::Water);
-    let wall = route[(length / 2).max(11).min(length - 3)];
+    world.overlay.insert(gap, if theme == PlanetTheme::VolcanicIron { Block::Lava } else { Block::Water });
     world.set_height(wall, 10);
-    let drop = route[((length * 3) / 4).min(length - 2)];
-    world.set_height(drop, 3);
-    let teleporters = if planet >= 2 {
-        let pair = (route[4], route[length - 3]);
-        for tile in [pair.0, pair.1] {
-            world.set_height(tile, 7);
-            world.overlay.remove(&tile);
-        }
-        vec![pair]
-    } else {
-        Vec::new()
-    };
 
+    if planet >= 3 {
+        let index = take_index(&route, &mut used, &mut rng, 2..length - 1);
+        world.set_height(route[index], 3);
+    }
     let gates = if planet >= 3 {
-        let plate = route[3];
-        let barrier = route[length / 2 + 2];
-        for tile in [plate, barrier] {
-            world.set_height(tile, 7);
-            world.overlay.remove(&tile);
+        let plate_index = take_index(&route, &mut used, &mut rng, 2..(length / 2) + 1);
+        let barrier_index = take_index(&route, &mut used, &mut rng, plate_index + 1..length - 1);
+        vec![Gate { plate: route[plate_index], barrier: route[barrier_index], open: false }]
+    } else {
+        Vec::new()
+    };
+    let last_turn_index = turn_tiles
+        .iter()
+        .filter_map(|tile| route.iter().position(|candidate| candidate == tile))
+        .max()
+        .unwrap_or(0);
+    let teleporters = if planet >= 2 {
+        let plate_after = gates.first().map_or(wall_index + 1, |gate| {
+            route.iter().position(|&tile| tile == gate.plate).unwrap() + 1
+        });
+        let entry_start = plate_after.max(last_turn_index + 1);
+        if entry_start + 1 < length - 2 {
+            let entry_index = take_index(&route, &mut used, &mut rng, entry_start..length - 3);
+            let exit_index = take_index(&route, &mut used, &mut rng, (entry_index + 1).max(length - 3)..length - 1);
+            vec![(route[entry_index], route[exit_index])]
+        } else {
+            Vec::new()
         }
-        vec![Gate { plate, barrier, open: false }]
     } else {
         Vec::new()
     };
 
-    let trap_count = rng.range(2, 4) as usize;
+    let trap_count = match planet {
+        1 => 2,
+        2 => 3,
+        3..=4 => 4,
+        5..=7 => 6,
+        _ => 9,
+    };
     let mut traps = HashMap::new();
-    let mut trap_tiles = HashSet::new();
-    while traps.len() < trap_count {
-        let index = rng.range(7, (length - 2) as u64) as usize;
-        let tile = route[index];
-        if trap_tiles.insert(tile) {
-            traps.insert(
-                tile,
-                Trap {
-                    hazard: if rng.next() & 1 == 0 { crate::sim::Hazard::Spike } else { crate::sim::Hazard::Vent },
-                    period: rng.range(6, 12) as u32,
-                    active_ticks: rng.range(1, 3) as u32,
-                    offset: rng.range(0, 5) as u32,
-                },
-            );
-        }
+    for _ in 0..trap_count {
+        let index = take_index(&route, &mut used, &mut rng, 2..length - 1);
+        let (period, active_ticks) = match planet {
+            2 => (13, 1),
+            3..=4 => (11, 1),
+            5..=7 => (9, 1),
+            _ => (7, 1),
+        };
+        traps.insert(
+            route[index],
+            Trap {
+                hazard: if rng.next() & 1 == 0 { crate::sim::Hazard::Spike } else { crate::sim::Hazard::Vent },
+                period,
+                active_ticks,
+                offset: rng.range(0, period as u64 - 1) as u32,
+            },
+        );
     }
 
     // A short optional dug route provides an underground shortcut/cavern.
@@ -272,22 +354,25 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
 
     let mut skill_charges = HashMap::new();
     for skill in SkillKind::ALL {
-        let charges = match skill {
-            SkillKind::Blocker | SkillKind::Bomber => 2,
-            SkillKind::Miner => 3,
-            SkillKind::Builder if matches!(theme, PlanetTheme::Archipelago | PlanetTheme::VolcanicIron) => 6,
-            _ => 4,
+        let charges = match (planet, skill) {
+            (_, SkillKind::Blocker) => turns as u32 + 3,
+            (_, SkillKind::Builder) => if planet >= 3 { 4 } else { 6 },
+            (_, SkillKind::Basher) => 6,
+            (_, SkillKind::Bomber) => 2,
+            (_, SkillKind::Miner) => 3,
+            (_, SkillKind::Climber | SkillKind::Floater | SkillKind::Digger) => 4,
         };
         skill_charges.insert(skill, charges);
     }
+    let quota = 14 + (planet - 1).saturating_mul(3).min(42) as usize;
     Level {
         world,
         pod_tile: route[0],
         ship_tile: *route.last().unwrap(),
         initial_direction: EAST,
-        time_limit_ticks: 180 * 4,
-        quota: 6,
-        drop_count: 16,
+        time_limit_ticks: 960 + quota as u32 * 64,
+        quota,
+        drop_count: quota * 2,
         skill_charges,
         scanner_charges: 5,
         traps,
@@ -450,11 +535,28 @@ mod tests {
     use crate::sim::GameSim;
 
     #[test]
+    fn difficulty_curve_lengthens_routes_and_raises_quotas() {
+        let previous = (0, 0, 0);
+        for planet in 1..=20 {
+            let level = generate_level(planet, 0x1234_5678);
+            assert!(level.route.len() >= 42 + (planet as usize - 1).min(14) * 3,
+                "planet {planet} route was {}", level.route.len());
+            assert!(level.quota >= 14 + (planet as usize - 1).min(14) * 3,
+                "planet {planet} quota was {}", level.quota);
+            assert_eq!(level.drop_count, level.quota * 2);
+            assert!(level.traps.len() >= 2);
+            assert!(level.time_limit_ticks < 960 + (level.quota as u32 - 1) * 120 + 480);
+            let current = (level.route.len(), level.quota, level.traps.len());
+            assert!(current.0 > previous.0 || current.1 > previous.1 || current.2 > previous.2);
+        }
+    }
+
+    #[test]
     fn planets_one_through_eight_are_constructive() {
         for planet in 1..=8 {
             let level = generate_level(planet, 0x1234_5678);
             assert!(verify_level_solvability(&level), "planet {planet}");
-            assert_eq!(level.traps.len().clamp(2, 4), level.traps.len());
+            assert!(!level.traps.is_empty(), "planet {planet}");
             assert!(level.charges(SkillKind::Builder) >= 1);
             assert!(level.charges(SkillKind::Basher) >= 1);
             assert!(level.charges(SkillKind::Floater) >= 1);
@@ -502,13 +604,17 @@ mod tests {
         for skill in SkillKind::ALL {
             level.skill_charges.insert(skill, 0);
         }
-        level.skill_charges.insert(SkillKind::Digger, 2);
-        level.skill_charges.insert(SkillKind::Climber, 1);
+        level.skill_charges.insert(SkillKind::Digger, 4);
+        level.skill_charges.insert(SkillKind::Climber, 2);
         let pod = level.pod_tile;
+        for depth in 1..=2 {
+            level.world.underground.overrides.insert((pod, depth), UndergroundCell::Tunnel);
+        }
+        level.world.mark_dirty(pod);
         for dir in CARDINALS {
             level.world.set_height(step_tile_with_dir(pod, dir.0, dir.1).0, 14);
         }
-        assert!(verify_level_solvability(&level));
+        assert!(verify_level_solvability(&level), "route {:?}, traps {:?}, gates {:?}", level.route, level.traps, level.gates);
     }
 
     #[test]

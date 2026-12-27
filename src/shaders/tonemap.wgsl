@@ -4,7 +4,7 @@
 
 struct PostUniforms {
     params: vec4<f32>, // xy = texel size, z = bloom intensity, w = exposure
-    ssao: vec4<f32>,   // x = strength, y = near plane, z = far plane
+    ssao: vec4<f32>,   // xy = strength/near, z = far plane, w = focus depth
 };
 
 @group(0) @binding(0) var<uniform> pu : PostUniforms;
@@ -13,6 +13,8 @@ struct PostUniforms {
 @group(0) @binding(3) var bloom_tex : texture_2d<f32>;
 @group(0) @binding(4) var bloom_smp : sampler;
 @group(0) @binding(5) var depth_tex : texture_depth_2d;
+@group(0) @binding(6) var ray_tex : texture_2d<f32>;
+@group(0) @binding(7) var ray_smp : sampler;
 
 struct VSOut {
     @builtin(position) clip : vec4<f32>,
@@ -129,10 +131,22 @@ fn compute_ssao(uv: vec2<f32>, pixel_coord: vec2<i32>) -> f32 {
 
 @fragment
 fn fs_composite(i : VSOut) -> @location(0) vec4<f32> {
-    let hdr = fxaa(i.uv) * compute_ssao(i.uv, vec2<i32>(i.clip.xy));
+    let depth = textureLoad(depth_tex, vec2<i32>(i.uv * vec2<f32>(textureDimensions(depth_tex))), 0);
+    var hdr = fxaa(i.uv);
+    hdr = hdr * compute_ssao(i.uv, vec2<i32>(i.uv * vec2<f32>(textureDimensions(depth_tex))));
+    if depth < 0.9995 {
+        let bounce = textureSample(ray_tex, ray_smp, i.uv).rgb;
+        hdr = hdr + bounce * 0.22;
+    }
     let bloom = textureSample(bloom_tex, bloom_smp, i.uv).rgb;
     var c = (hdr + bloom * pu.params.z) * pu.params.w;
     c = aces(c);
+    // Restrained split-tone grade: saturated mids, teal shadows, warm highlights.
+    let graded_luma = luma(c);
+    c = max(mix(vec3<f32>(graded_luma), c, vec3<f32>(1.08)), vec3<f32>(0.0));
+    c = (c - vec3<f32>(0.16)) * 1.03 + vec3<f32>(0.16);
+    c = c + vec3<f32>(-0.004, 0.008, 0.014) * (1.0 - smoothstep(0.04, 0.42, graded_luma));
+    c = c + vec3<f32>(0.010, 0.005, -0.003) * smoothstep(0.45, 0.90, graded_luma);
     // Subtle cinematic edge falloff; the center remains untouched.
     let d = length(i.uv - vec2<f32>(0.5)) * 1.414;
     let vig = 1.0 - smoothstep(0.55, 1.35, d) * 0.18;

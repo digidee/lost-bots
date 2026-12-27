@@ -28,6 +28,7 @@ struct EInst {
     model : mat4x4<f32>,
     color : vec4<f32>,    // rgb base, a = glow strength
     emissive : vec4<f32>, // rgb emissive
+    anim : vec4<f32>,     // x = pose (0 none), y = phase in ticks/seconds
 };
 
 @group(0) @binding(0) var<uniform> g : Global;
@@ -59,11 +60,60 @@ struct VSOut {
 // M11: NO wrap — entity model matrices already place every part on the
 // true 360° sphere (tile_frame: translation + Y->normal rotation).
 
+// Small, allocation-free skeletal-style deformation in each model's local
+// frame. The four authored bots share this silhouette-aware rig: opposed lower
+// limbs swing while walking, the tool arm leans during terrain skills, and the
+// whole shell tumbles when falling. No bones, CPU vertex writes, or allocations.
+struct LocalVertex {
+    pos: vec3<f32>,
+    normal: vec3<f32>,
+}
+
+fn animate_local(p: vec3<f32>, normal: vec3<f32>, pose: f32, phase: f32) -> LocalVertex {
+    if (pose < 0.5) {
+        return LocalVertex(p, normal);
+    }
+    var q = p;
+    var n = normal;
+    if (pose < 1.5) {
+        // Idle breathing is deliberately tiny so bots remain readable at globe zoom.
+        q.y = q.y + sin(phase * 2.2) * 0.008 * smoothstep(0.15, 0.5, p.y);
+    } else if (pose < 2.5) {
+        let wave = sin(phase * 9.0);
+        q.y = q.y + abs(wave) * 0.018;
+        if (p.y < 0.22 && abs(p.x) > 0.11) {
+            let side = sign(p.x);
+            let a = side * wave * 0.62;
+            let c = cos(a);
+            let s = sin(a);
+            let y = p.y - 0.20;
+            q.y = 0.20 + c * y - s * p.z;
+            q.z = s * y + c * p.z;
+            n = vec3<f32>(normal.x, c * normal.y - s * normal.z, s * normal.y + c * normal.z);
+        }
+    } else if (pose < 3.5) {
+        let a = -0.28 - 0.12 * (0.5 + 0.5 * sin(phase * 10.0));
+        let c = cos(a);
+        let s = sin(a);
+        q.y = c * p.y - s * p.z;
+        q.z = s * p.y + c * p.z;
+        n = vec3<f32>(normal.x, c * normal.y - s * normal.z, s * normal.y + c * normal.z);
+    } else {
+        let a = 0.35 + 0.25 * sin(phase * 5.0);
+        let c = cos(a);
+        let s = sin(a);
+        q = vec3<f32>(c * p.x - s * p.y, s * p.x + c * p.y, p.z);
+        n = vec3<f32>(c * normal.x - s * normal.y, s * normal.x + c * normal.y, normal.z);
+    }
+    return LocalVertex(q, n);
+}
+
 @vertex
 fn vs_main(@builtin(instance_index) ii : u32, i : VSIn) -> VSOut {
     let e = inst[ii];
     var o : VSOut;
-    let wp = (e.model * vec4<f32>(i.pos, 1.0)).xyz;
+    let local = animate_local(i.pos, i.normal, e.anim.x, e.anim.y);
+    let wp = (e.model * vec4<f32>(local.pos, 1.0)).xyz;
     o.clip = g.view_proj * vec4<f32>(wp, 1.0);
     // M13: sRGB -> linear so the bold palette survives the HDR pipeline.
     // Blender multi-material meshes mark fixed-color parts with `aux >= 0.5`
@@ -71,7 +121,7 @@ fn vs_main(@builtin(instance_index) ii : u32, i : VSIn) -> VSOut {
     // `aux == 0.0` so genetic strain colors tint bot armor shells cleanly.
     let lin = pow(max(e.color.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
     o.color = select(i.color * lin, i.color, i.aux >= 0.5);
-    o.nrm = normalize(mat3x3<f32>(e.model[0].xyz, e.model[1].xyz, e.model[2].xyz) * i.normal);
+    o.nrm = normalize(mat3x3<f32>(e.model[0].xyz, e.model[1].xyz, e.model[2].xyz) * local.normal);
     // M13 + Blender GLB: per-vertex emissive uses the vertex RGB so glowing
     // visors, crystals, furnaces, and lanterns emit true colored HDR bloom.
     o.emissive = e.emissive.rgb + i.color * i.emissive;

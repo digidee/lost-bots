@@ -440,7 +440,28 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
 
         // GGX sun highlight plus a restrained hemisphere sky-fill rim.
         let view_dir = normalize(g.cam_pos.xyz - i.wpos);
-        col = col + sun_col * ggx_specular(n, view_dir, sun, 0.78, 0.04) * sun_i * 0.26;
+        // Biome-specific PBR response: wet oceans, polished ice, dry rock and
+        // molten volcanic surfaces now read differently under the same sun.
+        var roughness = 0.78;
+        var f0 = 0.04;
+        var spec_strength = 0.26;
+        if (g.model_offset.w > 0.5 && g.model_offset.w < 1.5) {
+            roughness = 0.38;
+            f0 = 0.08;
+            spec_strength = 0.48;
+        } else if (g.model_offset.w > 1.5 && g.model_offset.w < 2.5) {
+            roughness = 0.16;
+            f0 = 0.14;
+            spec_strength = 0.72;
+        } else if (g.model_offset.w > 3.5) {
+            roughness = 0.92;
+            spec_strength = 0.08;
+        }
+        col = col + sun_col * ggx_specular(n, view_dir, sun, roughness, f0) * sun_i * spec_strength;
+        if (g.model_offset.w > 1.5 && g.model_offset.w < 2.5) {
+            let glitter = step(0.982, micro_noise) * ndl * (1.0 - local_night);
+            col = col + vec3<f32>(0.55, 0.82, 1.0) * glitter * 0.65;
+        }
         let spec_fresnel = pow(1.0 - max(dot(n, view_dir), 0.0), 5.0);
         col = col + hemi * spec_fresnel * 0.08 * (1.0 - local_night);
     }

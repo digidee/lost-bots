@@ -14,6 +14,7 @@ pub enum HudAction {
     NextPlanet,
     NextSeed,
     Retry,
+    ToggleAutoSolve,
 }
 
 pub struct Hud {
@@ -26,11 +27,14 @@ pub struct Hud {
     pub planet: u32,
     pub seed: u64,
     pub best_stars: u8,
+    pub auto_solve: bool,
+    pub auto_status: String,
+    pub difficulty: &'static str,
 }
 
 impl Default for Hud {
     fn default() -> Self {
-        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", planet: 1, seed: 1, best_stars: 0 }
+        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", planet: 1, seed: 1, best_stars: 0, auto_solve: true, auto_status: String::new(), difficulty: "EASY" }
     }
 }
 
@@ -57,8 +61,9 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             let seconds = sim.time_left_ticks() / 4;
             let out = sim.bots.iter().filter(|bot| matches!(bot.state, BotState::Splatted | BotState::LostToHazard)).count();
             if ui.add_enabled(hud.planet > 1, egui::Button::new("<")).clicked() { actions.push(HudAction::PrevPlanet); }
-            ui.label(format!("Planet #{}", hud.planet));
+            ui.label(format!("Planet #{} ({})", hud.planet, hud.difficulty));
             button(ui, ">", HudAction::NextPlanet, &mut actions);
+            button(ui, format!("[O] Auto-Solve: {}", if hud.auto_solve { "ON" } else { "OFF" }), HudAction::ToggleAutoSolve, &mut actions);
             ui.label(format!("SEED {}", hud.seed));
             button(ui, "New Seed", HudAction::NextSeed, &mut actions);
             if hud.best_stars > 0 { ui.label(format!("BEST {}", "*".repeat(hud.best_stars as usize))); }
@@ -88,6 +93,7 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             }
         });
         if !hud.scanner_text.is_empty() { ui.label(&hud.scanner_text); }
+        if hud.auto_solve && !hud.auto_status.is_empty() { ui.label(&hud.auto_status); }
         ui.label("LMB drag orbit / click bot  TAB next  F pod  C bot  V ship  WASD pan  wheel zoom");
     });
     if sim.status != GameStatus::Running {
@@ -119,6 +125,11 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_solve_is_enabled_by_default() {
+        assert!(Hud::default().auto_solve);
+    }
 
     #[test]
     fn scanner_labels_are_ascii_warm_cold_and_bearing() {

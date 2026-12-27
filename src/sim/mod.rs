@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use crate::voxel::block::Block;
+pub mod solver;
 use crate::voxel::{
     step_tile_with_dir, TileCoord, UndergroundCell, World, MAX_H, MAX_UNDERGROUND_DEPTH,
 };
@@ -210,7 +211,7 @@ pub struct Level {
     pub revealed: HashSet<TileCoord>,
     pub built_tiles: HashSet<TileCoord>,
     pub tunnel_tiles: HashSet<TileCoord>,
-    /// Constructive route retained for fast verification and diagnostics.
+    /// Constructive route retained for diagnostics and generation tests.
     #[cfg(test)]
     pub route: Vec<TileCoord>,
 }
@@ -218,6 +219,15 @@ pub struct Level {
 impl Level {
     pub fn charges(&self, skill: SkillKind) -> u32 {
         self.skill_charges.get(&skill).copied().unwrap_or(0)
+    }
+    pub fn difficulty(planet: u32) -> &'static str {
+        match planet {
+            1 => "EASY",
+            2 => "EASY+",
+            3..=4 => "MEDIUM",
+            5..=7 => "HARD",
+            _ => "EXPERT",
+        }
     }
     pub fn trap_active(&self, tile: TileCoord, tick: u32) -> bool {
         self.traps.get(&tile).is_some_and(|t| t.active(tick))
@@ -528,6 +538,10 @@ impl GameSim {
             .unwrap_or(self.level.pod_tile);
         self.level.reveal_around(from, 8);
         Some(ping)
+    }
+
+    pub fn blocker_redirects(&self) -> &HashMap<u64, Redirect> {
+        &self.redirects
     }
 
     pub fn tick(&mut self) {
@@ -1200,6 +1214,14 @@ mod tests {
         g.saved = 5;
         g.tick = 90;
         assert_eq!(g.victory_stars(), 3);
+    }
+
+    #[test]
+    fn difficulty_scales_monotonically_from_planet_1_to_10() {
+        let ranks = ["EASY", "EASY+", "MEDIUM", "MEDIUM", "HARD", "HARD", "HARD", "EXPERT", "EXPERT", "EXPERT"];
+        for (index, expected) in ranks.into_iter().enumerate() {
+            assert_eq!(Level::difficulty(index as u32 + 1), expected);
+        }
     }
 
     #[test]

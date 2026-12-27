@@ -1,11 +1,11 @@
 //! Atmospheric shell renderer data: procedural UV-sphere mesh
-//! (32 rings × 64 segments, CCW outward normals) shared by the rim halo
+//! (128 rings × 256 segments, CCW outward normals) shared by the rim halo
 //! and the drifting cloud shell around the 360° voxel planet.
 
 use bytemuck::{Pod, Zeroable};
 
-pub const GLOBE_RINGS: usize = 48;
-pub const GLOBE_SEGS: usize = 96;
+pub const GLOBE_RINGS: usize = 128;
+pub const GLOBE_SEGS: usize = 256;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]

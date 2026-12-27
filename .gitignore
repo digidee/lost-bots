@@ -1,3 +1,5 @@
 target/
 *.log
 .DS_Store
+saves/
+tools/__pycache__/

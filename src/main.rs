@@ -46,11 +46,18 @@ impl Config {
     }
 }
 
+fn cinematic_camera_enabled(auto_solve: bool, free_camera: bool) -> bool {
+    auto_solve && !free_camera
+}
+
 struct State {
     window: Window,
     gpu: gpu::Gpu<'static>,
     renderer: render::Renderer,
     sim: GameSim,
+    solver: sim::solver::AutoSolver,
+    auto_solve: bool,
+    free_camera: bool,
     camera: OrbitCamera,
     hud: Hud,
     progress: sim::Progress,
@@ -91,7 +98,9 @@ impl State {
         let level = generate_level(config.planet, config.seed);
         let mut camera = OrbitCamera::default();
         camera.set_focus_dir(voxel::tile_normal(level.pod_tile));
-        Self { window, gpu, renderer, sim: GameSim::new(level), camera, hud: Hud::default(), progress: sim::Progress::load(), audio: Audio::new(), config,
+        let sim = GameSim::new(level);
+        let solver = sim::solver::AutoSolver::new(&sim.level);
+        Self { window, gpu, renderer, sim, solver, auto_solve: true, free_camera: false, camera, hud: Hud::default(), progress: sim::Progress::load(), audio: Audio::new(), config,
             redirects: Default::default(), selected: 0, scanner_until: 0, accumulator: 0.0, previous: Instant::now(), egui_input: Default::default(),
             last_cursor_pos: egui::Pos2::ZERO, drag: None, lmb_press: None, lmb_dragged: false, keys: Default::default(), status_sounded: false, last_saved: 0, last_spawned: 1, last_dead: 0 }
     }
@@ -101,6 +110,10 @@ impl State {
         let level = generate_level(self.config.planet, self.config.seed);
         self.camera.set_focus_dir(voxel::tile_normal(level.pod_tile));
         self.sim = GameSim::new(level);
+        self.solver = sim::solver::AutoSolver::new(&self.sim.level);
+        self.camera.set_cinematic(self.auto_solve);
+        self.free_camera = false;
+        self.hud.auto_status.clear();
         self.hud.seed = self.config.seed;
         self.redirects.clear();
         self.selected = 0;
@@ -146,6 +159,11 @@ impl State {
                 self.reset(false);
             }
             HudAction::Retry => self.reset(false),
+            HudAction::ToggleAutoSolve => {
+                self.auto_solve = !self.auto_solve;
+                self.camera.set_cinematic(self.auto_solve);
+                self.free_camera = false;
+            }
         }
     }
 
@@ -158,17 +176,21 @@ impl State {
                 if let Some(skill) = SkillKind::ALL.get(index) { self.action(HudAction::Skill(*skill)); }
             }
             KeyCode::KeyP => self.action(HudAction::Scanner),
+            KeyCode::KeyO => self.action(HudAction::ToggleAutoSolve),
             KeyCode::KeyF | KeyCode::Home => {
+                self.free_camera = true;
                 self.camera.zoom_preset(render::camera::PRESET_SURFACE);
                 self.camera.glide_to_dir(self.sim.level.pod_tile.normal());
             }
             KeyCode::KeyC => {
+                self.free_camera = true;
                 if let Some(bot) = self.sim.bot(self.selected) {
                     self.camera.zoom_preset(render::camera::PRESET_SURFACE);
                     self.camera.glide_to_dir(bot.tile.normal());
                 }
             }
             KeyCode::KeyV if self.sim.level.revealed.contains(&self.sim.level.ship_tile) => {
+                self.free_camera = true;
                 self.camera.zoom_preset(render::camera::PRESET_SURFACE);
                 self.camera.glide_to_dir(self.sim.level.ship_tile.normal());
             }
@@ -181,7 +203,10 @@ impl State {
             KeyCode::Minus | KeyCode::NumpadSubtract => self.config.speed = 1.0,
             KeyCode::Equal | KeyCode::NumpadAdd => self.config.speed = 10.0,
             KeyCode::Space => self.config.speed = if self.config.speed > 0.0 { 0.0 } else { 1.0 },
-            KeyCode::KeyG => self.camera.zoom_preset(render::camera::PRESET_GLOBE),
+            KeyCode::KeyG => {
+                self.free_camera = true;
+                self.camera.zoom_preset(render::camera::PRESET_GLOBE);
+            }
             _ => {}
         }
     }
@@ -210,10 +235,24 @@ impl State {
         self.camera.tick(dt);
         let pan = ((self.keys.contains(&KeyCode::KeyD)) as i32 - (self.keys.contains(&KeyCode::KeyA)) as i32,
             (self.keys.contains(&KeyCode::KeyW)) as i32 - (self.keys.contains(&KeyCode::KeyS)) as i32);
-        if pan != (0, 0) { self.camera.pan(pan.1 as f32, pan.0 as f32, dt); }
+        if pan != (0, 0) {
+            self.free_camera = true;
+            self.camera.pan(pan.1 as f32, pan.0 as f32, dt);
+        }
+        if cinematic_camera_enabled(self.auto_solve, self.free_camera) && self.drag.is_none() && pan == (0, 0)
+            && let Some(lead) = self.sim.bots.iter().find(|bot| bot.alive())
+        {
+            self.camera.cinematic_glide_to_dir(lead.tile.normal());
+        }
         self.accumulator += dt * self.config.speed * TICKS_PER_SECOND as f32;
         while self.accumulator >= 1.0 {
             self.accumulator -= 1.0;
+            if self.auto_solve && self.sim.status == GameStatus::Running
+                && let Some(msg) = self.solver.step(&mut self.sim)
+            {
+                self.hud.auto_status = msg;
+                self.sound(Sound::Skill);
+            }
             self.sim.tick();
         }
         if self.sim.spawned > self.last_spawned { self.sound(Sound::Deploy); self.last_spawned = self.sim.spawned; }
@@ -300,10 +339,12 @@ impl ApplicationHandler for State {
                     self.lmb_press = Some((press_x, press_y, position.x, position.y));
                     self.lmb_dragged = self.lmb_dragged || (position.x - press_x).hypot(position.y - press_y) >= 5.0;
                     if self.lmb_dragged {
+                        self.free_camera = true;
                         self.camera.orbit((position.x - last_x) as f32, (position.y - last_y) as f32);
                     }
                 }
                 if let Some((_, x, y)) = self.drag {
+                    self.free_camera = true;
                     self.drag = Some((MouseButton::Right, position.x, position.y));
                     if x != 0.0 || y != 0.0 { self.camera.orbit((position.x - x) as f32, (position.y - y) as f32); }
                 }
@@ -311,7 +352,10 @@ impl ApplicationHandler for State {
             WindowEvent::MouseWheel {
                 delta: winit::event::MouseScrollDelta::LineDelta(_, y),
                 ..
-            } => self.camera.zoom(y),
+            } => {
+                self.free_camera = true;
+                self.camera.zoom(y);
+            }
             WindowEvent::RedrawRequested => {
                 let size = self.window.inner_size();
                 if size.width == 0 || size.height == 0 { return; }
@@ -326,6 +370,8 @@ impl ApplicationHandler for State {
                     self.hud.best_stars = self.progress.best(self.config.planet).stars;
                     self.hud.speed = self.config.speed;
                     self.hud.cutaway = match self.sim.level.world.cutaway_mode { crate::voxel::CutawayMode::Off => "OFF", crate::voxel::CutawayMode::Crust => "CRUST", crate::voxel::CutawayMode::Mantle => "MANTLE", crate::voxel::CutawayMode::CoreXRay => "X-RAY" };
+                    self.hud.auto_solve = self.auto_solve;
+                    self.hud.difficulty = sim::Level::difficulty(self.config.planet);
                     let actions = render::hud::draw(ui, &self.sim, &mut self.hud);
                     for action in actions { self.action(action); }
                 });
@@ -351,7 +397,8 @@ impl ApplicationHandler for State {
                 let descriptor = egui_wgpu::ScreenDescriptor { size_in_pixels: [size.width, size.height], pixels_per_point: scale };
                 let jobs = self.renderer.egui_ctx.tessellate(raw.shapes, scale);
                 let frame_alpha = (self.accumulator / TICKS_PER_SECOND as f32).clamp(0.0, 1.0);
-                self.renderer.render(&mut self.sim, &self.camera, &self.redirects, self.scanner_until, self.selected, frame_alpha, &frame.texture.create_view(&Default::default()), [size.width, size.height], Some((jobs, descriptor)));
+                let blocker_redirects = self.sim.blocker_redirects().clone();
+                self.renderer.render(&mut self.sim, &self.camera, &blocker_redirects, self.scanner_until, self.selected, frame_alpha, &frame.texture.create_view(&Default::default()), [size.width, size.height], Some((jobs, descriptor)));
                 self.gpu.queue.present(frame);
                 for id in &raw.textures_delta.free {
                     self.renderer.egui_renderer.free_texture(id);
@@ -387,5 +434,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     event_loop.set_control_flow(ControlFlow::Poll);
     event_loop.run_app(&mut App { config, state: None })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod camera_control_tests {
+    use super::cinematic_camera_enabled;
+
+    #[test]
+    fn manual_camera_stays_free_while_auto_solve_runs() {
+        assert!(cinematic_camera_enabled(true, false));
+        assert!(!cinematic_camera_enabled(true, true));
+        assert!(!cinematic_camera_enabled(false, false));
+    }
 }
 

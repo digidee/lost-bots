@@ -1,0 +1,465 @@
+"""Deterministically build the eleven Lost Bots GLB assets in Blender.
+
+Usage:
+    blender -b --python tools/generate_models.py -- --output assets/models
+
+The Rust loader has no API dependencies on this script. `BotBody` remains the
+only tintable material. Every exported file is checked by a standalone GLB
+validator before generation is reported as successful.
+"""
+import argparse
+import json
+import math
+from pathlib import Path
+import struct
+import sys
+
+import bpy
+from mathutils import Vector
+
+TAU = math.tau
+MODELS = {
+    "bot_hauler.glb", "bot_miner.glb", "bot_deep_miner.glb",
+    "bot_researcher.glb", "launchpad.glb", "starship_s4.glb",
+    "ramp_wedge.glb", "bridge_deck.glb", "tunnel_arch.glb",
+    "landmark_tidal_beacon.glb", "landmark_geothermal.glb",
+}
+
+
+def reset():
+    bpy.ops.object.select_all(action='SELECT')
+    bpy.ops.object.delete(use_global=False)
+    for mat in list(bpy.data.materials):
+        bpy.data.materials.remove(mat)
+
+
+def material(name, color, metallic=0.0, roughness=0.45, emission=None, strength=1.0):
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    p = mat.node_tree.nodes.get('Principled BSDF')
+    p.inputs['Base Color'].default_value = (*color, 1.0)
+    p.inputs['Metallic'].default_value = metallic
+    p.inputs['Roughness'].default_value = roughness
+    if emission:
+        p.inputs['Emission Color'].default_value = (*emission, 1.0)
+        p.inputs['Emission Strength'].default_value = strength
+    return mat
+
+
+def palette():
+    return {
+        'body': material('BotBody', (0.22, 0.48, 0.58), 0.55, 0.3),
+        'dark': material('Graphite', (0.018, 0.028, 0.04), 0.75, 0.28),
+        'metal': material('Titanium', (0.26, 0.34, 0.39), 0.82, 0.24),
+        'light': material('Ceramic', (0.64, 0.72, 0.74), 0.35, 0.32),
+        'cyan': material('IonCyan', (0.02, 0.25, 0.32), 0.2, 0.2, (0.02, 0.85, 1.0), 4.0),
+        'amber': material('SolarAmber', (0.35, 0.12, 0.015), 0.25, 0.25, (1.0, 0.30, 0.025), 3.5),
+        'coral': material('ThermalCoral', (0.35, 0.025, 0.015), 0.2, 0.3, (1.0, 0.07, 0.025), 3.5),
+    }
+
+
+def finish(obj, name, mat, bevel=0.0, smooth=False):
+    obj.name = name
+    obj.data.materials.append(mat)
+    if bevel:
+        mod = obj.modifiers.new('Machined edge radii', 'BEVEL')
+        mod.width = bevel
+        mod.segments = 3 if bevel > 0.012 else 2
+    if smooth:
+        for poly in obj.data.polygons:
+            poly.use_smooth = True
+        mod = obj.modifiers.new('Area weighted normals', 'WEIGHTED_NORMAL')
+        mod.keep_sharp = True
+        mod.weight = 40
+    return obj
+
+
+def box(name, loc, size, mat, bevel=0.012, rot=None):
+    bpy.ops.mesh.primitive_cube_add(size=1, location=loc)
+    obj = bpy.context.object
+    obj.dimensions = size
+    if rot:
+        obj.rotation_euler = rot
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    return finish(obj, name, mat, bevel, True)
+
+
+def cyl(name, loc, radius, depth, mat, vertices=24, rot=None, bevel=0.006):
+    bpy.ops.mesh.primitive_cylinder_add(vertices=vertices, radius=radius, depth=depth, location=loc)
+    obj = bpy.context.object
+    if rot:
+        obj.rotation_euler = rot
+    return finish(obj, name, mat, bevel, True)
+
+
+def cone(name, loc, r1, r2, depth, mat, vertices=24, rot=None, bevel=0.004):
+    bpy.ops.mesh.primitive_cone_add(vertices=vertices, radius1=r1, radius2=r2, depth=depth, location=loc)
+    obj = bpy.context.object
+    if rot:
+        obj.rotation_euler = rot
+    return finish(obj, name, mat, bevel, True)
+
+
+def sphere(name, loc, scale, mat):
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=24, ring_count=12, radius=1, location=loc)
+    obj = bpy.context.object
+    obj.scale = scale
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    return finish(obj, name, mat, 0, True)
+
+
+def torus(name, loc, major, minor, mat, rot=None):
+    bpy.ops.mesh.primitive_torus_add(major_radius=major, minor_radius=minor,
+        major_segments=48, minor_segments=8, location=loc)
+    obj = bpy.context.object
+    if rot:
+        obj.rotation_euler = rot
+    return finish(obj, name, mat, 0, True)
+
+
+def mesh_obj(name, verts, faces, mat, bevel=0.008):
+    data = bpy.data.meshes.new(name)
+    data.from_pydata(verts, [], faces)
+    data.update()
+    obj = bpy.data.objects.new(name, data)
+    bpy.context.collection.objects.link(obj)
+    return finish(obj, name, mat, bevel, True)
+
+
+def panel_grid(px, pz, y, rows=3, cols=2):
+    for r in range(rows):
+        for c in range(cols):
+            box('Inset armor tile', (px + c * 0.065, y, pz - r * 0.065),
+                (0.052, 0.012, 0.052), P['metal'], 0.005)
+
+
+def leg(side, hip, foot, radius=0.048):
+    h = Vector(hip)
+    f = Vector(foot)
+    mid = (h + f) / 2
+    direction = f - h
+    obj = cyl('Jointed leg', mid, radius, direction.length, P['metal'], 16)
+    obj.rotation_euler = direction.to_track_quat('Z', 'Y').to_euler()
+    sphere('Shoulder bearing', hip, (radius * 1.5,) * 3, P['dark'])
+    sphere('Foot shoe', foot, (radius * 1.65, radius * 1.65, radius), P['dark'])
+    box('Shin light', (mid.x, mid.y - radius * 0.9, mid.z), (0.018, 0.012, direction.z * 0.42), P['cyan'], 0.003)
+
+
+def common_greebles(width, y, z, count=5):
+    for i in range(count):
+        x = (i - (count - 1) / 2) * width / max(1, count - 1)
+        box('Armor fastener', (x, y, z), (0.012, 0.012, 0.012), P['light'], 0.002)
+
+
+def build_hauler():
+    # Broad cargo quadruped: low silhouette, two chunky containers.
+    box('Tinted cargo spine', (0, 0, 0.32), (0.38, 0.39, 0.19), P['body'], 0.045)
+    box('Belly chassis', (0, 0.015, 0.22), (0.48, 0.29, 0.11), P['dark'], 0.03)
+    for s in (-1, 1):
+        x = s * 0.245
+        box('Cargo pod', (x, 0, 0.37), (0.17, 0.39, 0.26), P['body'], 0.035)
+        box('Pod inset', (x + s * 0.083, 0, 0.37), (0.018, 0.27, 0.15), P['metal'], 0.008)
+        box('Pod status', (x + s * 0.095, 0, 0.40), (0.012, 0.17, 0.025), P['amber'], 0.004)
+        for y in (-0.13, 0.13):
+            leg(s, (x, y, 0.25), (s * 0.30, y * 1.35, 0.055), 0.035)
+    box('Front bumper', (0, -0.225, 0.28), (0.32, 0.055, 0.10), P['metal'], 0.018)
+    for x in (-0.11, 0.11):
+        cyl('Headlamp', (x, -0.257, 0.30), 0.028, 0.018, P['amber'], rot=(math.pi / 2, 0, 0))
+    common_greebles(0.25, 0.20, 0.32, 4)
+
+
+def build_miner():
+    # Compact agile miner with an external drill and asymmetrical tool head.
+    sphere('Tinted rounded chassis', (0, 0, 0.34), (0.22, 0.19, 0.18), P['body'])
+    box('Armored face', (0, -0.17, 0.37), (0.30, 0.09, 0.13), P['metal'], 0.025)
+    box('Visor', (0, -0.224, 0.40), (0.20, 0.015, 0.035), P['cyan'], 0.008)
+    for s in (-1, 1):
+        leg(s, (s * 0.15, 0.02, 0.28), (s * 0.25, 0.06, 0.055), 0.042)
+        cyl('Hip actuator', (s * 0.22, 0.07, 0.27), 0.05, 0.09, P['dark'], rot=(0, math.pi / 2, 0))
+    cyl('Drill motor', (0, -0.25, 0.29), 0.09, 0.16, P['dark'], rot=(math.pi / 2, 0, 0))
+    cone('Tungsten drill', (0, -0.37, 0.29), 0.075, 0.005, 0.14, P['light'], rot=(-math.pi / 2, 0, 0))
+    for a in (0, math.pi / 2, math.pi, 3 * math.pi / 2):
+        x, z = 0.065 * math.cos(a), 0.065 * math.sin(a)
+        box('Drill flute', (x, -0.29, 0.29 + z), (0.015, 0.15, 0.015), P['metal'], 0.003,
+            rot=(0, a, 0))
+    box('Backpack', (0, 0.19, 0.38), (0.23, 0.11, 0.20), P['dark'], 0.025)
+    box('Backpack power', (0, 0.25, 0.39), (0.13, 0.012, 0.055), P['amber'], 0.004)
+
+
+def build_deep_miner():
+    # Heavy six-legged excavation platform with paired front drill outriggers.
+    box('Heavy tinted shell', (0, 0.035, 0.39), (0.40, 0.38, 0.25), P['body'], 0.065)
+    box('Lower armored chassis', (0, 0.015, 0.25), (0.50, 0.37, 0.14), P['dark'], 0.035)
+    for s in (-1, 1):
+        box('Side excavation bank', (s * 0.27, 0.05, 0.38), (0.13, 0.31, 0.24), P['metal'], 0.03)
+        box('Side luminous seam', (s * 0.342, 0.05, 0.41), (0.015, 0.23, 0.035), P['amber'], 0.004)
+        for y in (-0.13, 0.10, 0.20):
+            leg(s, (s * 0.25, y, 0.26), (s * 0.32, y * 1.35, 0.05), 0.047)
+        cyl('Outrigger drill', (s * 0.23, -0.25, 0.27), 0.065, 0.15, P['dark'], rot=(math.pi / 2, 0, 0))
+        cone('Outrigger bit', (s * 0.23, -0.35, 0.27), 0.06, 0.003, 0.12, P['light'], rot=(-math.pi / 2, 0, 0))
+    box('Roof instrument', (0, 0.04, 0.545), (0.24, 0.20, 0.07), P['metal'], 0.02)
+    box('Roof scanner', (0, -0.04, 0.59), (0.13, 0.07, 0.025), P['cyan'], 0.007)
+    common_greebles(0.27, -0.165, 0.43, 5)
+
+
+def build_researcher():
+    # Tall surveying tripod with sensor dish and fine antenna array.
+    cyl('Pelvis', (0, 0, 0.29), 0.13, 0.18, P['dark'], vertices=12)
+    sphere('Tinted sensor thorax', (0, 0, 0.46), (0.20, 0.15, 0.20), P['body'])
+    for s in (-1, 1):
+        leg(s, (s * 0.10, 0, 0.28), (s * 0.24, -0.08, 0.05), 0.027)
+        leg(s, (s * 0.09, 0.07, 0.29), (s * 0.17, 0.23, 0.05), 0.027)
+    box('Optical visor', (0, -0.145, 0.49), (0.23, 0.035, 0.065), P['dark'], 0.012)
+    box('Optical line', (0, -0.168, 0.50), (0.17, 0.012, 0.018), P['cyan'], 0.004)
+    cyl('Dish mast', (0, 0.04, 0.68), 0.025, 0.23, P['metal'])
+    cone('Survey dish', (0, 0.04, 0.76), 0.14, 0.035, 0.045, P['light'], vertices=32,
+        rot=(0.35, 0, 0))
+    cyl('Dish receiver', (0, -0.015, 0.78), 0.025, 0.09, P['cyan'], rot=(0.7, 0, 0))
+    for x in (-0.075, 0, 0.075):
+        cyl('Antenna', (x, 0.06, 0.63), 0.007, 0.20 + abs(x), P['metal'], vertices=8, bevel=0.001)
+        sphere('Antenna tip', (x, 0.06, 0.74 + abs(x) / 2), (0.014,) * 3, P['amber'])
+
+
+def build_pod():
+    # Segmented drop pod on a broad, machined landing collar.
+    cyl('Landing foundation', (0, 0, 0.055), 0.52, 0.10, P['dark'], vertices=48, bevel=0.018)
+    cyl('Landing titanium ring', (0, 0, 0.115), 0.43, 0.045, P['metal'], vertices=48)
+    torus('Landing guide light', (0, 0, 0.145), 0.385, 0.012, P['amber'])
+    cone('Tinted pressure hull', (0, 0, 0.57), 0.31, 0.22, 0.72, P['body'], vertices=12, bevel=0.018)
+    sphere('Capsule crown', (0, 0, 0.91), (0.22, 0.22, 0.15), P['metal'])
+    cyl('Crown beacon', (0, 0, 1.07), 0.055, 0.12, P['dark'])
+    sphere('Beacon tip', (0, 0, 1.15), (0.04, 0.04, 0.065), P['amber'])
+    for i in range(8):
+        a = i * TAU / 8
+        x, y = 0.34 * math.cos(a), 0.34 * math.sin(a)
+        box('Buttress', (x, y, 0.27), (0.09, 0.09, 0.28), P['metal'], 0.012,
+            rot=(0, 0, a))
+        box('Landing marker', (0.47 * math.cos(a), 0.47 * math.sin(a), 0.11),
+            (0.07, 0.035, 0.025), P['amber'], 0.003, rot=(0, 0, a))
+    for z in (0.35, 0.58, 0.78):
+        torus('Hull reinforcement', (0, 0, z), 0.285 - (z - 0.35) * 0.12, 0.018, P['dark'])
+
+
+def build_ship():
+    # Delta-wing launch vehicle, aligned with the engine's forward axis.
+    verts = [(-0.11, -0.40, 0.12), (0.11, -0.40, 0.12), (-0.08, 0.34, 0.13),
+             (0.08, 0.34, 0.13), (0, -0.40, 0.30), (0, 0.26, 0.34)]
+    faces = [(0, 1, 4), (0, 4, 2), (2, 4, 5), (1, 3, 5), (1, 5, 4), (4, 3, 5),
+             (0, 2, 3, 1)]
+    mesh_obj('Tinted delta fuselage', verts, faces, P['body'], 0.018)
+    sphere('Cockpit canopy', (0, -0.18, 0.30), (0.075, 0.16, 0.065), P['cyan'])
+    for s in (-1, 1):
+        wing = [(s * 0.07, 0.10, 0.16), (s * 0.31, 0.28, 0.10),
+                (s * 0.16, -0.19, 0.15), (s * 0.07, -0.28, 0.17)]
+        mesh_obj('Swept wing', wing, [(0, 1, 2, 3)], P['metal'], 0.012)
+        box('Wingtip navigation', (s * 0.29, 0.27, 0.115), (0.035, 0.10, 0.035),
+            P['cyan'] if s < 0 else P['amber'], 0.007)
+        cyl('Engine nacelle', (s * 0.12, 0.29, 0.19), 0.065, 0.25, P['dark'], rot=(math.pi / 2, 0, 0))
+        torus('Engine glow ring', (s * 0.12, 0.425, 0.19), 0.052, 0.012, P['amber'], rot=(math.pi / 2, 0, 0))
+        cyl('Engine exhaust', (s * 0.12, 0.43, 0.19), 0.037, 0.012, P['amber'], rot=(math.pi / 2, 0, 0))
+    box('Dorsal stripe', (0, 0.06, 0.345), (0.025, 0.25, 0.015), P['light'], 0.003)
+
+
+def build_ramp():
+    # Single-tile rising ramp with side rails and luminous traction strips.
+    verts = [(-0.46, -0.45, 0.02), (0.46, -0.45, 0.02), (-0.46, 0.45, 0.02),
+             (0.46, 0.45, 0.02), (-0.46, -0.45, 0.18), (0.46, -0.45, 0.18),
+             (-0.46, 0.45, 0.40), (0.46, 0.45, 0.40)]
+    faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6),
+             (0, 2, 6, 4), (1, 5, 7, 3)]
+    mesh_obj('Ramp armored wedge', verts, faces, P['dark'], 0.018)
+    for s in (-1, 1):
+        rail = box('Raised side rail', (s * 0.42, 0.02, 0.27), (0.055, 0.86, 0.08), P['metal'], 0.012,
+            rot=(math.atan2(0.22, 0.9), 0, 0))
+        for y in (-0.28, 0, 0.28):
+            z = 0.15 + (y + 0.45) / 0.9 * 0.22
+            box('Traction strip', (s * 0.30, y, z + 0.015), (0.11, 0.12, 0.018), P['amber'], 0.003,
+                rot=(math.atan2(0.22, 0.9), 0, 0))
+    box('Ramp end stop', (0, 0.43, 0.39), (0.78, 0.05, 0.07), P['metal'], 0.012)
+
+
+def build_bridge():
+    # Single-tile floating span with an open, engineered underside.
+    box('Bridge deck', (0, 0, 0.15), (0.96, 0.96, 0.10), P['dark'], 0.018)
+    for s in (-1, 1):
+        box('Longitudinal spar', (s * 0.40, 0, 0.075), (0.09, 0.96, 0.13), P['metal'], 0.015)
+        box('Outer light rail', (s * 0.46, 0, 0.24), (0.025, 0.88, 0.04), P['cyan'], 0.005)
+        for y in (-0.38, 0, 0.38):
+            box('Deck cross rib', (0, y, 0.225), (0.72, 0.035, 0.055), P['metal'], 0.006)
+    box('Bridge cross spar', (0, 0, 0.065), (0.72, 0.11, 0.10), P['metal'], 0.012)
+    for x in (-0.30, 0, 0.30):
+        for y in (-0.30, 0.30):
+            cyl('Deck fastener', (x, y, 0.207), 0.018, 0.012, P['light'], vertices=12, bevel=0.002)
+
+
+def build_arch():
+    # Open portal for clear bot/skiff passage, with segmented arch keystones.
+    for s in (-1, 1):
+        box('Portal foot', (s * 0.40, 0, 0.07), (0.18, 0.44, 0.14), P['dark'], 0.025)
+        box('Portal upright', (s * 0.40, 0, 0.53), (0.15, 0.34, 0.90), P['metal'], 0.035)
+        box('Inner luminous guide', (s * 0.315, -0.02, 0.55), (0.022, 0.25, 0.69), P['cyan'], 0.006)
+    # Semi-circular crown lies in X/Z plane.
+    for i in range(9):
+        a = math.pi * i / 8
+        x, z = 0.40 * math.cos(a), 0.96 + 0.25 * math.sin(a)
+        box('Crown segment', (x, 0, z), (0.15, 0.35, 0.15), P['metal'], 0.025,
+            rot=(0, -a + math.pi / 2, 0))
+    box('Portal keystone', (0, -0.19, 1.23), (0.16, 0.035, 0.12), P['cyan'], 0.015)
+    for s in (-1, 1):
+        box('Foot guide light', (s * 0.40, -0.225, 0.075), (0.11, 0.015, 0.04), P['cyan'], 0.004)
+
+
+def build_beacon():
+    # Tidal entry gate: asymmetric crescent mast and suspended bright core.
+    cyl('Beacon base', (0, 0, 0.055), 0.50, 0.11, P['dark'], vertices=32)
+    torus('Base tide ring', (0, 0, 0.13), 0.40, 0.025, P['metal'])
+    for i in range(12):
+        a = i * TAU / 12
+        box('Base runway tick', (0.47 * math.cos(a), 0.47 * math.sin(a), 0.12),
+            (0.075, 0.025, 0.025), P['cyan'], 0.003, rot=(0, 0, a))
+    for s in (-1, 1):
+        box('Crescent support', (s * 0.28, 0, 0.79), (0.13, 0.24, 1.20), P['metal'], 0.04,
+            rot=(0, s * -0.12, 0))
+        box('Support inlay', (s * 0.28, -0.13, 0.82), (0.035, 0.02, 0.88), P['cyan'], 0.006)
+    torus('Upper portal halo', (0, 0, 1.40), 0.31, 0.045, P['metal'], rot=(math.pi / 2, 0, 0))
+    sphere('Suspended tidal core', (0, 0, 1.40), (0.14, 0.07, 0.14), P['cyan'])
+    torus('Orbital filament', (0, 0, 1.40), 0.22, 0.012, P['cyan'], rot=(math.pi / 2, 0.45, 0))
+
+
+def build_geothermal():
+    # Vent horn with layered rock-like armor and hot central throat.
+    cyl('Vent foundation', (0, 0, 0.05), 0.54, 0.10, P['dark'], vertices=12, bevel=0.02)
+    cone('Outer vent shell', (0, 0, 0.43), 0.46, 0.29, 0.72, P['dark'], vertices=12, bevel=0.025)
+    cone('Hot inner throat', (0, 0, 0.77), 0.25, 0.19, 0.10, P['coral'], vertices=32)
+    torus('Vent lip', (0, 0, 0.82), 0.25, 0.045, P['metal'])
+    for i in range(8):
+        a = i * TAU / 8
+        r = 0.37
+        box('Thermal armor plate', (r * math.cos(a), r * math.sin(a), 0.30 + (i % 2) * 0.13),
+            (0.17, 0.12, 0.34), P['metal'], 0.025, rot=(0.12 * math.sin(a), 0.12 * math.cos(a), a))
+        box('Vent heat slit', (r * 1.12 * math.cos(a), r * 1.12 * math.sin(a), 0.38),
+            (0.035, 0.025, 0.20), P['coral'], 0.004, rot=(0, 0, a))
+    for i in range(3):
+        a = i * TAU / 3 + 0.3
+        box('Base cooling fin', (0.49 * math.cos(a), 0.49 * math.sin(a), 0.13),
+            (0.17, 0.08, 0.16), P['metal'], 0.012, rot=(0, 0, a))
+
+
+BUILDERS = {
+    'bot_hauler.glb': build_hauler,
+    'bot_miner.glb': build_miner,
+    'bot_deep_miner.glb': build_deep_miner,
+    'bot_researcher.glb': build_researcher,
+    'launchpad.glb': build_pod,
+    'starship_s4.glb': build_ship,
+    'ramp_wedge.glb': build_ramp,
+    'bridge_deck.glb': build_bridge,
+    'tunnel_arch.glb': build_arch,
+    'landmark_tidal_beacon.glb': build_beacon,
+    'landmark_geothermal.glb': build_geothermal,
+}
+
+
+def export_asset(filename):
+    reset()
+    global P
+    P = palette()
+    BUILDERS[filename]()
+    bpy.ops.object.select_all(action='SELECT')
+    bpy.context.view_layer.objects.active = bpy.context.selected_objects[0]
+    # One mesh with material primitives avoids hundreds of scene nodes while
+    # retaining per-part normals, UV-free material colors and emission.
+    bpy.ops.object.join()
+    bpy.context.object.name = filename.removesuffix('.glb')
+    bpy.context.object.select_set(True)
+    return bpy.context.object
+
+
+def validate_glb(path):
+    """Strict chunk/accessor/index checks matching the engine's requirements."""
+    data = path.read_bytes()
+    assert len(data) >= 20 and data[:4] == b'glTF'
+    version, declared = struct.unpack_from('<II', data, 4)
+    assert version == 2 and declared == len(data)
+    offset = 12
+    root = binary = None
+    while offset < len(data):
+        length, kind = struct.unpack_from('<II', data, offset)
+        offset += 8
+        chunk = data[offset:offset + length]
+        assert len(chunk) == length
+        if kind == 0x4E4F534A:
+            root = json.loads(chunk)
+        elif kind == 0x004E4942:
+            binary = chunk
+        offset += length
+    assert root is not None and binary is not None
+    component_sizes = {5121: 1, 5123: 2, 5125: 4, 5126: 4}
+    component_counts = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4, 'MAT4': 16}
+    vertices = triangles = 0
+    dimensions = None
+    for mesh in root.get('meshes', []):
+        for prim in mesh['primitives']:
+            pos_index = prim['attributes']['POSITION']
+            pos = root['accessors'][pos_index]
+            assert pos['type'] == 'VEC3' and pos['componentType'] == 5126
+            vertices += pos['count']
+            if 'min' in pos and 'max' in pos:
+                lo = [min(v['min'][k] for v in root['accessors']
+                          if v.get('type') == 'VEC3' and v.get('componentType') == 5126 and 'min' in v)
+                      for k in range(3)]
+                hi = [max(v['max'][k] for v in root['accessors']
+                          if v.get('type') == 'VEC3' and v.get('componentType') == 5126 and 'max' in v)
+                      for k in range(3)]
+                dimensions = [hi[k] - lo[k] for k in range(3)]
+            for attr_index in prim['attributes'].values():
+                acc = root['accessors'][attr_index]
+                view = root['bufferViews'][acc['bufferView']]
+                size = component_sizes[acc['componentType']] * component_counts[acc['type']]
+                stride = view.get('byteStride', size)
+                start = view.get('byteOffset', 0) + acc.get('byteOffset', 0)
+                assert start + (acc['count'] - 1) * stride + size <= len(binary)
+                if acc['componentType'] == 5126:
+                    for i in range(acc['count']):
+                        vals = struct.unpack_from('<' + 'f' * component_counts[acc['type']], binary,
+                                                  start + i * stride)
+                        assert all(math.isfinite(v) for v in vals)
+            if 'indices' in prim:
+                acc = root['accessors'][prim['indices']]
+                assert acc['componentType'] in (5121, 5123, 5125)
+                view = root['bufferViews'][acc['bufferView']]
+                size = component_sizes[acc['componentType']]
+                start = view.get('byteOffset', 0) + acc.get('byteOffset', 0)
+                fmt = {5121: 'B', 5123: 'H', 5125: 'I'}[acc['componentType']]
+                values = [struct.unpack_from('<' + fmt, binary, start + i * size)[0]
+                          for i in range(acc['count'])]
+                assert acc['count'] % 3 == 0 and max(values) < vertices
+                triangles += acc['count'] // 3
+    assert vertices and triangles
+    return {'vertices': vertices, 'triangles': triangles,
+            'dimensions_glb_xyz': [round(v, 4) for v in dimensions],
+            'materials': len(root.get('materials', [])), 'bytes': len(data)}
+
+
+def main():
+    args = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--output', type=Path, required=True)
+    options = parser.parse_args(args)
+    output = options.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    actual = {p.name for p in output.glob('*.glb')}
+    assert actual <= MODELS, f'Unexpected GLBs: {actual - MODELS}'
+    for filename in sorted(MODELS):
+        obj = export_asset(filename)
+        path = output / filename
+        bpy.ops.export_scene.gltf(filepath=str(path), export_format='GLB',
+            use_selection=True, export_apply=True, export_yup=True,
+            export_animations=False, export_cameras=False, export_lights=False)
+        report = validate_glb(path)
+        print('VALIDATED', filename, json.dumps(report), flush=True)
+    print(f'Generated and validated {len(MODELS)} assets in {output}', flush=True)
+
+
+if __name__ == '__main__':
+    main()

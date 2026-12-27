@@ -17,7 +17,7 @@ use wgpu::util::DeviceExt;
 
 use crate::gpu::Gpu;
 use crate::sim::{GameSim, Redirect};
-use crate::voxel::{Face, FACE_TILES, PLANET_R, TileCoord};
+use crate::voxel::{CutawayMode, Face, FACE_TILES, PLANET_R, TileCoord};
 
 use chunks::ChunkCache;
 use entities::{CUBE_INDICES, EInst};
@@ -156,7 +156,9 @@ impl Renderer {
     ) {
         let discovered: Vec<u8> = (0..6 * FACE_TILES).map(|i| if sim.level.revealed.contains(&TileCoord::new(Face::ALL[i / FACE_TILES], (i % FACE_TILES) as u32 / 64, (i % 64) as u32)) { 255 } else { 0 }).collect();
         self.chunk_cache.sync(&mut sim.level.world);
-        self.post.ensure(size);
+        let render_scale = std::env::var("LOST_BOTS_SUPERSAMPLE").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(2).clamp(1, 2);
+        let render_size = [size[0].saturating_mul(render_scale).max(1), size[1].saturating_mul(render_scale).max(1)];
+        self.post.ensure(render_size);
         let aspect = size[0] as f32 / size[1].max(1) as f32;
         let sun = cam.sun_dir();
         let eye = cam.eye();
@@ -171,7 +173,7 @@ impl Renderer {
         let uniforms = Uniforms {
             view_proj: cam.view_proj(aspect), light_view_proj: cam.light_view_proj((cam.dist * 1.8).clamp(110.0, 220.0)),
             sun_dir: [sun.x, sun.y, sun.z, 1.0], focus: { let p = cam.look_target(); [p.x, p.y, p.z, 1.0] }, params: [1.0, 0.0, sim.tick as f32 / 4.0, 0.0],
-            curve, model_offset: [0.0; 4], lights: [[0.0; 4]; 16], light_colors: [[0.0; 4]; 16],
+            curve, model_offset: [0.0, 0.0, 0.0, sim.level.world.theme as usize as f32], lights: [[0.0; 4]; 16], light_colors: [[0.0; 4]; 16],
             cam_pos: { let p = eye; [p.x, p.y, p.z, 1.0] }, era_tint: [1.0, 1.0, 1.0, 0.0],
         };
         let mut water = uniforms;
@@ -230,7 +232,7 @@ impl Renderer {
                 pass.draw_indexed(0..chunk.icount, 0, 0..1);
             }
         }
-        let depth_view = self.chunk_cache.ensure_depth(&self.device, size);
+        let depth_view = self.chunk_cache.ensure_depth(&self.device, render_size);
         let hdr_view = self.post.hdr_view().clone();
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -333,6 +335,8 @@ impl Renderer {
                 pass.draw_indexed(0..self.globe_icount, 0, 0..1);
             }
         }
+        let fog_view = self.fog_tex.create_view(&Default::default());
+        self.post.trace_rays(&mut encoder, &depth_view, &fog_view, cam.view_proj(aspect).inverse(), cam.view_proj(aspect), eye, sun, sim.tick as f32 / 4.0, sim.level.world.cutaway_mode == CutawayMode::Off);
         let bright = self.post.bloom_a_view().clone();
         let blur_h = self.post.bloom_b_view().clone();
         let blur_v = self.post.bloom_a_view().clone();
@@ -340,7 +344,7 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("bright"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &bright, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None }).forget_lifetime();
             self.post.draw_bright(&mut pass);
         }
-        let texel = [1.5 / size[0].max(1) as f32, 1.5 / size[1].max(1) as f32];
+        let texel = [3.0 / size[0].max(1) as f32, 3.0 / size[1].max(1) as f32];
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("blur-h"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &blur_h, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None }).forget_lifetime();
             self.post.draw_blur(&mut pass, &bright, [texel[0], 0.0]);
@@ -351,7 +355,7 @@ impl Renderer {
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("composite"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: color_view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None }).forget_lifetime();
-            self.post.draw_composite(&mut pass, &depth_view, 0.0);
+            self.post.draw_composite(&mut pass, &depth_view, if sim.level.world.cutaway_mode == CutawayMode::Off { 0.45 } else { 0.0 }, cam.dist);
         }
         let mut extra = Vec::new();
         if let Some((jobs, descriptor)) = egui_jobs {
@@ -408,24 +412,33 @@ mod tests {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false,
         });
         let scenes = [
-            ("surface", 1u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE),
-            ("globe", 1u32, crate::voxel::CutawayMode::Off, camera::PRESET_GLOBE),
-            ("xray", 1u32, crate::voxel::CutawayMode::CoreXRay, camera::PRESET_SURFACE),
-            ("volcanic", 4u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE),
+            ("surface", 1u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE, false, 16u32),
+            ("globe", 1u32, crate::voxel::CutawayMode::Off, camera::PRESET_GLOBE, false, 16u32),
+            ("xray", 1u32, crate::voxel::CutawayMode::CoreXRay, camera::PRESET_SURFACE, false, 16u32),
+            ("volcanic", 4u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE, false, 16u32),
+            ("autosolve", 2u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE, true, 40u32),
         ];
-        for (name, planet, cutaway, dist) in scenes {
+        for (name, planet, cutaway, dist, auto_solve, ticks) in scenes {
             let level = crate::voxel::r#gen::generate_level(planet, 42);
+            let mut solver = auto_solve.then(|| crate::sim::solver::AutoSolver::new(&level));
             let mut camera = camera::OrbitCamera::default();
             camera.set_focus_dir(crate::voxel::tile_normal(level.pod_tile));
             camera.dist = dist;
             let mut sim = GameSim::new(level);
-            for _ in 0..16 { sim.tick(); }
+            for _ in 0..ticks {
+                if let Some(solver) = &mut solver { solver.step(&mut sim); }
+                sim.tick();
+            }
             let ping = sim.ping();
             sim.level.world.cutaway_mode = cutaway;
             let mut hud = hud::Hud {
                 planet,
+                seed: 42,
                 cutaway: match cutaway { crate::voxel::CutawayMode::Off => "OFF", _ => "X-RAY" },
                 scanner_text: ping.map(hud::scanner_text).unwrap_or_default(),
+                auto_solve,
+                auto_status: solver.as_ref().map(|solver| solver.status().to_string()).unwrap_or_default(),
+                difficulty: crate::sim::Level::difficulty(planet),
                 ..Default::default()
             };
             let mut raw = None;
@@ -434,17 +447,19 @@ mod tests {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))),
                     ..Default::default()
                 };
-                let out = renderer.egui_ctx.clone().run_ui(input, |ui| { let _ = hud::draw(ui, &sim, &mut hud); });
-                for (id, deltas) in &out.textures_delta.set {
-                    for delta in deltas { renderer.egui_renderer.update_texture(&gpu.device, &gpu.queue, *id, delta); }
+                let mut out = renderer.egui_ctx.clone().run_ui(input, |ui| { let _ = hud::draw(ui, &sim, &mut hud); });
+                for (id, delta) in &out.textures_delta.set {
+                    for delta in delta { renderer.egui_renderer.update_texture(&gpu.device, &gpu.queue, *id, delta); }
                 }
+                out.textures_delta.clear();
                 raw = Some(out);
             }
             let raw = raw.unwrap();
             let jobs = renderer.egui_ctx.tessellate(raw.shapes, 1.0);
             let desc = egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: 1.0 };
             let until = sim.tick + 16;
-            renderer.render(&mut sim, &camera, &HashMap::new(), until, 0, 0.5, &view, [w, h], Some((jobs, desc)));
+            let blocker_redirects = sim.blocker_redirects().clone();
+            renderer.render(&mut sim, &camera, &blocker_redirects, until, 0, 0.5, &view, [w, h], Some((jobs, desc)));
             let mut enc = gpu.device.create_command_encoder(&Default::default());
             enc.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo { texture: &target, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },

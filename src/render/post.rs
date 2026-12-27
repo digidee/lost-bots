@@ -26,10 +26,17 @@ pub struct SkyUniforms {
     pub sun_dir: [f32; 4], // xyz = live planetary sun direction
 }
 
-pub const BLOOM_THRESHOLD: f32 = 1.15; // only genuinely emissive pixels bloom
+pub const BLOOM_THRESHOLD: f32 = 1.15;
 pub const BLOOM_KNEE: f32 = 0.45;
-pub const BLOOM_INTENSITY: f32 = 0.5;
+pub const BLOOM_INTENSITY: f32 = 0.45;
 pub const EXPOSURE: f32 = 1.1;
+
+/// CPU mirror of the deterministic storm envelope in background/raytrace WGSL.
+#[cfg(test)]
+pub fn lightning_pulse(time: f32) -> f32 {
+    let phase = time.rem_euclid(4.0);
+    if phase < 0.5 { (-phase * 12.0).exp() } else { 0.0 }
+}
 
 /// ACES filmic fit (Narkowicz) — Rust mirror of tonemap.wgsl `aces`.
 #[cfg(test)]
@@ -61,6 +68,92 @@ pub fn fulltri_uv(vi: u32) -> [f32; 2] {
     [c[0] * 0.5 + 0.5, 0.5 - c[1] * 0.5]
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct RayUniforms {
+    view_proj: Mat4,
+    inv_view_proj: Mat4,
+    cam_pos: [f32; 4],
+    sun_dir: [f32; 4],
+    params: [f32; 4], // width, height, time, enabled
+}
+
+/// Half-resolution screen-space secondary ray tracer. The height atlas provides
+/// a lightweight voxel BVH substitute; one reflection/diffuse bounce is marched
+/// through that surface and shaded with direct sun, sky, or storm light.
+struct RayTracer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    uniform_buf: wgpu::Buffer,
+    sampler: wgpu::Sampler,
+    bgl: wgpu::BindGroupLayout,
+    pipeline: wgpu::ComputePipeline,
+    target: Option<Target>,
+    enabled: bool,
+}
+
+impl RayTracer {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, sampler: &wgpu::Sampler) -> Self {
+        let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ray-trace-uniforms"),
+            size: size_of::<RayUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ray-trace-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+                wgpu::BindGroupLayoutEntry { binding: 5, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: wgpu::TextureFormat::Rgba16Float, view_dimension: wgpu::TextureViewDimension::D2 }, count: None },
+            ],
+        });
+        let module = device.create_shader_module(wgpu::include_wgsl!("../shaders/raytrace.wgsl"));
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("secondary-ray-trace"), layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl)], immediate_size: 0 })),
+            module: &module, entry_point: Some("cs_main"), compilation_options: Default::default(), cache: None,
+        });
+        let enabled = std::env::var("LOST_BOTS_RAY_TRACING").map(|v| v != "0" && !v.eq_ignore_ascii_case("false")).unwrap_or(true);
+        Self { device: device.clone(), queue: queue.clone(), uniform_buf, sampler: sampler.clone(), bgl, pipeline, target: None, enabled }
+    }
+
+    fn ensure(&mut self, size: [u32; 2]) {
+        let half = [(size[0] / 2).max(1), (size[1] / 2).max(1)];
+        if self.target.as_ref().is_some() {
+            return;
+        }
+        self.target = Some(make_target(&self.device, "ray-trace-half", half));
+    }
+
+    fn view(&self) -> &wgpu::TextureView { &self.target.as_ref().expect("ray target").view }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch(&self, encoder: &mut wgpu::CommandEncoder, hdr: &wgpu::TextureView, depth: &wgpu::TextureView, fog: &wgpu::TextureView, view_proj: Mat4, inv_view_proj: Mat4, eye: glam::Vec3, sun: glam::Vec3, time: f32, size: [u32; 2], enabled: bool) {
+        let u = RayUniforms { view_proj, inv_view_proj, cam_pos: [eye.x, eye.y, eye.z, 1.0], sun_dir: [sun.x, sun.y, sun.z, 0.0], params: [size[0] as f32, size[1] as f32, time, (self.enabled && enabled) as u32 as f32] };
+        self.queue.write_buffer(&self.uniform_buf, 0, cast_slice(&[u]));
+        let target = self.view().clone();
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ray-trace-bg"), layout: &self.bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.uniform_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(hdr) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(depth) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(fog) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&target) },
+            ],
+        });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("secondary-ray-trace"), timestamp_writes: None });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &bg, &[]);
+        let half = [(size[0] / 2).max(1), (size[1] / 2).max(1)];
+        pass.dispatch_workgroups(half[0].div_ceil(8), half[1].div_ceil(8), 1);
+    }
+}
+
 struct Target {
     view: wgpu::TextureView,
 }
@@ -77,7 +170,7 @@ fn make_target(device: &wgpu::Device, label: &str, size: [u32; 2]) -> Target {
         mip_level_count: 1,
         sample_count: 1,
         format: wgpu::TextureFormat::Rgba16Float,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
         view_formats: &[],
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -99,6 +192,7 @@ pub struct PostFx {
     bloom_src_bgl: wgpu::BindGroupLayout,
     /// uniform@0 + (hdr tex@1 + smp@2) + (bloom tex@3 + smp@4) + depth@5
     composite_bgl: wgpu::BindGroupLayout,
+    ray: RayTracer,
     hdr: Option<Target>,
     bloom_a: Option<Target>,
     bloom_b: Option<Target>,
@@ -183,6 +277,8 @@ impl PostFx {
                 tex_entry(3),
                 smp_entry(4),
                 depth_entry(5),
+                tex_entry(6),
+                smp_entry(7),
             ],
         });
         let bloom_src_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -289,6 +385,8 @@ impl PostFx {
             None,
         );
 
+        let ray = RayTracer::new(device, queue, &sampler);
+
         Self {
             device: device.clone(),
             queue: queue.clone(),
@@ -302,6 +400,7 @@ impl PostFx {
             composite_pipeline,
             bloom_src_bgl,
             composite_bgl,
+            ray,
             hdr: None,
             bloom_a: None,
             bloom_b: None,
@@ -316,6 +415,8 @@ impl PostFx {
         }
         let half = [(size[0].max(2)) / 2, (size[1].max(2)) / 2];
         self.hdr = Some(make_target(&self.device, "hdr-color", size));
+        self.ray.target = None;
+        self.ray.ensure(size);
         self.bloom_a = Some(make_target(&self.device, "bloom-a", half));
         self.bloom_b = Some(make_target(&self.device, "bloom-b", half));
         self.size = size;
@@ -331,6 +432,14 @@ impl PostFx {
 
     pub fn bloom_b_view(&self) -> &wgpu::TextureView {
         &self.bloom_b.as_ref().expect("bloom-b").view
+    }
+
+    pub fn ray_view(&self) -> &wgpu::TextureView { self.ray.view() }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn trace_rays(&self, encoder: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView, fog: &wgpu::TextureView, view_proj: Mat4, inv_view_proj: Mat4, eye: glam::Vec3, sun: glam::Vec3, time: f32, enabled: bool) {
+        let hdr = self.hdr.as_ref().expect("hdr").view.clone();
+        self.ray.dispatch(encoder, &hdr, depth, fog, view_proj, inv_view_proj, eye, sun, time, self.size, enabled);
     }
 
     /// Background pass (drawn FIRST inside the main HDR pass).
@@ -410,9 +519,11 @@ impl PostFx {
         rp: &mut wgpu::RenderPass<'static>,
         depth_view: &wgpu::TextureView,
         ssao_strength: f32,
+        focus_depth: f32,
     ) {
         let hdr = self.hdr.as_ref().expect("hdr").view.clone();
         let bloom = self.bloom_a.as_ref().expect("bloom_a").view.clone();
+        let ray = self.ray_view().clone();
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("composite-bg"),
             layout: &self.composite_bgl,
@@ -437,10 +548,9 @@ impl PostFx {
                     binding: 4,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(depth_view),
-                },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(depth_view) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&ray) },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ],
         });
         self.write_params(
@@ -450,7 +560,7 @@ impl PostFx {
                 BLOOM_INTENSITY,
                 EXPOSURE,
             ],
-            [ssao_strength, 0.5, 18000.0, 0.0],
+            [ssao_strength, 0.5, 18000.0, focus_depth],
         );
         rp.set_pipeline(&self.composite_pipeline);
         rp.set_bind_group(0, &bg, &[]);
@@ -489,6 +599,14 @@ mod tests {
         assert!(bright_weight(BLOOM_THRESHOLD + BLOOM_KNEE) > 0.999);
         let mid = bright_weight(BLOOM_THRESHOLD + BLOOM_KNEE * 0.5);
         assert!(mid > 0.4 && mid < 0.6, "soft knee midpoint: {mid}");
+    }
+
+    #[test]
+    fn lightning_is_deterministic_and_has_a_clear_decay() {
+        assert_eq!(lightning_pulse(0.0), 1.0);
+        assert_eq!(lightning_pulse(0.0), lightning_pulse(0.0));
+        assert!(lightning_pulse(0.08) < lightning_pulse(0.0));
+        assert_eq!(lightning_pulse(2.0), 0.0);
     }
 
     #[test]

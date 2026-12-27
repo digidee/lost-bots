@@ -1,0 +1,670 @@
+//! Deterministic terrain-only route planning and execution.
+//!
+//! The search operates on the same logical states as the simulation: a tile
+//! and the direction in which a marching bot arrived. Turns are represented by
+//! blocker redirects; Builder, Basher and Floater are represented by the move
+//! which needs them. No wall-clock time or randomness is used.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+
+use crate::sim::{BotState, GameSim, Level, Redirect, SAFE_DROP, SkillKind};
+use crate::voxel::block::Block;
+use crate::voxel::{TileCoord, step_tile_with_dir};
+
+type State = (TileCoord, (i32, i32));
+
+/// An action attached to the planned state at `tile`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SolverAction {
+    Redirect {
+        tile: TileCoord,
+        in_dir: (i32, i32),
+        redirect: Redirect,
+    },
+    Skill {
+        tile: TileCoord,
+        skill: SkillKind,
+    },
+}
+
+/// A shortest-route planner for a single level.
+///
+/// `new` performs a deterministic Dijkstra search. `step` issues only actions
+/// for marching bots whose logical state is on that route. In particular, it
+/// never assigns a Builder/Basher/Floater twice to one bot or repeatedly sets a
+/// blocker redirect.
+pub struct AutoSolver {
+    route: Option<Vec<State>>,
+    actions: BTreeMap<State, SolverAction>,
+    completed_tiles: HashSet<State>,
+    issued_skills: HashSet<(u64, SkillKind)>,
+    scanner_used: bool,
+    last_ping: Option<crate::sim::ScannerPing>,
+    status: String,
+}
+
+impl AutoSolver {
+    pub fn new(level: &Level) -> Self {
+        let start = (level.pod_tile, level.initial_direction);
+        let (route, actions) = plan(level, start);
+        let status = if route.is_some() {
+            "AUTO: ROUTE READY".to_string()
+        } else {
+            "AUTO: NO ROUTE".to_string()
+        };
+        Self {
+            route,
+            actions,
+            completed_tiles: HashSet::new(),
+            issued_skills: HashSet::new(),
+            scanner_used: false,
+            last_ping: None,
+            status,
+        }
+    }
+
+    /// Issue this tick's planned actions and return an ASCII status line.
+    pub fn step(&mut self, sim: &mut GameSim) -> Option<String> {
+        let mut ids: Vec<u64> = sim
+            .bots
+            .iter()
+            .filter(|bot| bot.state == BotState::Marching)
+            .map(|bot| bot.id)
+            .collect();
+        ids.sort_unstable();
+
+        for id in ids {
+            let Some(bot) = sim.bots.iter().find(|bot| bot.id == id) else {
+                continue;
+            };
+            let state = (bot.tile, bot.direction);
+            let Some(&action) = self.actions.get(&state) else {
+                continue;
+            };
+            match action {
+                SolverAction::Redirect { redirect, .. } => {
+                    let has_redirect = sim.bots.iter().any(|bot| {
+                        bot.state == BotState::Marching
+                            && bot.tile == state.0
+                            && bot.skills.contains(&SkillKind::Blocker)
+                            && sim.blocker_redirects().get(&bot.id) == Some(&redirect)
+                    });
+                    if has_redirect {
+                        continue;
+                    }
+                    if !bot.skills.contains(&SkillKind::Blocker)
+                        && sim.assign_skill(id, SkillKind::Blocker)
+                    {
+                        sim.set_blocker_redirect(id, redirect);
+                    }
+                }
+                SolverAction::Skill { skill, .. } => {
+                    let is_terrain = matches!(
+                        skill,
+                        SkillKind::Builder
+                            | SkillKind::Basher
+                            | SkillKind::Digger
+                            | SkillKind::Miner
+                    );
+                    if is_terrain && self.completed_tiles.contains(&state) {
+                        continue;
+                    }
+                    let key = (id, skill);
+                    if self.issued_skills.contains(&key) {
+                        continue;
+                    }
+                    let already_assigned = sim
+                        .bots
+                        .iter()
+                        .any(|bot| bot.id == id && bot.skills.contains(&skill));
+                    if is_terrain && already_assigned {
+                        continue;
+                    }
+                    if matches!(skill, SkillKind::Builder | SkillKind::Basher) {
+                        let (next, _) = step_tile_with_dir(bot.tile, bot.direction.0, bot.direction.1);
+                        let old_height = sim.level.world.height(bot.tile);
+                        let new_height = sim.level.world.height(next);
+                        let hazard = sim.level.world.is_water(next)
+                            || matches!(sim.level.world.surface_block(next), Block::Lava);
+                        let wall = new_height > old_height.saturating_add(1);
+                        let dangerous_drop =
+                            old_height > new_height && old_height - new_height > SAFE_DROP;
+                        let needed = match skill {
+                            SkillKind::Builder => hazard || dangerous_drop,
+                            SkillKind::Basher => wall && !hazard,
+                            _ => true,
+                        };
+                        if !needed {
+                            continue;
+                        }
+                    }
+                    if already_assigned || sim.assign_skill(id, skill) {
+                        self.issued_skills.insert(key);
+                        if is_terrain {
+                            self.completed_tiles.insert(state);
+                        }
+                    }
+                }
+            }
+        }
+
+        // The scanner is useful just before the first bot arrives at most
+        // nearby destinations. If a caller skips tick 3, tick 4 still works.
+        if !self.scanner_used && (3..=4).contains(&sim.tick) {
+            self.last_ping = sim.ping();
+            self.scanner_used = true;
+        }
+
+        self.status = match (&self.route, sim.status) {
+            (None, _) => "AUTO: NO ROUTE".to_string(),
+            (Some(_), _) => format!(
+                "AUTO: TICK {} SAVED {}/{}",
+                sim.tick, sim.saved, sim.level.quota
+            ),
+        };
+        Some(self.status.clone())
+    }
+
+    #[cfg(test)]
+    pub fn status(&self) -> &str {
+        &self.status
+    }
+
+    #[cfg(test)]
+    pub fn is_planned(&self) -> bool {
+        self.route.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn route(&self) -> Option<&[(TileCoord, (i32, i32))]> {
+        self.route.as_deref()
+    }
+
+    #[cfg(test)]
+    pub fn actions(&self) -> Vec<(TileCoord, (i32, i32), SolverAction)> {
+        self.actions
+            .iter()
+            .map(|(&(tile, direction), &action)| (tile, direction, action))
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub fn last_ping(&self) -> Option<crate::sim::ScannerPing> {
+        self.last_ping
+    }
+}
+
+impl std::fmt::Display for AutoSolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.status)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct SearchState {
+    state: State,
+    // Blocker, Builder, Basher, Floater. Skills owned by earlier bots are not
+    // implicitly shared: every permanent action in the plan has a charge.
+    remaining: [u8; 4],
+    gates_open: u8,
+}
+
+fn skill_index(skill: SkillKind) -> usize {
+    match skill {
+        SkillKind::Blocker => 0,
+        SkillKind::Builder => 1,
+        SkillKind::Basher => 2,
+        SkillKind::Floater => 3,
+        _ => unreachable!(),
+    }
+}
+
+fn plan(level: &Level, start: State) -> (Option<Vec<State>>, BTreeMap<State, SolverAction>) {
+    assert!(level.gates.len() <= u8::BITS as usize);
+    let mut remaining = [0; 4];
+    for (index, skill) in [
+        SkillKind::Blocker,
+        SkillKind::Builder,
+        SkillKind::Basher,
+        SkillKind::Floater,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        remaining[index] = level.charges(skill).min(u8::MAX as u32) as u8;
+    }
+    let initial = SearchState {
+        state: start,
+        remaining,
+        gates_open: 0,
+    };
+    let mut distances: HashMap<SearchState, u32> = HashMap::new();
+    let mut parents: HashMap<SearchState, (SearchState, Option<SolverAction>)> = HashMap::new();
+    let mut heap = BinaryHeap::new();
+    distances.insert(initial, 0);
+    heap.push(Reverse((heuristic(level, initial.state.0), 0u32, initial)));
+
+    let mut goal = None;
+    while let Some(Reverse((_, cost, current))) = heap.pop() {
+        if distances.get(&current) != Some(&cost) {
+            continue;
+        }
+        let (tile, direction) = current.state;
+        if tile == level.ship_tile {
+            goal = Some(current);
+            break;
+        }
+
+        // The lead bot walks past the turn and blocks the overshoot tile.
+        // Followers bump into it while still on the turn, then redirect.
+        let (overshoot, _) = step_tile_with_dir(tile, direction.0, direction.1);
+        let overshoot_blocked_by_gate = level.gates.iter().enumerate().any(|(index, gate)| {
+            gate.barrier == overshoot && current.gates_open & (1 << index) == 0
+        });
+        if !overshoot_blocked_by_gate {
+            let fix_skill = overshoot_fix_skill(level, tile, overshoot, current.remaining);
+            for redirect in [Redirect::Left, Redirect::Right, Redirect::Reverse] {
+                if current.remaining[0] == 0 {
+                    break;
+                }
+                let mut next = current;
+                next.state = (tile, redirect.apply(direction));
+                next.remaining[0] -= 1;
+                let extra_cost = match fix_skill {
+                    Ok(None) => 4,
+                    Ok(Some(skill)) => {
+                        let idx = skill_index(skill);
+                        if next.remaining[idx] == 0 {
+                            continue;
+                        }
+                        next.remaining[idx] -= 1;
+                        24
+                    }
+                    Err(()) => continue,
+                };
+                relax(
+                    level,
+                    &mut distances,
+                    &mut parents,
+                    &mut heap,
+                    current,
+                    next,
+                    cost.saturating_add(extra_cost),
+                    Some(SolverAction::Redirect {
+                        tile,
+                        in_dir: direction,
+                        redirect,
+                    }),
+                );
+            }
+        }
+
+        let (raw_next, next_direction) = step_tile_with_dir(tile, direction.0, direction.1);
+        if level.gates.iter().enumerate().any(|(index, gate)| {
+            gate.barrier == raw_next && current.gates_open & (1 << index) == 0
+        }) {
+            continue;
+        }
+        let next_tile = teleport_exit(level, raw_next);
+        let old_height = level.world.height(tile);
+        let new_height = level.world.height(raw_next);
+        let hazard = level.world.is_water(raw_next)
+            || matches!(level.world.surface_block(raw_next), Block::Lava);
+        let wall = new_height > old_height.saturating_add(1);
+        let dangerous_drop = old_height > new_height && old_height - new_height > SAFE_DROP;
+
+        let skill = if wall && !hazard && current.remaining[2] > 0 {
+            Some(SkillKind::Basher)
+        } else if (hazard || dangerous_drop) && current.remaining[1] > 0 {
+            Some(SkillKind::Builder)
+        } else if dangerous_drop && current.remaining[3] > 0 {
+            Some(SkillKind::Floater)
+        } else if wall || hazard || dangerous_drop {
+            None
+        } else {
+            Some(SkillKind::Blocker) // Marker for an ordinary movement.
+        };
+        let Some(skill) = skill else {
+            continue;
+        };
+        let action = if skill == SkillKind::Blocker {
+            None
+        } else {
+            Some(SolverAction::Skill { tile, skill })
+        };
+        let mut next = current;
+        next.state = (next_tile, next_direction);
+        for (index, gate) in level.gates.iter().enumerate() {
+            if raw_next == gate.plate {
+                next.gates_open |= 1 << index;
+            }
+        }
+        if action.is_some() {
+            next.remaining[skill_index(skill)] -= 1;
+        }
+        relax(
+            level,
+            &mut distances,
+            &mut parents,
+            &mut heap,
+            current,
+            next,
+            cost.saturating_add(if action.is_some() { 11 } else { 10 }),
+            action,
+        );
+    }
+
+    let Some(goal) = goal else {
+        return (None, BTreeMap::new());
+    };
+    let mut route = vec![goal.state];
+    let mut actions = BTreeMap::new();
+    let mut cursor = goal;
+    while cursor != initial {
+        let Some((previous, action)) = parents.get(&cursor) else {
+            return (None, BTreeMap::new());
+        };
+        let previous = *previous;
+        let action = *action;
+        if let Some(action) = action {
+            let action_state = match action {
+                SolverAction::Redirect { tile, in_dir, .. } => {
+                    step_tile_with_dir(tile, in_dir.0, in_dir.1)
+                }
+                SolverAction::Skill { tile, .. } => (tile, previous.state.1),
+            };
+            actions.insert(action_state, action);
+            if let SolverAction::Redirect { tile, in_dir, .. } = action {
+                let (overshoot, _) = step_tile_with_dir(tile, in_dir.0, in_dir.1);
+                if let Ok(Some(skill)) = overshoot_fix_skill(level, tile, overshoot, previous.remaining) {
+                    actions.insert((tile, in_dir), SolverAction::Skill { tile, skill });
+                }
+            }
+        }
+        route.push(previous.state);
+        cursor = previous;
+    }
+    route.reverse();
+    (Some(route), actions)
+}
+
+fn heuristic(level: &Level, tile: TileCoord) -> u32 {
+    let dot = tile.normal().dot(level.ship_tile.normal()).clamp(-1.0, 1.0);
+    // Approximate tile steps on a 64-tile face (~40 tiles per radian), scaled gently.
+    (dot.acos() * 40.0) as u32 * 5
+}
+
+fn overshoot_fix_skill(
+    level: &Level,
+    tile: TileCoord,
+    overshoot: TileCoord,
+    remaining: [u8; 4],
+) -> Result<Option<SkillKind>, ()> {
+    let old_height = level.world.height(tile);
+    let new_height = level.world.height(overshoot);
+    let hazard = level.world.is_water(overshoot)
+        || matches!(level.world.surface_block(overshoot), Block::Lava);
+    let wall = new_height > old_height.saturating_add(1);
+    let drop = old_height > new_height && old_height - new_height > SAFE_DROP;
+    if !hazard && !wall && !drop {
+        Ok(None)
+    } else if wall && !hazard && remaining[2] > 0 {
+        Ok(Some(SkillKind::Basher))
+    } else if (hazard || drop) && remaining[1] > 0 {
+        Ok(Some(SkillKind::Builder))
+    } else if drop && remaining[3] > 0 {
+        Ok(Some(SkillKind::Floater))
+    } else {
+        Err(())
+    }
+}
+
+fn teleport_exit(level: &Level, tile: TileCoord) -> TileCoord {
+    level
+        .teleporters
+        .iter()
+        .find(|(entry, _)| *entry == tile)
+        .map(|(_, exit)| *exit)
+        .unwrap_or(tile)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn relax(
+    level: &Level,
+    distances: &mut HashMap<SearchState, u32>,
+    parents: &mut HashMap<SearchState, (SearchState, Option<SolverAction>)>,
+    heap: &mut BinaryHeap<Reverse<(u32, u32, SearchState)>>,
+    previous: SearchState,
+    next: SearchState,
+    cost: u32,
+    action: Option<SolverAction>,
+) {
+    if distances.get(&next).is_some_and(|old| *old <= cost) {
+        return;
+    }
+    distances.insert(next, cost);
+    parents.insert(next, (previous, action));
+    let priority = cost.saturating_add(heuristic(level, next.state.0));
+    heap.push(Reverse((priority, cost, next)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::{EAST, Gate};
+    use crate::voxel::Face;
+    use std::collections::HashMap;
+
+    fn level() -> Level {
+        let mut world = crate::voxel::World::new(7);
+        let pod = TileCoord::new(Face::PosY, 20, 20);
+        let ship = TileCoord::new(Face::PosY, 24, 20);
+        for u in 20..=35 {
+            world.set_height(TileCoord::new(Face::PosY, u, 20), 7);
+        }
+        Level {
+            world,
+            pod_tile: pod,
+            ship_tile: ship,
+            initial_direction: EAST,
+            time_limit_ticks: 500,
+            quota: 1,
+            drop_count: 8,
+            skill_charges: SkillKind::ALL.into_iter().map(|s| (s, 20)).collect(),
+            scanner_charges: 2,
+            traps: HashMap::new(),
+            gates: Vec::new(),
+            teleporters: Vec::new(),
+            revealed: HashSet::new(),
+            built_tiles: HashSet::new(),
+            tunnel_tiles: HashSet::new(),
+            route: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn flat_route_is_deterministic_and_executes() {
+        let mut a = AutoSolver::new(&level());
+        let b = AutoSolver::new(&level());
+        assert_eq!(a.actions(), b.actions());
+        assert!(a.is_planned());
+        let mut sim = GameSim::new(level());
+        for _ in 0..100 {
+            a.step(&mut sim);
+            sim.tick();
+        }
+        assert_eq!(sim.saved, 1);
+    }
+
+    #[test]
+    fn wall_uses_basher_once() {
+        let mut level = level();
+        level
+            .world
+            .set_height(TileCoord::new(Face::PosY, 21, 20), 12);
+        let mut solver = AutoSolver::new(&level);
+        assert!(solver.actions().iter().any(|(_, _, action)| {
+            *action
+                == SolverAction::Skill {
+                    tile: level.pod_tile,
+                    skill: SkillKind::Basher,
+                }
+        }));
+        let mut sim = GameSim::new(level);
+        solver.step(&mut sim);
+        solver.step(&mut sim);
+        assert_eq!(sim.level.charges(SkillKind::Basher), 19);
+        assert!(sim.bots[0].skills.contains(&SkillKind::Basher));
+    }
+
+    #[test]
+    fn long_drop_uses_builder() {
+        let mut level = level();
+        level.world.set_height(level.pod_tile, 12);
+        let mut solver = AutoSolver::new(&level);
+        assert!(solver.actions().iter().any(|(_, _, action)| {
+            *action
+                == SolverAction::Skill {
+                    tile: level.pod_tile,
+                    skill: SkillKind::Builder,
+                }
+        }));
+        let mut sim = GameSim::new(level);
+        solver.step(&mut sim);
+        for _ in 0..20 {
+            solver.step(&mut sim);
+            sim.tick();
+        }
+        assert_eq!(sim.saved, 1);
+    }
+
+    #[test]
+    fn turn_overshoot_drop_assigns_builder_to_lead_bot() {
+        let mut level = level();
+        level.skill_charges.insert(SkillKind::Blocker, 1);
+        level.ship_tile = TileCoord::new(Face::PosY, 21, 19);
+        level.world.set_height(level.ship_tile, 7);
+        level
+            .world
+            .set_height(TileCoord::new(Face::PosY, 22, 20), 3);
+        let mut solver = AutoSolver::new(&level);
+        assert!(
+            solver.actions().iter().any(|(_, _, action)| {
+                *action
+                    == SolverAction::Skill {
+                        tile: TileCoord::new(Face::PosY, 21, 20),
+                        skill: SkillKind::Builder,
+                    }
+            }),
+            "{:?}",
+            solver.actions()
+        );
+        let mut sim = GameSim::new(level);
+        for _ in 0..100 {
+            solver.step(&mut sim);
+            sim.tick();
+        }
+        assert_eq!(sim.saved, 1);
+    }
+
+    #[test]
+    fn redirect_turns_a_following_bot() {
+        let mut level = level();
+        level.ship_tile = TileCoord::new(Face::PosY, 23, 19);
+        level.world.set_height(level.ship_tile, 7);
+        level
+            .world
+            .set_height(TileCoord::new(Face::PosY, 24, 20), 7);
+        let solver = AutoSolver::new(&level);
+        assert!(
+            solver.actions().iter().any(|(_, _, action)| matches!(
+                action,
+                SolverAction::Redirect {
+                    redirect: Redirect::Right,
+                    ..
+                }
+            )),
+            "{:?}",
+            solver.actions()
+        );
+        let mut sim = GameSim::new(level);
+        let mut solver = solver;
+        for _ in 0..150 {
+            solver.step(&mut sim);
+            sim.tick();
+        }
+        assert_eq!(sim.saved, 1);
+    }
+
+    #[test]
+    fn closed_gate_requires_plate_first() {
+        let mut level = level();
+        level.gates.push(Gate {
+            plate: TileCoord::new(Face::PosY, 21, 20),
+            barrier: TileCoord::new(Face::PosY, 22, 20),
+            open: false,
+        });
+        let solver = AutoSolver::new(&level);
+        assert!(solver.is_planned());
+        let mut sim = GameSim::new(level);
+        let mut solver = solver;
+        for _ in 0..40 {
+            solver.step(&mut sim);
+            sim.tick();
+        }
+        assert!(sim.level.gates[0].open);
+        assert_eq!(sim.saved, 1);
+    }
+
+    #[test]
+    fn teleport_is_part_of_route() {
+        let mut level = level();
+        let entry = TileCoord::new(Face::PosY, 21, 20);
+        let exit = TileCoord::new(Face::PosY, 30, 30);
+        level.teleporters.push((entry, exit));
+        level.ship_tile = exit;
+        let solver = AutoSolver::new(&level);
+        assert!(solver.route().unwrap().last().unwrap().0 == exit);
+    }
+
+    #[test]
+    fn auto_solver_wins_planets_1_through_12_across_multiple_seeds() {
+        for planet in 1..=12 {
+            for seed in 0..3 {
+                let level = crate::voxel::r#gen::generate_level(planet, seed);
+                let time_limit = level.time_limit_ticks;
+                let mut sim = GameSim::new(level);
+                let mut solver = AutoSolver::new(&sim.level);
+                for _ in 0..time_limit {
+                    if sim.status != crate::sim::GameStatus::Running {
+                        break;
+                    }
+                    solver.step(&mut sim);
+                    sim.tick();
+                }
+                assert_eq!(
+                    sim.status,
+                    crate::sim::GameStatus::Won,
+                    "planet {planet}, seed {seed}, saved {}, tick {}, {}",
+                    sim.saved,
+                    sim.tick,
+                    solver.status()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn status_is_ascii_and_ping_is_single_shot() {
+        let mut solver = AutoSolver::new(&level());
+        let mut sim = GameSim::new(level());
+        sim.tick = 4;
+        let status = solver.step(&mut sim).unwrap();
+        assert!(status.is_ascii());
+        assert!(solver.last_ping().is_some());
+        assert_eq!(sim.level.scanner_charges, 1);
+        solver.step(&mut sim);
+        assert_eq!(sim.level.scanner_charges, 1);
+    }
+}
