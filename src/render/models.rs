@@ -1,6 +1,6 @@
 //! Pure-Rust glTF 2.0 Binary (`.glb`) loader & instanced GPU model library.
 //!
-//! Loads the 15 Blender-authored low-poly 3D assets from `assets/models/*.glb`
+//! Loads the 19 Blender-authored low-poly 3D assets from `assets/models/*.glb`
 //! (zero extra Cargo crates — uses `serde_json` + standard binary parsing)
 //! into ONE merged vertex buffer (`MeshVertex`) + ONE merged index buffer so
 //! every building, bot, starship stage, road, and bridge draws in a single
@@ -33,6 +33,10 @@ pub enum ModelId {
     BotMiner,
     BotDeepMiner,
     BotResearcher,
+    BotBlocker,
+    BotClimber,
+    BotFloater,
+    BotBomber,
     DropPod,
     Spaceship,
     RampWedge,
@@ -47,8 +51,9 @@ pub enum ModelId {
 }
 
 impl ModelId {
-    pub const ALL: [ModelId; 15] = [
+    pub const ALL: [ModelId; 19] = [
         Self::BotHauler, Self::BotMiner, Self::BotDeepMiner, Self::BotResearcher,
+        Self::BotBlocker, Self::BotClimber, Self::BotFloater, Self::BotBomber,
         Self::DropPod, Self::Spaceship, Self::RampWedge, Self::BridgeDeck,
         Self::TunnelArch, Self::TidalBeacon, Self::GeothermalVent,
         Self::PortalGate, Self::EnergyGate, Self::PressurePlate, Self::HazardTrap,
@@ -60,6 +65,10 @@ impl ModelId {
             Self::BotMiner => "bot_miner.glb",
             Self::BotDeepMiner => "bot_deep_miner.glb",
             Self::BotResearcher => "bot_researcher.glb",
+            Self::BotBlocker => "bot_blocker.glb",
+            Self::BotClimber => "bot_climber.glb",
+            Self::BotFloater => "bot_floater.glb",
+            Self::BotBomber => "bot_bomber.glb",
             Self::DropPod => "launchpad.glb",
             Self::Spaceship => "starship_s4.glb",
             Self::RampWedge => "ramp_wedge.glb",
@@ -378,7 +387,7 @@ pub struct ModelLibrary {
     pub vbuf: wgpu::Buffer,
     pub ibuf: wgpu::Buffer,
     pub inst_buf: wgpu::Buffer,
-    pub slices: [Option<ModelSlice>; 15],
+    pub slices: [Option<ModelSlice>; 19],
 }
 
 impl ModelLibrary {
@@ -388,7 +397,7 @@ impl ModelLibrary {
         let dir = resolve_models_dir()?;
         let mut all_verts: Vec<MeshVertex> = Vec::new();
         let mut all_indices: Vec<u32> = Vec::new();
-        let mut slices: [Option<ModelSlice>; 15] = [None; 15];
+        let mut slices: [Option<ModelSlice>; 19] = [None; 19];
         let mut loaded_count = 0usize;
 
         for id in ModelId::ALL {
@@ -478,7 +487,7 @@ mod tests {
 
     #[test]
     fn all_blender_glb_models_parse_cleanly_with_valid_geometry() {
-        assert_eq!(ModelId::ALL.len(), 15);
+        assert_eq!(ModelId::ALL.len(), 19);
         let dir = resolve_models_dir().expect("assets/models directory must exist");
         for id in ModelId::ALL {
             let path = dir.join(id.filename());

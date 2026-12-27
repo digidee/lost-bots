@@ -302,6 +302,28 @@ fn bot_headlight(world: &World, bot: &Bot, frame_alpha: f32, sun: Vec3) -> Optio
         * Mat4::from_scale(Vec3::new(0.14, 0.10, 0.07)), color, 4.0))
 }
 
+fn bot_model_id(bot: &Bot) -> ModelId {
+    if bot.skills.contains(&SkillKind::Bomber) {
+        ModelId::BotBomber
+    } else if bot.skills.contains(&SkillKind::Blocker) {
+        ModelId::BotBlocker
+    } else if bot.skills.contains(&SkillKind::Climber) {
+        ModelId::BotClimber
+    } else if bot.skills.contains(&SkillKind::Floater) {
+        ModelId::BotFloater
+    } else if bot.skills.contains(&SkillKind::Digger)
+        || bot.skills.contains(&SkillKind::Miner)
+    {
+        ModelId::BotDeepMiner
+    } else if bot.skills.contains(&SkillKind::Basher) {
+        ModelId::BotMiner
+    } else if bot.skills.contains(&SkillKind::Builder) {
+        ModelId::BotHauler
+    } else {
+        ModelId::BotResearcher
+    }
+}
+
 pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u64, Redirect>, selected_id: u64, frame_alpha: f32, sun: Vec3) -> SceneInstances {
     let mut out = SceneInstances { models: Vec::new(), cubes: Vec::new() };
     let world = &sim.level.world;
@@ -330,10 +352,7 @@ pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u
     for bot in &sim.bots {
         let position = bot_position(world, bot, frame_alpha);
         let up = position.normalize();
-        let id = if bot.depth > 0 || bot.skills.contains(&SkillKind::Digger) || bot.skills.contains(&SkillKind::Basher) { ModelId::BotDeepMiner }
-            else if bot.skills.contains(&SkillKind::Floater) { ModelId::BotHauler }
-            else if bot.skills.contains(&SkillKind::Climber) { ModelId::BotResearcher }
-            else { ModelId::BotMiner };
+        let id = bot_model_id(bot);
         let (tint, glow) = if bot.bomb_ticks.is_some() {
             let pulse = 0.5 + 0.5 * (sim.tick as f32 * 2.4).sin();
             ([1.0, 1.0 - 0.88 * pulse, 1.0 - 0.92 * pulse], 3.0 + pulse * 2.0)
@@ -450,6 +469,28 @@ pub fn build_scene(sim: &GameSim, scanner_until_tick: u32, redirects: &HashMap<u
 mod tests {
     use super::*;
     use crate::voxel::Face;
+
+    #[test]
+    fn skill_kinds_map_to_distinct_hero_bot_models() {
+        let expected = [
+            (SkillKind::Bomber, ModelId::BotBomber),
+            (SkillKind::Blocker, ModelId::BotBlocker),
+            (SkillKind::Climber, ModelId::BotClimber),
+            (SkillKind::Floater, ModelId::BotFloater),
+            (SkillKind::Digger, ModelId::BotDeepMiner),
+            (SkillKind::Miner, ModelId::BotDeepMiner),
+            (SkillKind::Basher, ModelId::BotMiner),
+            (SkillKind::Builder, ModelId::BotHauler),
+        ];
+        let tile = TileCoord::new(Face::PosY, 20, 20);
+        let mut bot = Bot::new(0, tile, (1, 0), 7);
+        assert_eq!(bot_model_id(&bot), ModelId::BotResearcher);
+        for (skill, model) in expected {
+            bot.skills.clear();
+            bot.skills.insert(skill);
+            assert_eq!(bot_model_id(&bot), model, "{skill:?}");
+        }
+    }
 
     #[test]
     fn bot_motion_interpolates_endpoints_on_sphere() {

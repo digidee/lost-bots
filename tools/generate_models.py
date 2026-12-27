@@ -1,4 +1,4 @@
-"""Deterministically build the fifteen Lost Bots GLB assets in Blender.
+"""Deterministically build the nineteen Lost Bots GLB assets in Blender.
 
 Usage:
     blender -b --python tools/generate_models.py -- --output assets/models
@@ -20,7 +20,8 @@ from mathutils import Vector
 TAU = math.tau
 MODELS = {
     "bot_hauler.glb", "bot_miner.glb", "bot_deep_miner.glb",
-    "bot_researcher.glb", "launchpad.glb", "starship_s4.glb",
+    "bot_researcher.glb", "bot_blocker.glb", "bot_climber.glb",
+    "bot_floater.glb", "bot_bomber.glb", "launchpad.glb", "starship_s4.glb",
     "ramp_wedge.glb", "bridge_deck.glb", "tunnel_arch.glb",
     "landmark_tidal_beacon.glb", "landmark_geothermal.glb",
     "portal_gate.glb", "energy_gate.glb", "pressure_plate.glb",
@@ -174,6 +175,98 @@ def common_greebles(width, y, z, count=5):
         box('Armor fastener', (x, y, z), (0.012, 0.012, 0.012), P['light'], 0.002)
 
 
+def rod(name, start, end, radius, mat, vertices=16):
+    a = Vector(start)
+    b = Vector(end)
+    direction = b - a
+    obj = cyl(name, (a + b) / 2, radius, direction.length, mat, vertices=vertices)
+    obj.rotation_euler = direction.to_track_quat('Z', 'Y').to_euler()
+    return obj
+
+
+def build_blocker():
+    # Broad sentinel: overlapping armor and two forward energy-shield wings.
+    box('Tinted sentinel chassis', (0, 0, 0.40), (0.48, 0.34, 0.29), P['body'], 0.055)
+    box('Graphite lower armor', (0, 0.015, 0.25), (0.58, 0.40, 0.16), P['dark'], 0.035)
+    box('Titanium brow armor', (0, -0.18, 0.47), (0.42, 0.08, 0.12), P['metal'], 0.025)
+    box('Sentinel optic', (0, -0.227, 0.48), (0.24, 0.018, 0.035), P['amber'], 0.005)
+    for s in (-1, 1):
+        for y in (-0.13, 0.13):
+            leg(s, (s * 0.25, y, 0.27), (s * 0.34, y * 1.25, 0.05), 0.052)
+        box('Shield wing spar', (s * 0.32, -0.15, 0.43), (0.20, 0.10, 0.12),
+            P['metal'], 0.018, rot=(0, 0, s * 0.18))
+        box('Deployed energy shield', (s * 0.40, -0.25, 0.43), (0.17, 0.065, 0.48),
+            P['body'], 0.025, rot=(0, s * -0.12, s * 0.16))
+        for z in (0.20, 0.66):
+            box('Shield amber edge', (s * 0.40, -0.288, z), (0.15, 0.012, 0.018),
+                P['amber'], 0.003, rot=(0, s * -0.12, s * 0.16))
+        box('Shield amber outer edge', (s * 0.475, -0.27, 0.43), (0.018, 0.012, 0.43),
+            P['amber'], 0.003, rot=(0, s * -0.12, s * 0.16))
+    cyl('Dorsal beacon mast', (0, 0.11, 0.69), 0.028, 0.28, P['metal'], vertices=12)
+    for z in (0.61, 0.75):
+        torus('Beacon amber collar', (0, 0.11, z), 0.038, 0.009, P['amber'])
+    sphere('Dorsal beacon', (0, 0.11, 0.85), (0.045, 0.045, 0.065), P['amber'])
+
+
+def build_climber():
+    # Light recon frame with an exceptionally wide visor and paired hook arms.
+    sphere('Tinted climber chassis', (0, 0, 0.38), (0.18, 0.16, 0.20), P['body'])
+    box('Climber titanium belly', (0, 0.015, 0.27), (0.27, 0.25, 0.10), P['metal'], 0.025)
+    box('Wide IonCyan recon visor', (0, -0.153, 0.43), (0.34, 0.035, 0.075), P['cyan'], 0.018)
+    for s in (-1, 1):
+        leg(s, (s * 0.11, 0.025, 0.29), (s * 0.22, 0.09, 0.05), 0.030)
+        rod('Grappling upper arm', (s * 0.16, -0.10, 0.40),
+            (s * 0.27, -0.27, 0.47), 0.032, P['metal'])
+        sphere('Grappling elbow', (s * 0.27, -0.27, 0.47), (0.045,) * 3, P['dark'])
+        rod('Grappling forearm', (s * 0.27, -0.27, 0.47),
+            (s * 0.22, -0.40, 0.35), 0.027, P['metal'])
+        for prong in (-1, 1):
+            rod('Grappling hook tine', (s * 0.22, -0.40, 0.35),
+                (s * 0.22 + prong * 0.055, -0.45, 0.30), 0.014, P['metal'], vertices=12)
+        box('Claw cyan sensor', (s * 0.24, -0.34, 0.40), (0.025, 0.07, 0.018), P['cyan'], 0.003)
+
+
+def build_floater():
+    # Ceramic aerial chassis with two open tilt-rotor rings and rear fins.
+    sphere('Tinted streamlined hull', (0, -0.02, 0.39), (0.23, 0.32, 0.17), P['body'])
+    sphere('Ceramic dorsal fairing', (0, 0.03, 0.49), (0.18, 0.25, 0.10), P['light'])
+    box('IonCyan flight visor', (0, -0.285, 0.42), (0.24, 0.035, 0.045), P['cyan'], 0.012)
+    for s in (-1, 1):
+        rod('Rotor outrigger', (s * 0.13, 0.07, 0.46),
+            (s * 0.31, 0.09, 0.53), 0.035, P['light'])
+        torus('Tilt-rotor ceramic ring', (s * 0.34, 0.09, 0.57), 0.16, 0.026, P['light'])
+        torus('IonCyan rotor rim', (s * 0.34, 0.09, 0.57), 0.125, 0.010, P['cyan'])
+        cyl('IonCyan thruster core', (s * 0.34, 0.09, 0.57), 0.045, 0.055, P['cyan'], vertices=24)
+        for a in (0, math.pi / 2):
+            box('Rotor blade', (s * 0.34, 0.09, 0.57), (0.21, 0.025, 0.012),
+                P['metal'], 0.004, rot=(0, 0, a))
+        mesh_obj('Rear stabilizer fin', [(s * 0.08, 0.20, 0.40), (s * 0.28, 0.37, 0.43),
+                 (s * 0.26, 0.38, 0.23), (s * 0.08, 0.23, 0.29)],
+                 [(0, 1, 2, 3)], P['light'], 0.008)
+    for s in (-1, 1):
+        rod('Aerial landing strut', (s * 0.10, 0.02, 0.29),
+            (s * 0.17, 0.05, 0.055), 0.022, P['metal'])
+        sphere('Aerial landing shoe', (s * 0.17, 0.05, 0.035), (0.045, 0.065, 0.025), P['dark'])
+
+
+def build_bomber():
+    # Heavy demolition crawler with an exposed, rib-caged plasma cylinder.
+    box('Tinted demolition chassis', (0, -0.03, 0.38), (0.47, 0.36, 0.29), P['body'], 0.05)
+    box('Graphite belly armor', (0, 0.0, 0.24), (0.58, 0.43, 0.15), P['dark'], 0.035)
+    box('Bomber face plate', (0, -0.225, 0.41), (0.36, 0.07, 0.16), P['dark'], 0.025)
+    box('Bomber thermal optic', (0, -0.267, 0.43), (0.22, 0.018, 0.04), P['coral'], 0.005)
+    for s in (-1, 1):
+        for y in (-0.14, 0.13):
+            leg(s, (s * 0.25, y, 0.27), (s * 0.34, y * 1.25, 0.05), 0.054)
+    cyl('Volatile plasma core', (0, 0.30, 0.52), 0.17, 0.46, P['coral'], vertices=32, bevel=0.012)
+    for z in (0.31, 0.40, 0.52, 0.64, 0.73):
+        torus('Plasma containment rib', (0, 0.30, z), 0.19, 0.022, P['dark'])
+    for a in TAU * 0 / 6, TAU * 1 / 6, TAU * 2 / 6, TAU * 3 / 6, TAU * 4 / 6, TAU * 5 / 6:
+        box('Containment cage upright', (0.19 * math.cos(a), 0.30 + 0.19 * math.sin(a), 0.52),
+            (0.025, 0.025, 0.48), P['metal'], 0.004, rot=(0, 0, a))
+    sphere('Plasma core crown', (0, 0.30, 0.77), (0.12, 0.12, 0.055), P['coral'])
+
+
 def build_hauler():
     # Broad cargo quadruped: low silhouette, two chunky containers.
     box('Tinted cargo spine', (0, 0, 0.32), (0.38, 0.39, 0.19), P['body'], 0.045)
@@ -188,6 +281,15 @@ def build_hauler():
     box('Front bumper', (0, -0.225, 0.28), (0.32, 0.055, 0.10), P['metal'], 0.018)
     for x in (-0.11, 0.11):
         cyl('Headlamp', (x, -0.257, 0.30), 0.028, 0.018, P['amber'], rot=(math.pi / 2, 0, 0))
+    rod('Articulated welding upper arm', (0.20, -0.16, 0.40),
+        (0.30, -0.31, 0.34), 0.034, P['metal'])
+    sphere('Welding elbow', (0.30, -0.31, 0.34), (0.048,) * 3, P['dark'])
+    rod('Articulated welding forearm', (0.30, -0.31, 0.34),
+        (0.20, -0.45, 0.25), 0.029, P['metal'])
+    cyl('Welding torch nozzle', (0.20, -0.48, 0.245), 0.045, 0.10, P['dark'],
+        rot=(math.pi / 2, 0, 0))
+    cone('IonCyan welding emitter', (0.20, -0.545, 0.245), 0.032, 0.008, 0.055, P['cyan'],
+         vertices=20, rot=(-math.pi / 2, 0, 0))
     common_greebles(0.25, 0.20, 0.32, 4)
 
 
@@ -199,11 +301,15 @@ def build_miner():
     for s in (-1, 1):
         leg(s, (s * 0.15, 0.02, 0.28), (s * 0.25, 0.06, 0.055), 0.042)
         cyl('Hip actuator', (s * 0.22, 0.07, 0.27), 0.05, 0.09, P['dark'], rot=(0, math.pi / 2, 0))
-    cyl('Drill motor', (0, -0.25, 0.29), 0.09, 0.16, P['dark'], rot=(math.pi / 2, 0, 0))
-    cone('Tungsten drill', (0, -0.37, 0.29), 0.075, 0.005, 0.14, P['light'], rot=(-math.pi / 2, 0, 0))
+    cyl('Drill motor', (0, -0.27, 0.29), 0.11, 0.20, P['dark'], rot=(math.pi / 2, 0, 0))
+    cone('Rotary plasma drill tip', (0, -0.43, 0.29), 0.115, 0.004, 0.28, P['light'],
+         vertices=32, rot=(-math.pi / 2, 0, 0))
+    for y, radius in ((-0.325, 0.105), (-0.405, 0.075), (-0.48, 0.042)):
+        torus('SolarAmber rotary drill ring', (0, y, 0.29), radius, 0.012, P['amber'],
+              rot=(math.pi / 2, 0, 0))
     for a in (0, math.pi / 2, math.pi, 3 * math.pi / 2):
-        x, z = 0.065 * math.cos(a), 0.065 * math.sin(a)
-        box('Drill flute', (x, -0.29, 0.29 + z), (0.015, 0.15, 0.015), P['metal'], 0.003,
+        x, z = 0.09 * math.cos(a), 0.09 * math.sin(a)
+        box('Drill plasma flute', (x, -0.37, 0.29 + z), (0.022, 0.23, 0.022), P['metal'], 0.004,
             rot=(0, a, 0))
     box('Backpack', (0, 0.19, 0.38), (0.23, 0.11, 0.20), P['dark'], 0.025)
     box('Backpack power', (0, 0.25, 0.39), (0.13, 0.012, 0.055), P['amber'], 0.004)
@@ -448,6 +554,10 @@ BUILDERS = {
     'bot_miner.glb': build_miner,
     'bot_deep_miner.glb': build_deep_miner,
     'bot_researcher.glb': build_researcher,
+    'bot_blocker.glb': build_blocker,
+    'bot_climber.glb': build_climber,
+    'bot_floater.glb': build_floater,
+    'bot_bomber.glb': build_bomber,
     'launchpad.glb': build_pod,
     'starship_s4.glb': build_ship,
     'ramp_wedge.glb': build_ramp,
@@ -473,6 +583,11 @@ def export_asset(filename):
     # retaining per-part normals, UV-free material colors and emission.
     bpy.ops.object.join()
     bpy.context.object.name = filename.removesuffix('.glb')
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    ground = min(v.co.z for v in bpy.context.object.data.vertices)
+    for vertex in bpy.context.object.data.vertices:
+        vertex.co.z -= ground
+    bpy.context.object.data.update()
     bpy.context.object.select_set(True)
     return bpy.context.object
 
@@ -499,21 +614,17 @@ def validate_glb(path):
     component_sizes = {5121: 1, 5123: 2, 5125: 4, 5126: 4}
     component_counts = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4, 'MAT4': 16}
     vertices = triangles = 0
-    dimensions = None
+    bounds_min = [math.inf] * 3
+    bounds_max = [-math.inf] * 3
     for mesh in root.get('meshes', []):
         for prim in mesh['primitives']:
             pos_index = prim['attributes']['POSITION']
             pos = root['accessors'][pos_index]
             assert pos['type'] == 'VEC3' and pos['componentType'] == 5126
+            for axis in range(3):
+                bounds_min[axis] = min(bounds_min[axis], pos['min'][axis])
+                bounds_max[axis] = max(bounds_max[axis], pos['max'][axis])
             vertices += pos['count']
-            if 'min' in pos and 'max' in pos:
-                lo = [min(v['min'][k] for v in root['accessors']
-                          if v.get('type') == 'VEC3' and v.get('componentType') == 5126 and 'min' in v)
-                      for k in range(3)]
-                hi = [max(v['max'][k] for v in root['accessors']
-                          if v.get('type') == 'VEC3' and v.get('componentType') == 5126 and 'max' in v)
-                      for k in range(3)]
-                dimensions = [hi[k] - lo[k] for k in range(3)]
             for attr_index in prim['attributes'].values():
                 acc = root['accessors'][attr_index]
                 view = root['bufferViews'][acc['bufferView']]
@@ -538,8 +649,10 @@ def validate_glb(path):
                 assert acc['count'] % 3 == 0 and max(values) < vertices
                 triangles += acc['count'] // 3
     assert vertices and triangles
+    assert bounds_min[1] >= -0.0001, f'{path.name} is not grounded: min Y={bounds_min[1]}'
     return {'vertices': vertices, 'triangles': triangles,
-            'dimensions_glb_xyz': [round(v, 4) for v in dimensions],
+            'dimensions_glb_xyz': [round(bounds_max[k] - bounds_min[k], 4) for k in range(3)],
+            'min_glb_xyz': [round(v, 4) for v in bounds_min],
             'materials': len(root.get('materials', [])), 'bytes': len(data)}
 
 

@@ -483,6 +483,7 @@ mod tests {
             ("volcanic", 4u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE, false, 16u32),
             ("cryo", 3u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE, false, 16u32),
             ("autosolve", 2u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE, true, 40u32),
+            ("closeup", 2u32, crate::voxel::CutawayMode::Off, 13.0, true, 40u32),
         ];
         for (name, planet, cutaway, dist, auto_solve, ticks) in scenes {
             let level = crate::voxel::r#gen::generate_level(planet, 42);
