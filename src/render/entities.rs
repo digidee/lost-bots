@@ -207,6 +207,20 @@ fn selection_ring(position: Vec3, bot: &Bot) -> Vec<EInst> {
     }).collect()
 }
 
+fn underground_depth_tether(world: &World, bot: &Bot, frame_alpha: f32) -> Vec<EInst> {
+    if world.cutaway_mode == crate::voxel::CutawayMode::Off || bot.depth == 0 {
+        return Vec::new();
+    }
+    let position = bot_position(world, bot, frame_alpha);
+    let up = position.normalize();
+    let base = frame_at(position, up, bot.tile, bot.direction, 0.0, 1.0);
+    (0..3).map(|i| {
+        let matrix = base * Mat4::from_translation(Vec3::new(0.0, 0.38 + i as f32 * 0.24, 0.0))
+            * Mat4::from_scale(Vec3::new(0.09, 0.045, 0.09));
+        cube(matrix, [0.08, 0.75, 1.0], 3.4)
+    }).collect()
+}
+
 fn blocker_ground_halo(world: &World, bot: &Bot, tick: u32, frame_alpha: f32) -> Vec<EInst> {
     if bot.state != BotState::Marching || !bot.skills.contains(&SkillKind::Blocker) {
         return Vec::new();
@@ -484,6 +498,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], scanner_until_tic
         }
         out.cubes.extend(blocker_ground_halo(world, bot, sim.tick, frame_alpha));
         out.cubes.extend(bomber_warning_ring(world, bot, sim.tick, frame_alpha));
+        out.cubes.extend(underground_depth_tether(world, bot, frame_alpha));
         let pose = match bot_animation(bot) {
             BotAnimation::Idle => 1.0,
             BotAnimation::Walk => 2.0,
@@ -657,6 +672,29 @@ mod tests {
         assert!((bot_position(&world, &bot, 0.0) - World::underground_pos(tile, 2)).length() < 1e-4);
         bot.state = BotState::Falling;
         assert_eq!(bot_tint(bot.state), [1.0, 0.82, 0.16]);
+    }
+
+    #[test]
+    fn underground_depth_tether_requires_cutaway_and_depth() {
+        let mut world = World::new(1);
+        let tile = TileCoord::new(Face::PosY, 20, 20);
+        let mut bot = Bot::new(0, tile, (1, 0), 7);
+        bot.depth = 2;
+        assert!(underground_depth_tether(&world, &bot, 0.0).is_empty());
+
+        for mode in [
+            crate::voxel::CutawayMode::Crust,
+            crate::voxel::CutawayMode::Mantle,
+            crate::voxel::CutawayMode::CoreXRay,
+        ] {
+            world.cutaway_mode = mode;
+            let pips = underground_depth_tether(&world, &bot, 0.0);
+            assert_eq!(pips.len(), 3);
+            assert!(pips.iter().all(|pip| pip.color[..3] == [0.08, 0.75, 1.0]));
+        }
+
+        bot.depth = 0;
+        assert!(underground_depth_tether(&world, &bot, 0.0).is_empty());
     }
 
     #[test]

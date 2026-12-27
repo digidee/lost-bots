@@ -392,6 +392,17 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         }
         cut_rim = smoothstep(cut_cos - rim_w, cut_cos, align);
     }
+    var holographic = vec3<f32>(0.0);
+    if (g.curve.x > 0.5) {
+        let longitude = abs(fract(atan2(n.z, n.x) * 12.0 / 3.14159));
+        let latitude = abs(fract(asin(clamp(n.y, -1.0, 1.0)) * 12.0 / 3.14159));
+        let grid_distance = min(min(longitude, 1.0 - longitude), min(latitude, 1.0 - latitude));
+        let blueprint_grid = 1.0 - smoothstep(0.0, 0.035, grid_distance);
+        let view_dir = normalize(g.cam_pos.xyz - i.wpos);
+        let holo_rim = pow(1.0 - max(dot(n, view_dir), 0.0), 3.0);
+        holographic = vec3<f32>(0.08, 0.55, 0.78) * 0.22 * blueprint_grid
+            + vec3<f32>(0.10, 0.65, 0.95) * 0.35 * holo_rim;
+    }
     let t = g.params.z;
     let local_night = smoothstep(0.16, -0.16, sun_elev);
     let twilight = exp(-pow(sun_elev * 5.5, 2.0));
@@ -510,6 +521,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         let rim_col = select(vec3<f32>(0.98, 0.64, 0.22), vec3<f32>(0.24, 0.92, 1.0), g.curve.x >= 2.5);
         col = mix(col, rim_col * 1.45, cut_rim * 0.72);
     }
+    col = col + holographic;
 
     if g.params.w > 0.5 {
         // M9 Bug 2: soft MULTI-DIRECTIONAL wave ripples (three trains at
@@ -532,12 +544,15 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         let rip = vec3<f32>(r1 * 0.5 + r3 * 0.22 + micro.x * 0.12, 0.0, r2 * 0.5 - r3 * 0.22 + micro.z * 0.12);
         let n2 = normalize(n + rip * 0.055);
         let ndl2 = max(dot(n2, sun), 0.0);
-        // Smooth depth gradient: slow value-noise blobs of turquoise <->
-        // sapphire (smoothstep keeps the transitions gentle, never banded).
-        let dn = vnoise2(wv * 0.023 + vec2<f32>(t * 0.010, -t * 0.007));
-        let deep = vec3<f32>(0.015, 0.13, 0.38);
-        let turq = vec3<f32>(0.09, 0.55, 0.64);
-        var wcol : vec3<f32> = mix(deep, turq, smoothstep(0.22, 0.86, dn)) * (0.52 + 0.62 * ndl2);
+        // Recover the exact seafloor height so coastal shelves, mid-depth
+        // water and deep basins retain the terrain's bathymetric silhouette.
+        let floor_h = textureLoad(fog_atlas, fog_atlas_coord(up), 0).g * 255.0;
+        let depth = clamp(max(5.0 - floor_h, 0.0) / 5.0, 0.0, 1.0);
+        let shelf = 1.0 - smoothstep(0.0, 0.35, depth);
+        let basin = smoothstep(0.7, 1.0, depth);
+        var bathymetry = mix(vec3<f32>(0.02, 0.16, 0.38), vec3<f32>(0.10, 0.68, 0.72), shelf);
+        bathymetry = mix(bathymetry, vec3<f32>(0.02, 0.16, 0.38), basin);
+        var wcol : vec3<f32> = bathymetry * (0.52 + 0.62 * ndl2);
         wcol = wcol + albedo * 0.30; // keep the kind's fluid tint (lava/ice)
         // March the perturbed reflection ray through the same height atlas.
         // A hit darkens the Fresnel sky colour toward a subtle cliff teal.
@@ -584,11 +599,18 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         let wave_band = smoothstep(0.35, 0.85, sin(i.aux * 14.0 - t * 2.6 + ripple * 3.2) * 0.5 + 0.5) * smoothstep(0.05, 0.55, i.aux);
         let seafoam = vec3<f32>(0.90, 0.97, 1.0) * (0.30 + 0.70 * (1.0 - local_night));
         wcol = mix(wcol, seafoam, wave_band * 0.42);
+        // A fine animated ribbon tracks the actual bathymetric shoreline,
+        // independently of the baked foam mask used by the mesher.
+        let shoreline = 1.0 - smoothstep(0.12, 0.16, depth);
+        let shore_noise = vnoise2(wv * 1.7 + vec2<f32>(t * 0.42, -t * 0.31));
+        let shore_wave = smoothstep(0.38, 0.72, shore_noise * 0.75 + 0.25 * sin(wv.x * 2.1 + wv.y * 1.7 - t * 2.4) * 0.5 + 0.125);
+        wcol = mix(wcol, vec3<f32>(0.82, 0.98, 1.0), shoreline * shore_wave * 0.58);
         wcol = wcol * cloud_shadow_factor(i.wpos, t, sun_elev);
         if (cut_rim > 0.01) {
             let rim_col = select(vec3<f32>(0.98, 0.64, 0.22), vec3<f32>(0.24, 0.92, 1.0), g.curve.x >= 2.5);
             wcol = mix(wcol, rim_col * 1.45, cut_rim * 0.72);
         }
+        wcol = wcol + holographic;
         // M9 Bug 5: gentle distance haze matched to the sky horizon.
         let hz = smoothstep(90.0, 520.0, length(g.cam_pos.xyz - i.wpos)) * mix(0.5, 0.18, local_night);
         wcol = mix(wcol, mix(haze_day, vec3<f32>(0.045, 0.06, 0.10), local_night), hz);
