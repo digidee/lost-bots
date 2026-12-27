@@ -393,17 +393,12 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         cut_rim = smoothstep(cut_cos - rim_w, cut_cos, align);
     }
     let t = g.params.z;
-    var local_night = g.params.y;
-    var twilight = 0.0;
-    var golden_hour = 0.0;
-    if (g.era_tint.w > 0.5) {
-        local_night = smoothstep(0.16, -0.16, sun_elev);
-        twilight = exp(-pow(sun_elev * 5.5, 2.0));
-        // A broad, smooth terminator window: no tint at full noon or deep
-        // night, and a gentle amber transition through dawn/dusk.
-        golden_hour = smoothstep(-0.12, 0.04, sun_elev)
-            * (1.0 - smoothstep(0.28, 0.42, sun_elev));
-    }
+    let local_night = smoothstep(0.16, -0.16, sun_elev);
+    let twilight = exp(-pow(sun_elev * 5.5, 2.0));
+    // A broad, smooth terminator window: no tint at full noon or deep
+    // night, and a gentle amber transition through dawn/dusk.
+    let golden_hour = smoothstep(-0.12, 0.04, sun_elev)
+        * (1.0 - smoothstep(0.28, 0.42, sun_elev));
 
     // M5 procedural micro-grain: ±6% value variation per sub-voxel texel —
     // grass gets blade texture, stone crisp mineral grain, ores sparkle.
@@ -567,6 +562,12 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         wcol = wcol + reflection_color * fres * (0.42 + 0.18 * (1.0 - local_night));
         let water_spec = ggx_specular(n2, v, sun, 0.18, 0.02);
         wcol = wcol + sun_col * water_spec * (1.0 - local_night) * 0.65;
+        // Grazing Sunsets draw a broken golden specular path across oceans.
+        let sun_path = pow(max(dot(reflect(-v, n2), sun), 0.0), 48.0);
+        let grazing_sun = 1.0 - smoothstep(0.08, 0.42, sun_elev);
+        let ripple_glint = 0.72 + 0.28 * sin(wv.x * 3.1 + wv.y * 2.3 + t * 1.7);
+        wcol = wcol + vec3<f32>(1.0, 0.62, 0.22) * sun_path
+            * grazing_sun * ripple_glint * (1.0 - local_night) * 1.65;
         // Two incommensurate, slowly interfering wave trains create sparse
         // sunlit caustic sparks without a repeating diagonal band pattern.
         let caustic_a = sin(wv.x * 2.3 + wv.y * 1.7 + t * 1.8)

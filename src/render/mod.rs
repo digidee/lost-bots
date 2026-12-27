@@ -12,7 +12,7 @@ pub mod post;
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable, cast_slice};
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
 use crate::gpu::Gpu;
@@ -24,6 +24,20 @@ use chunks::ChunkCache;
 use entities::{CUBE_INDICES, EInst};
 use globe::uv_sphere_mesh;
 use pipelines::ScenePipelines;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SunMode { Day, Sunset, Orbit }
+
+pub fn sun_direction(mode: SunMode, time_secs: f32) -> Vec3 {
+    match mode {
+        SunMode::Day => Vec3::new(0.45, 0.78, 0.42).normalize(),
+        SunMode::Sunset => Vec3::new(0.92, 0.16, 0.36).normalize(),
+        SunMode::Orbit => {
+            let angle = time_secs * 0.08;
+            Vec3::new(angle.cos() * 0.88, 0.25 + 0.55 * (angle * 0.5).sin(), angle.sin() * 0.88).normalize()
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -73,6 +87,7 @@ pub struct Renderer {
     post: post::PostFx,
     pub egui_renderer: egui_wgpu::Renderer,
     pub egui_ctx: egui::Context,
+    pub sun_mode: SunMode,
 }
 
 fn material_atlas_texel(sim: &GameSim, tile: TileCoord, discovered: bool) -> [u8; 4] {
@@ -169,7 +184,7 @@ impl Renderer {
         let chunk_cache = ChunkCache::new(&device);
         Self { device, queue, pipes, uniform_buf, shadow_view, fog_tex, chunk_cache,
             entity_vbuf, entity_ibuf, inst_buf, inst_bg, models_bg, model_lib, model_batches: Vec::new(), packed: Vec::new(),
-            globe_vbuf, globe_ibuf, globe_icount: indices.len() as u32, post, egui_renderer, egui_ctx }
+            globe_vbuf, globe_ibuf, globe_icount: indices.len() as u32, post, egui_renderer, egui_ctx, sun_mode: SunMode::Day }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -192,8 +207,9 @@ impl Renderer {
         let render_size = [size[0].saturating_mul(render_scale).max(1), size[1].saturating_mul(render_scale).max(1)];
         self.post.ensure(render_size);
         let aspect = size[0] as f32 / size[1].max(1) as f32;
-        let sun = cam.sun_dir();
+        let sun = sun_direction(self.sun_mode, sim.tick as f32 / 4.0);
         let eye = cam.eye();
+        let night = camera::smoothstepf(-0.16, 0.16, -cam.focus_dir.dot(sun));
         let cutaway = sim.level.world.cutaway_mode.is_active();
         let high_fade = 1.0 - camera::smoothstepf(260.0, 380.0, cam.dist);
         let halo_a = if cutaway { 0.0 } else { camera::smoothstepf(120.0, 230.0, cam.dist) * high_fade };
@@ -203,8 +219,8 @@ impl Renderer {
             [sim.level.world.cutaway_mode.shader_mode(), d.x, d.y, d.z]
         } else { [0.0; 4] };
         let uniforms = Uniforms {
-            view_proj: cam.view_proj(aspect), light_view_proj: cam.light_view_proj((cam.dist * 1.8).clamp(110.0, 220.0)),
-            sun_dir: [sun.x, sun.y, sun.z, 1.0], focus: { let p = cam.look_target(); [p.x, p.y, p.z, 1.0] }, params: [1.0, 0.0, sim.tick as f32 / 4.0, 0.0],
+            view_proj: cam.view_proj(aspect), light_view_proj: cam.light_view_proj((cam.dist * 1.8).clamp(110.0, 220.0), sun),
+            sun_dir: [sun.x, sun.y, sun.z, 1.0], focus: { let p = cam.look_target(); [p.x, p.y, p.z, 1.0] }, params: [1.0, night, sim.tick as f32 / 4.0, 0.0],
             curve, model_offset: [0.0, 0.0, 0.0, sim.level.world.theme as usize as f32], lights: [[0.0; 4]; 16], light_colors: [[0.0; 4]; 16],
             cam_pos: { let p = eye; [p.x, p.y, p.z, 1.0] }, era_tint: [1.0, 1.0, 1.0, 0.0],
         };
@@ -275,9 +291,8 @@ impl Renderer {
                 timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
             }).forget_lifetime();
             let theme = sim.level.world.theme as usize as f32;
-            self.post.draw_sky(&mut pass, cam.view_proj(aspect).inverse(), sim.tick as f32 / 4.0, 0.0, camera::space_alpha(cam.dist), sun, theme);
+            self.post.draw_sky(&mut pass, cam.view_proj(aspect).inverse(), sim.tick as f32 / 4.0, night, camera::space_alpha(cam.dist), sun, theme);
             if halo_a > 0.01 {
-                let night = camera::smoothstepf(-0.16, 0.16, -cam.focus_dir.dot(sun));
                 let halo = HaloUniforms {
                     view_proj: cam.view_proj(aspect),
                     center: [0.0, 0.0, 0.0, PLANET_R * 1.06],
@@ -409,6 +424,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sun_modes_are_unit_length_and_orbit_is_continuous() {
+        for mode in [SunMode::Day, SunMode::Sunset, SunMode::Orbit] {
+            for time_secs in [0.0, 0.1, 1.0, 25.0] {
+                assert!((sun_direction(mode, time_secs).length() - 1.0).abs() < 1e-5);
+            }
+        }
+        let a = sun_direction(SunMode::Orbit, 1.0);
+        let b = sun_direction(SunMode::Orbit, 1.1);
+        assert!((a - b).length() < 0.01);
+        assert!(a.dot(b) < 0.99999);
+    }
+
+    #[test]
     fn material_emissive_atlas_packing() {
         let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
         let tile = |u| TileCoord::new(Face::PosY, u, 1);
@@ -480,15 +508,17 @@ mod tests {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false,
         });
         let scenes = [
-            ("surface", 1u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE, false, 16u32),
-            ("globe", 1u32, crate::voxel::CutawayMode::Off, camera::PRESET_GLOBE, false, 16u32),
-            ("xray", 1u32, crate::voxel::CutawayMode::CoreXRay, camera::PRESET_SURFACE, false, 16u32),
-            ("volcanic", 4u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE, false, 16u32),
-            ("cryo", 3u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE, false, 16u32),
-            ("autosolve", 2u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE, true, 40u32),
-            ("closeup", 2u32, crate::voxel::CutawayMode::Off, 13.0, true, 40u32),
+            ("surface", 1u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE, false, 16u32, SunMode::Day),
+            ("globe", 1u32, crate::voxel::CutawayMode::Off, camera::PRESET_GLOBE, false, 16u32, SunMode::Day),
+            ("xray", 1u32, crate::voxel::CutawayMode::CoreXRay, camera::PRESET_SURFACE, false, 16u32, SunMode::Day),
+            ("volcanic", 4u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE, false, 16u32, SunMode::Day),
+            ("cryo", 3u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE, false, 16u32, SunMode::Day),
+            ("autosolve", 2u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE, true, 40u32, SunMode::Day),
+            ("closeup", 2u32, crate::voxel::CutawayMode::Off, 13.0, true, 40u32, SunMode::Day),
+            ("sunset", 2u32, crate::voxel::CutawayMode::Off, 20.0, true, 40u32, SunMode::Sunset),
         ];
-        for (name, planet, cutaway, dist, auto_solve, ticks) in scenes {
+        for (name, planet, cutaway, dist, auto_solve, ticks, sun_mode) in scenes {
+            renderer.sun_mode = sun_mode;
             let level = crate::voxel::r#gen::generate_level(planet, 42);
             let mut solver = auto_solve.then(|| crate::sim::solver::AutoSolver::new(&level));
             let mut camera = camera::OrbitCamera::default();
@@ -505,6 +535,7 @@ mod tests {
                 planet,
                 seed: 42,
                 cutaway: match cutaway { crate::voxel::CutawayMode::Off => "OFF", _ => "X-RAY" },
+                sun_mode,
                 scanner_text: ping.map(hud::scanner_text).unwrap_or_default(),
                 auto_solve,
                 auto_status: solver.as_ref().map(|solver| solver.status().to_string()).unwrap_or_default(),

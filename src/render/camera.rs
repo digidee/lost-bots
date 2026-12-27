@@ -79,11 +79,9 @@ impl OrbitCamera {
         directx::perspective(0.9, aspect, 0.5, 2400.0) * look_at_mat4(self.eye(), self.look_target(), self.focus_dir)
     }
 
-    pub fn sun_dir(&self) -> Vec3 { Vec3::new(0.45, 0.78, 0.42).normalize() }
-
-    pub fn light_view_proj(&self, extent: f32) -> Mat4 {
+    pub fn light_view_proj(&self, extent: f32, sun_dir: Vec3) -> Mat4 {
         let target = self.look_target();
-        let view = look_at_mat4(target + self.sun_dir() * extent * 1.6, target, self.focus_dir);
+        let view = look_at_mat4(target + sun_dir * extent * 1.6, target, self.focus_dir);
         directx::orthographic(-extent, extent, -extent, extent, 1.0, extent * 4.0) * view
     }
 

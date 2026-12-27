@@ -144,6 +144,13 @@ impl State {
                 }
             }
             HudAction::Cutaway => self.sim.level.world.cutaway_mode = self.sim.level.world.cutaway_mode.next(),
+            HudAction::CycleSunMode => {
+                self.renderer.sun_mode = match self.renderer.sun_mode {
+                    render::SunMode::Day => render::SunMode::Sunset,
+                    render::SunMode::Sunset => render::SunMode::Orbit,
+                    render::SunMode::Orbit => render::SunMode::Day,
+                };
+            }
             HudAction::Redirect(redirect) => {
                 self.hud.redirect = redirect;
                 self.sim.set_blocker_redirect(self.selected, redirect);
@@ -179,6 +186,7 @@ impl State {
             KeyCode::KeyP => self.action(HudAction::Scanner),
             KeyCode::KeyO => self.action(HudAction::ToggleAutoSolve),
             KeyCode::KeyT => self.action(HudAction::ToggleRoutePreview),
+            KeyCode::KeyL => self.action(HudAction::CycleSunMode),
             KeyCode::KeyF | KeyCode::Home => {
                 self.free_camera = true;
                 self.camera.zoom_preset(render::camera::PRESET_SURFACE);
@@ -373,6 +381,7 @@ impl ApplicationHandler for State {
                     self.hud.speed = self.config.speed;
                     self.hud.cutaway = match self.sim.level.world.cutaway_mode { crate::voxel::CutawayMode::Off => "OFF", crate::voxel::CutawayMode::Crust => "CRUST", crate::voxel::CutawayMode::Mantle => "MANTLE", crate::voxel::CutawayMode::CoreXRay => "X-RAY" };
                     self.hud.auto_solve = self.auto_solve;
+                    self.hud.sun_mode = self.renderer.sun_mode;
                     self.hud.difficulty = sim::Level::difficulty(self.config.planet);
                     let actions = render::hud::draw(ui, &self.sim, &mut self.hud);
                     for action in actions { self.action(action); }

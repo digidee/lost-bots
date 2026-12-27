@@ -228,11 +228,14 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     base = base + vec3<f32>(0.20, 0.075, 0.035) * pow(sdh, 4.0) * golden_hour * (1.0 - smoothstep(-0.05, 0.42, up));
     base = mix(base, vec3<f32>(0.07, 0.12, 0.28), golden_hour * band2 * 0.12);
     let sd = max(dot(dir, sun), 0.0);
+    // A bounded HDR disc with a tight Mie limb and broader warm in-scatter.
     let sun_disc = smoothstep(0.9992, 0.9997, sd);
-    let corona = pow(sd, 180.0) * 1.8 + pow(sd, 16.0) * 0.12;
+    let mie_limb = pow(sd, 900.0) * 2.6 + pow(sd, 64.0) * 0.34;
+    let warm_scatter = pow(sd, 10.0) * 0.055;
+    let low_sun = 1.0 - smoothstep(0.12, 0.50, sun.y);
     let sunset_band = pow(sdh, 10.0) * (1.0 - smoothstep(-0.08, 0.32, up));
-    let solar = vec3<f32>(1.0, 0.86, 0.62) * (sun_disc * 8.0 + corona)
-        + vec3<f32>(1.0, 0.38, 0.12) * sunset_band * 0.22;
+    let solar = vec3<f32>(1.0, 0.84, 0.56) * (sun_disc * 9.0 + mie_limb + warm_scatter)
+        + vec3<f32>(1.0, 0.34, 0.10) * sunset_band * (0.22 + low_sun * 0.30);
     var day_col = base + solar;
     if up > 0.03 {
         let projected = dir.xz / max(up + 0.16, 0.18);

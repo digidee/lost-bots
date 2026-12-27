@@ -1,5 +1,6 @@
 //! Strictly ASCII immediate-mode HUD.
 
+use crate::render::SunMode;
 use crate::sim::{BotState, GameSim, GameStatus, Redirect, SkillKind};
 use egui::RichText;
 
@@ -9,6 +10,7 @@ pub enum HudAction {
     Skill(SkillKind),
     Scanner,
     Cutaway,
+    CycleSunMode,
     Redirect(Redirect),
     PrevPlanet,
     NextPlanet,
@@ -25,6 +27,7 @@ pub struct Hud {
     pub selected_id: u64,
     pub speed: f32,
     pub cutaway: &'static str,
+    pub sun_mode: SunMode,
     pub planet: u32,
     pub seed: u64,
     pub best_stars: u8,
@@ -36,7 +39,7 @@ pub struct Hud {
 
 impl Default for Hud {
     fn default() -> Self {
-        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, auto_status: String::new(), difficulty: "EASY" }
+        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", sun_mode: SunMode::Day, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, auto_status: String::new(), difficulty: "EASY" }
     }
 }
 
@@ -59,6 +62,7 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
     let mut actions = Vec::new();
     egui::Panel::top("top-bar").show(ui, |ui| {
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             ui.label(RichText::new("LOST BOTS").strong());
             let seconds = sim.time_left_ticks() / 4;
             let out = sim.bots.iter().filter(|bot| matches!(bot.state, BotState::Splatted | BotState::LostToHazard)).count();
@@ -67,6 +71,8 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             button(ui, ">", HudAction::NextPlanet, &mut actions);
             button(ui, format!("[O] Auto:{}", if hud.auto_solve { "ON" } else { "OFF" }), HudAction::ToggleAutoSolve, &mut actions);
             button(ui, format!("[T] Path:{}", if hud.show_route { "ON" } else { "OFF" }), HudAction::ToggleRoutePreview, &mut actions);
+            let sun_label = match hud.sun_mode { SunMode::Day => "DAY", SunMode::Sunset => "DUSK", SunMode::Orbit => "ORB" };
+            button(ui, format!("[L] {sun_label}"), HudAction::CycleSunMode, &mut actions);
             ui.label(format!("S:{}", hud.seed));
             button(ui, "Reroll", HudAction::NextSeed, &mut actions);
             if hud.best_stars > 0 { ui.label(format!("BEST {}", "*".repeat(hud.best_stars as usize))); }
