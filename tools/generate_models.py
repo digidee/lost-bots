@@ -394,30 +394,51 @@ def build_pod():
 
 
 def build_ship():
-    # Sleek delta fuselage with ion bells, a luminous visor, and three struts.
+    # Sleek delta fuselage with sculpted spine fins, fuel pods, ion bells, and gear.
     sphere('Tinted streamlined fuselage', (0, 0.01, 0.30), (0.115, 0.40, 0.105), P['body'])
     cone('Tapered nose', (0, -0.40, 0.30), 0.105, 0.012, 0.18, P['metal'],
          vertices=24, rot=(-math.pi / 2, 0, 0))
-    box('Glowing bridge visor', (0, -0.255, 0.365), (0.15, 0.055, 0.035), P['cyan'], 0.012,
-        rot=(0.18, 0, 0))
+    sphere('Wraparound IonCyan bridge canopy', (0, -0.235, 0.365), (0.108, 0.145, 0.047), P['cyan'])
+    box('Canopy graphite lower seal', (0, -0.235, 0.337), (0.15, 0.22, 0.018), P['dark'], 0.008)
+    for y, height in ((-0.055, 0.085), (0.075, 0.105), (0.205, 0.075)):
+        verts = [(-0.012, y - 0.055, 0.385), (-0.012, y + 0.055, 0.385),
+                 (-0.012, y + 0.025, 0.385 + height),
+                 (0.012, y - 0.055, 0.385), (0.012, y + 0.055, 0.385),
+                 (0.012, y + 0.025, 0.385 + height)]
+        mesh_obj('Sculpted dorsal spine fin', verts,
+                 [(0, 1, 2), (5, 4, 3), (0, 3, 4, 1), (1, 4, 5, 2), (2, 5, 3, 0)],
+                 P['metal'], 0.005)
     for s in (-1, 1):
         wing = [(s * 0.07, 0.12, 0.25), (s * 0.32, 0.30, 0.14),
                 (s * 0.18, -0.19, 0.22), (s * 0.07, -0.30, 0.25)]
         mesh_obj('Swept wing', wing, [(0, 1, 2, 3)], P['metal'], 0.012)
         box('Wingtip navigation', (s * 0.30, 0.28, 0.15), (0.035, 0.10, 0.025),
             P['cyan'] if s < 0 else P['amber'], 0.007)
+        cyl('Twin side fuel pod', (s * 0.175, 0.055, 0.235), 0.052, 0.29, P['body'],
+            vertices=24, rot=(math.pi / 2, 0, 0))
+        for y in (-0.055, 0.165):
+            torus('Titanium fuel pod clamp', (s * 0.175, y, 0.235), 0.053, 0.010, P['metal'],
+                  rot=(math.pi / 2, 0, 0))
+        rod('Fuel pod titanium mount', (s * 0.09, 0.04, 0.27), (s * 0.175, 0.04, 0.235),
+            0.018, P['metal'])
         cyl('Engine nacelle', (s * 0.115, 0.29, 0.27), 0.061, 0.22, P['dark'],
             rot=(math.pi / 2, 0, 0))
         cone('Ion engine bell', (s * 0.115, 0.405, 0.27), 0.078, 0.047, 0.14, P['metal'],
              rot=(math.pi / 2, 0, 0))
         torus('IonCyan engine lip', (s * 0.115, 0.478, 0.27), 0.061, 0.012, P['cyan'],
               rot=(math.pi / 2, 0, 0))
-        cyl('IonCyan exhaust', (s * 0.115, 0.479, 0.27), 0.044, 0.009, P['cyan'],
+        cyl('Recessed IonCyan thruster core', (s * 0.115, 0.466, 0.27), 0.044, 0.009, P['cyan'],
             rot=(math.pi / 2, 0, 0))
+        cone('Glowing plasma exhaust cone', (s * 0.115, 0.565, 0.27), 0.038, 0.004, 0.17, P['cyan'],
+             vertices=24, rot=(-math.pi / 2, 0, 0))
     box('Dorsal stripe', (0, 0.07, 0.405), (0.022, 0.25, 0.012), P['light'], 0.003)
-    leg(0, (0, -0.24, 0.25), (0, -0.34, 0.025), 0.025)
-    leg(-1, (-0.10, 0.18, 0.24), (-0.24, 0.24, 0.025), 0.025)
-    leg(1, (0.10, 0.18, 0.24), (0.24, 0.24, 0.025), 0.025)
+    for hip, knee, foot in (((0, -0.24, 0.25), (0, -0.30, 0.12), (0, -0.34, 0.035)),
+                            ((-0.10, 0.18, 0.24), (-0.19, 0.27, 0.12), (-0.24, 0.24, 0.035)),
+                            ((0.10, 0.18, 0.24), (0.19, 0.27, 0.12), (0.24, 0.24, 0.035))):
+        rod('Articulated landing upper strut', hip, knee, 0.025, P['metal'])
+        sphere('Landing gear hinge', knee, (0.035,) * 3, P['dark'])
+        rod('Articulated landing lower strut', knee, foot, 0.022, P['metal'])
+        box('Titanium landing gear pad', foot, (0.09, 0.11, 0.035), P['metal'], 0.008)
 
 
 def build_ramp():
@@ -521,20 +542,35 @@ def build_geothermal():
 
 
 def build_portal_gate():
-    # Octagonal stargate chassis with a luminous aperture and paired pylons.
+    # Octagonal stargate with eight articulated locks and twin base stabilizers.
     for s in (-1, 1):
         box('Gate pylon foot', (s * 0.34, 0, 0.055), (0.24, 0.34, 0.11), P['dark'], 0.02)
         box('Gate base pylon', (s * 0.34, 0, 0.32), (0.17, 0.24, 0.58), P['metal'], 0.025)
         box('Pylon ion conduit', (s * 0.34, -0.13, 0.34), (0.035, 0.018, 0.38), P['cyan'], 0.005)
+        rod('Angled base stabilizer', (s * 0.30, 0.08, 0.20), (s * 0.53, 0.20, 0.045),
+            0.026, P['metal'])
+        sphere('Stabilizer articulation joint', (s * 0.30, 0.08, 0.20), (0.04,) * 3, P['dark'])
+        box('Titanium stabilizer foot', (s * 0.53, 0.20, 0.025), (0.16, 0.20, 0.05),
+            P['metal'], 0.01, rot=(0, s * 0.12, 0))
     ring('Octagonal graphite chassis', (0, 0, 0.72), 0.46, 0.32, 0.17, P['dark'],
          rot=(math.pi / 2, 0, 0))
     ring('Octagonal titanium face', (0, -0.105, 0.72), 0.44, 0.335, 0.055, P['metal'],
          rot=(math.pi / 2, 0, 0))
     ring('IonCyan energy ring', (0, -0.15, 0.72), 0.315, 0.275, 0.025, P['cyan'],
          rot=(math.pi / 2, 0, 0))
-    for a in (math.pi / 4, 3 * math.pi / 4, 5 * math.pi / 4, 7 * math.pi / 4):
-        box('Gate chassis fastener', (0.395 * math.cos(a), -0.14, 0.72 + 0.395 * math.sin(a)),
-            (0.035, 0.025, 0.035), P['light'], 0.005, rot=(0, 0, a))
+    torus('Crisp inner IonCyan plasma conduit', (0, -0.18, 0.72), 0.248, 0.016, P['cyan'],
+          rot=(math.pi / 2, 0, 0))
+    for i in range(8):
+        a = i * TAU / 8 + math.pi / 8
+        x, z = 0.405 * math.cos(a), 0.72 + 0.405 * math.sin(a)
+        sphere('Chevron lock articulation hinge', (x, -0.145, z), (0.032,) * 3, P['dark'])
+        box('Titanium chevron lock node', (x, -0.18, z), (0.105, 0.055, 0.07), P['metal'],
+            0.009, rot=(0, -a - math.pi / 2, 0))
+        for side in (-1, 1):
+            tx, tz = -math.sin(a) * side * 0.026, math.cos(a) * side * 0.026
+            box('SolarAmber chevron lock insert', (x + tx, -0.214, z + tz),
+                (0.075, 0.018, 0.022), P['amber'], 0.004,
+                rot=(0, -a - math.pi / 2 + side * 0.48, 0))
 
 
 def build_energy_gate():

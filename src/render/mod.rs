@@ -583,15 +583,21 @@ mod tests {
             ("closeup", 2u32, crate::voxel::CutawayMode::Off, 13.0, true, 40u32, SunMode::Day),
             ("sunset", 2u32, crate::voxel::CutawayMode::Off, 20.0, true, 40u32, SunMode::Sunset),
             ("volcanic_globe", 4u32, crate::voxel::CutawayMode::Off, camera::PRESET_GLOBE, false, 16u32, SunMode::Day),
+            ("starship", 2u32, crate::voxel::CutawayMode::Off, 12.0, false, 40u32, SunMode::Day),
         ];
         for (name, planet, cutaway, dist, auto_solve, ticks, sun_mode) in scenes {
             renderer.sun_mode = sun_mode;
             let level = crate::voxel::r#gen::generate_level(planet, 42);
             let mut solver = auto_solve.then(|| crate::sim::solver::AutoSolver::new(&level));
             let mut camera = camera::OrbitCamera::default();
-            camera.set_focus_dir(crate::voxel::tile_normal(level.pod_tile));
+            let focus_tile = if name == "starship" { level.ship_tile } else { level.pod_tile };
+            camera.set_focus_dir(crate::voxel::tile_normal(focus_tile));
             camera.dist = dist;
             let mut sim = GameSim::new(level);
+            if name == "starship" {
+                sim.level.revealed.insert(sim.level.ship_tile);
+                sim.status = crate::sim::GameStatus::Won;
+            }
             for _ in 0..ticks {
                 if let Some(solver) = &mut solver { solver.step(&mut sim); }
                 sim.tick();
@@ -632,7 +638,9 @@ mod tests {
             } else {
                 Vec::new()
             };
-            renderer.render(&mut sim, &route_preview, &camera, &blocker_redirects, until, 0, 0.5, &view, [w, h], Some((jobs, desc)));
+            let frame_alpha = if name == "starship" { 0.25 } else { 0.5 };
+            renderer.render(&mut sim, &route_preview, &camera, &blocker_redirects, until, 0, frame_alpha, &view, [w, h],
+                if name == "starship" { None } else { Some((jobs, desc)) });
             let mut enc = gpu.device.create_command_encoder(&Default::default());
             enc.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo { texture: &target, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },

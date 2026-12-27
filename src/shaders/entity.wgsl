@@ -362,6 +362,8 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let kd = (vec3<f32>(1.0) - view_fresnel) * (1.0 - metallic);
     var col = base_col * kd * (amb + sun_col * ndl * sun_i);
     col = col + sun_col * ggx_specular(n, view_dir, sun, roughness, f0) * sun_i;
+    let clearcoat = ggx_specular(n, view_dir, sun, 0.14, vec3<f32>(0.04));
+    col = col + clearcoat * sun_col * (0.28 * (1.0 - roughness)) * sun_i;
 
     let reflection_dir = reflect(-view_dir, n);
     let reflection_sky = mix(
@@ -390,6 +392,8 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let rim_color = mix(vec3<f32>(0.16, 0.28, 0.52), rim_sun, rim_mod);
     let rim_strength = 0.16 + 0.06 * rim_mod;
     col = col + rim_color * fresnel * rim_strength;
+    let crisp_rim = pow(1.0 - max(dot(n, view_dir), 0.0), 3.2);
+    col = col + crisp_rim * sun_col * 0.22 * (1.0 - local_night);
     let up_dot = dot(n, up);
     let sky_ground = mix(
         vec3<f32>(0.10, 0.075, 0.055),
