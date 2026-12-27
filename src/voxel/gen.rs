@@ -56,19 +56,19 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
         world.set_height(tile, 7);
         world.overlay.remove(&tile);
     }
-    let gap = route[length / 4];
+    let gap = route[(length / 3).max(8).min(length - 4)];
     world.set_height(gap, 4);
     world.overlay.insert(gap, Block::Water);
-    let wall = route[length / 2];
+    let wall = route[(length / 2).max(11).min(length - 3)];
     world.set_height(wall, 10);
-    let drop = route[(length * 3) / 4];
+    let drop = route[((length * 3) / 4).min(length - 2)];
     world.set_height(drop, 3);
 
     let trap_count = rng.range(2, 4) as usize;
     let mut traps = HashMap::new();
     let mut trap_tiles = HashSet::new();
     while traps.len() < trap_count {
-        let index = rng.range(2, (length - 2) as u64) as usize;
+        let index = rng.range(7, (length - 2) as u64) as usize;
         let tile = route[index];
         if trap_tiles.insert(tile) {
             traps.insert(
@@ -106,9 +106,9 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
         pod_tile: route[0],
         ship_tile: *route.last().unwrap(),
         initial_direction: EAST,
-        time_limit_ticks: 120 * 4,
-        quota: 3,
-        drop_count: 7,
+        time_limit_ticks: 180 * 4,
+        quota: 6,
+        drop_count: 16,
         skill_charges,
         scanner_charges: 5,
         traps,

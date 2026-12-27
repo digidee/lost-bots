@@ -56,6 +56,7 @@ struct State {
     audio: Option<Audio>,
     config: Config,
     egui_input: egui::RawInput,
+    last_cursor_pos: egui::Pos2,
     redirects: std::collections::HashMap<u64, Redirect>,
     selected: u64,
     scanner_until: u32,
@@ -89,16 +90,21 @@ impl State {
         camera.set_focus_dir(voxel::tile_normal(level.pod_tile));
         Self { window, gpu, renderer, sim: GameSim::new(level), camera, hud: Hud::default(), audio: Audio::new(), config,
             redirects: Default::default(), selected: 0, scanner_until: 0, accumulator: 0.0, previous: Instant::now(), egui_input: Default::default(),
-            drag: None, keys: Default::default(), status_sounded: false, last_saved: 0, last_spawned: 1, last_dead: 0 }
+            last_cursor_pos: egui::Pos2::ZERO, drag: None, keys: Default::default(), status_sounded: false, last_saved: 0, last_spawned: 1, last_dead: 0 }
     }
 
     fn reset(&mut self, next: bool) {
         if next { self.config.planet = self.config.planet.saturating_add(1).max(1); }
-        self.sim = GameSim::new(generate_level(self.config.planet, self.config.seed));
+        let level = generate_level(self.config.planet, self.config.seed);
+        self.camera.set_focus_dir(voxel::tile_normal(level.pod_tile));
+        self.sim = GameSim::new(level);
         self.redirects.clear();
         self.selected = 0;
         self.scanner_until = 0;
+        self.hud.scanner_text.clear();
         self.accumulator = 0.0;
+        self.previous = Instant::now();
+        self.status_sounded = false;
         self.last_saved = 0;
         self.last_spawned = 1;
         self.last_dead = 0;
@@ -139,7 +145,7 @@ impl State {
                 let index = (key as u8 - KeyCode::Digit1 as u8) as usize;
                 if let Some(skill) = SkillKind::ALL.get(index) { self.action(HudAction::Skill(*skill)); }
             }
-            KeyCode::KeyS => self.action(HudAction::Scanner),
+            KeyCode::KeyP => self.action(HudAction::Scanner),
             KeyCode::KeyF | KeyCode::Home => {
                 self.camera.zoom_preset(render::camera::PRESET_SURFACE);
                 self.camera.glide_to_dir(self.sim.level.pod_tile.normal());
@@ -162,7 +168,7 @@ impl State {
             }
             KeyCode::Minus | KeyCode::NumpadSubtract => self.config.speed = 1.0,
             KeyCode::Equal | KeyCode::NumpadAdd => self.config.speed = 10.0,
-            KeyCode::Space => self.config.speed = 0.0,
+            KeyCode::Space => self.config.speed = if self.config.speed > 0.0 { 0.0 } else { 1.0 },
             KeyCode::KeyG => self.camera.zoom_preset(render::camera::PRESET_GLOBE),
             _ => {}
         }
@@ -216,9 +222,13 @@ impl ApplicationHandler for State {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let scale = self.window.scale_factor() as f32;
         match &event {
-            WindowEvent::CursorMoved { position, .. } => self.egui_input.events.push(egui::Event::PointerMoved(egui::Pos2::new(position.x as f32 / scale, position.y as f32 / scale))),
+            WindowEvent::CursorMoved { position, .. } => {
+                let pos = egui::Pos2::new(position.x as f32 / scale, position.y as f32 / scale);
+                self.last_cursor_pos = pos;
+                self.egui_input.events.push(egui::Event::PointerMoved(pos));
+            }
             WindowEvent::MouseInput { state, button, .. } => self.egui_input.events.push(egui::Event::PointerButton {
-                pos: self.egui_input.events.iter().rev().find_map(|e| if let egui::Event::PointerMoved(p) = e { Some(*p) } else { None }).unwrap_or_default(),
+                pos: self.last_cursor_pos,
                 button: match button { MouseButton::Left => egui::PointerButton::Primary, MouseButton::Right => egui::PointerButton::Secondary, MouseButton::Middle => egui::PointerButton::Middle, MouseButton::Back => egui::PointerButton::Extra1, MouseButton::Forward => egui::PointerButton::Extra2, MouseButton::Other(_) => egui::PointerButton::Primary },
                 pressed: *state == ElementState::Pressed, modifiers: Default::default(),
             }),
@@ -243,14 +253,14 @@ impl ApplicationHandler for State {
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 if !self.renderer.egui_ctx.egui_wants_pointer_input() {
-                    let pointer = self.egui_input.events.iter().rev().find_map(|event| match event { egui::Event::PointerMoved(point) => Some(*point), _ => None }).unwrap_or_default();
-                    let position = winit::dpi::PhysicalPosition::new(pointer.x as f64 * self.window.scale_factor(), pointer.y as f64 * self.window.scale_factor());
+                    let position = winit::dpi::PhysicalPosition::new(self.last_cursor_pos.x as f64 * self.window.scale_factor(), self.last_cursor_pos.y as f64 * self.window.scale_factor());
                     if let Some(id) = self.pick_bot(position) {
-                        if id == self.selected && self.sim.bot(id).is_some_and(|bot| bot.skills.contains(&SkillKind::Blocker)) {
+                        self.selected = id;
+                        if self.sim.bot(id).is_some_and(|bot| bot.skills.contains(&SkillKind::Blocker)) {
                             let redirect = self.redirects.get(&id).copied().unwrap_or(self.hud.redirect).next();
                             self.action(HudAction::Redirect(redirect));
                         } else {
-                            self.selected = id;
+                            self.action(HudAction::Skill(self.hud.selected_skill));
                         }
                     }
                 }
