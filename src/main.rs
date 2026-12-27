@@ -8,7 +8,7 @@ mod voxel;
 
 use std::time::Instant;
 
-use audio::{Audio, Sound};
+use audio::{Audio, Sfx};
 use render::camera::OrbitCamera;
 use render::hud::{Hud, HudAction};
 use sim::{GameSim, GameStatus, Redirect, SkillKind, TICKS_PER_SECOND};
@@ -78,6 +78,10 @@ struct State {
     last_saved: usize,
     last_spawned: u64,
     last_dead: usize,
+    last_open_gates: usize,
+    last_traps: usize,
+    last_bombs: usize,
+    last_teleports: usize,
 }
 
 impl State {
@@ -99,10 +103,15 @@ impl State {
         let mut camera = OrbitCamera::default();
         camera.set_focus_dir(voxel::tile_normal(level.pod_tile));
         let sim = GameSim::new(level);
+        let last_open_gates = sim.level.gates.iter().filter(|gate| gate.open).count();
+        let last_traps = sim.level.traps.len();
+        let last_bombs = sim.bots.iter().filter(|bot| bot.bomb_ticks.is_some()).count();
+        let last_teleports = sim.teleports_used;
         let solver = sim::solver::AutoSolver::new(&sim.level);
         Self { window, gpu, renderer, sim, solver, auto_solve: true, free_camera: false, camera, hud: Hud::default(), progress: sim::Progress::load(), audio: Audio::new(), config,
             redirects: Default::default(), selected: 0, scanner_until: 0, accumulator: 0.0, previous: Instant::now(), egui_input: Default::default(),
-            last_cursor_pos: egui::Pos2::ZERO, drag: None, lmb_press: None, lmb_dragged: false, keys: Default::default(), status_sounded: false, last_saved: 0, last_spawned: 1, last_dead: 0 }
+            last_cursor_pos: egui::Pos2::ZERO, drag: None, lmb_press: None, lmb_dragged: false, keys: Default::default(), status_sounded: false, last_saved: 0, last_spawned: 1, last_dead: 0,
+            last_open_gates, last_traps, last_bombs, last_teleports }
     }
 
     fn reset(&mut self, next: bool) {
@@ -125,6 +134,10 @@ impl State {
         self.last_saved = 0;
         self.last_spawned = 1;
         self.last_dead = 0;
+        self.last_open_gates = self.sim.level.gates.iter().filter(|gate| gate.open).count();
+        self.last_traps = self.sim.level.traps.len();
+        self.last_bombs = self.sim.bots.iter().filter(|bot| bot.bomb_ticks.is_some()).count();
+        self.last_teleports = self.sim.teleports_used;
     }
 
     fn action(&mut self, action: HudAction) {
@@ -133,14 +146,14 @@ impl State {
             HudAction::Skill(skill) => {
                 if self.sim.assign_skill(self.selected, skill) {
                     self.hud.selected_skill = skill;
-                    self.sound(if matches!(skill, SkillKind::Blocker) { Sound::Block } else if matches!(skill, SkillKind::Digger) { Sound::Dig } else if skill == SkillKind::Builder { Sound::Build } else if skill == SkillKind::Basher { Sound::Bash } else { Sound::Skill });
+                    self.sound(if matches!(skill, SkillKind::Blocker) { Sfx::Block } else if matches!(skill, SkillKind::Digger) { Sfx::Dig } else if skill == SkillKind::Builder { Sfx::Build } else if skill == SkillKind::Basher { Sfx::Bash } else { Sfx::Skill });
                 }
             }
             HudAction::Scanner => {
                 if let Some(ping) = self.sim.ping() {
                     self.scanner_until = self.sim.tick + render::entities::SCANNER_DURATION_TICKS;
                     self.hud.scanner_text = render::hud::scanner_text(ping);
-                    self.sound(Sound::Scanner);
+                    self.sound(Sfx::Scanner);
                 }
             }
             HudAction::Cutaway => self.sim.level.world.cutaway_mode = self.sim.level.world.cutaway_mode.next(),
@@ -150,6 +163,7 @@ impl State {
                     render::SunMode::Sunset => render::SunMode::Orbit,
                     render::SunMode::Orbit => render::SunMode::Day,
                 };
+                self.sound(Sfx::AutoToggle);
             }
             HudAction::Redirect(redirect) => {
                 self.hud.redirect = redirect;
@@ -173,12 +187,16 @@ impl State {
                 }
                 self.camera.set_cinematic(self.auto_solve);
                 self.free_camera = false;
+                self.sound(Sfx::AutoToggle);
             }
-            HudAction::ToggleRoutePreview => self.hud.show_route = !self.hud.show_route,
+            HudAction::ToggleRoutePreview => {
+                self.hud.show_route = !self.hud.show_route;
+                self.sound(Sfx::AutoToggle);
+            }
         }
     }
 
-    fn sound(&self, sound: Sound) { if let Some(audio) = &self.audio { audio.play(sound); } }
+    fn sound(&self, sound: Sfx) { if let Some(audio) = &self.audio { audio.play(sound); } }
 
     fn key(&mut self, key: KeyCode) {
         match key {
@@ -264,19 +282,35 @@ impl State {
                 && let Some(msg) = self.solver.step(&mut self.sim)
             {
                 self.hud.auto_status = msg;
-                self.sound(Sound::Skill);
+                self.sound(Sfx::Skill);
             }
             self.sim.tick();
         }
-        if self.sim.spawned > self.last_spawned { self.sound(Sound::Deploy); self.last_spawned = self.sim.spawned; }
-        if self.sim.saved > self.last_saved { self.sound(Sound::Rescue); self.last_saved = self.sim.saved; }
+        let open_gates = self.sim.level.gates.iter().filter(|gate| gate.open).count();
+        if open_gates > self.last_open_gates {
+            self.sound(Sfx::GateOpen);
+        }
+        self.last_open_gates = open_gates;
+        let traps = self.sim.level.traps.len();
+        let bombs = self.sim.bots.iter().filter(|bot| bot.bomb_ticks.is_some()).count();
+        if traps < self.last_traps || bombs < self.last_bombs {
+            self.sound(Sfx::BombDetonate);
+        }
+        self.last_traps = traps;
+        self.last_bombs = bombs;
+        if self.sim.teleports_used > self.last_teleports {
+            self.sound(Sfx::Teleport);
+        }
+        self.last_teleports = self.sim.teleports_used;
+        if self.sim.spawned > self.last_spawned { self.sound(Sfx::Deploy); self.last_spawned = self.sim.spawned; }
+        if self.sim.saved > self.last_saved { self.sound(Sfx::Rescue); self.last_saved = self.sim.saved; }
         let dead = self.sim.bots.iter().filter(|b| !b.alive()).count();
-        if dead > self.last_dead { self.sound(Sound::Hazard); self.last_dead = dead; }
+        if dead > self.last_dead { self.sound(Sfx::Hazard); self.last_dead = dead; }
         if !self.status_sounded && self.sim.status != GameStatus::Running {
             if self.sim.status == GameStatus::Won {
                 self.progress.record_win(self.config.planet, self.sim.victory_stars(), self.sim.saved);
             }
-            self.sound(if self.sim.status == GameStatus::Won { Sound::Win } else { Sound::Loss });
+            self.sound(if self.sim.status == GameStatus::Won { Sfx::Win } else { Sfx::Loss });
             self.status_sounded = true;
         }
         self.window.request_redraw();

@@ -336,6 +336,7 @@ pub struct GameSim {
     pub bots: Vec<Bot>,
     pub tick: u32,
     pub spawned: u64,
+    pub teleports_used: usize,
     pub saved: usize,
     pub status: GameStatus,
     pub loss_reason: Option<String>,
@@ -351,6 +352,7 @@ impl GameSim {
             bots: Vec::new(),
             tick: 0,
             spawned: 0,
+            teleports_used: 0,
             saved: 0,
             status: GameStatus::Running,
             loss_reason: None,
@@ -722,6 +724,7 @@ impl GameSim {
         if bot.depth == 0
             && let Some((_, exit)) = self.level.teleporters.iter().find(|(entry, _)| *entry == next)
         {
+            self.teleports_used += 1;
             bot.tile = *exit;
             bot.prev_tile = *exit;
             bot.elev = self.level.world.height(*exit);

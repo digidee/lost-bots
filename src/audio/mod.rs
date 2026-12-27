@@ -4,8 +4,11 @@ use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
-#[derive(Clone, Copy, Debug)]
-pub enum Sound {
+const SAMPLE_RATE: f32 = 48_000.0;
+const TAU: f32 = std::f32::consts::TAU;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sfx {
     Deploy,
     Skill,
     Block,
@@ -17,20 +20,113 @@ pub enum Sound {
     Hazard,
     Win,
     Loss,
+    Teleport,
+    GateOpen,
+    BombDetonate,
+    AutoToggle,
 }
 
 struct Voice {
-    phase: f32,
-    age: f32,
-    duration: f32,
-    frequency: f32,
-    sweep: f32,
-    amplitude: f32,
+    samples: Vec<f32>,
+    cursor: usize,
 }
 
 pub struct Audio {
     _stream: cpal::Stream,
     voices: Arc<Mutex<Vec<Voice>>>,
+}
+
+fn envelope(t: f32) -> f32 {
+    if t <= 0.0 || t >= 1.0 {
+        return 0.0;
+    }
+    let attack = (t / 0.04).min(1.0);
+    let release = ((1.0 - t) / 0.30).min(1.0);
+    attack * attack * (3.0 - 2.0 * attack) * release * release * (3.0 - 2.0 * release)
+}
+
+fn sweep(duration: f32, start: f32, end: f32, amplitude: f32) -> Vec<f32> {
+    let count = (duration * SAMPLE_RATE).round() as usize;
+    let mut phase = 0.0;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            let frequency = start + (end - start) * t;
+            phase += frequency * TAU / SAMPLE_RATE;
+            (phase.sin() * amplitude * envelope(t)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+fn teleport() -> Vec<f32> {
+    let count = (0.48 * SAMPLE_RATE) as usize;
+    let mut phase = 0.0;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            let frequency = 320.0 + 960.0 * t;
+            phase += frequency * TAU / SAMPLE_RATE;
+            let fm = (phase * 2.01).sin() * 1.4;
+            let carrier = (phase + fm).sin();
+            let shimmer = (phase * 1.5 + t * 31.0).sin() * 0.22;
+            ((carrier + shimmer) * 0.24 * envelope(t)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+fn gate_open() -> Vec<f32> {
+    let count = (0.42 * SAMPLE_RATE) as usize;
+    let mut phase = 0.0;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            let frequency = if t < 0.5 { 523.0 } else { 784.0 };
+            phase += frequency * TAU / SAMPLE_RATE;
+            let note_t = if t < 0.5 { t * 2.0 } else { (t - 0.5) * 2.0 };
+            let note_envelope = (std::f32::consts::PI * note_t).sin().powi(2);
+            (phase.sin() * 0.26 * envelope(t) * note_envelope).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+fn bomb_detonate() -> Vec<f32> {
+    let count = (0.55 * SAMPLE_RATE) as usize;
+    let mut phase = 0.0;
+    let mut noise_state = 0x6d2b_79f5_u32;
+    let mut filtered_noise = 0.0;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            let frequency = 140.0 - 102.0 * t;
+            phase += frequency * TAU / SAMPLE_RATE;
+            noise_state = noise_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let white_noise = (noise_state >> 8) as f32 / 16_777_216.0 - 1.0;
+            filtered_noise += (white_noise - filtered_noise) * 0.22;
+            let transient = filtered_noise * (-12.0 * t).exp() * 0.65;
+            ((phase.sin() * 0.72 + transient) * envelope(t)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+impl Sfx {
+    fn synthesize(self) -> Vec<f32> {
+        match self {
+            Self::Deploy => sweep(0.35, 90.0, 330.0, 0.25),
+            Self::Skill => sweep(0.12, 520.0, 700.0, 0.18),
+            Self::Block => sweep(0.09, 130.0, 100.0, 0.2),
+            Self::Dig => sweep(0.16, 75.0, 55.0, 0.2),
+            Self::Build | Self::Bash => sweep(0.12, 180.0, 260.0, 0.2),
+            Self::Scanner => sweep(0.5, 660.0, 1320.0, 0.18),
+            Self::Rescue => sweep(0.7, 660.0, 1540.0, 0.22),
+            Self::Hazard => sweep(0.25, 110.0, 30.0, 0.25),
+            Self::Win => sweep(1.0, 440.0, 1320.0, 0.25),
+            Self::Loss => sweep(0.8, 220.0, 60.0, 0.22),
+            Self::Teleport => teleport(),
+            Self::GateOpen => gate_open(),
+            Self::BombDetonate => bomb_detonate(),
+            Self::AutoToggle => sweep(0.060, 660.0, 880.0, 0.24),
+        }
+    }
 }
 
 impl Audio {
@@ -40,49 +136,90 @@ impl Audio {
         let config = device.default_output_config().ok()?.into();
         let voices = Arc::new(Mutex::new(Vec::<Voice>::new()));
         let target = Arc::clone(&voices);
-        let stream = device.build_output_stream(
-            config,
-            move |data: &mut [f32], _| {
-                let mut voices = match target.lock() { Ok(voices) => voices, Err(_) => return };
-                for sample in data {
-                    let mut value: f32 = 0.0;
-                    voices.retain_mut(|voice| {
-                        voice.age += 1.0 / 48000.0;
-                        if voice.age >= voice.duration { return false; }
-                        let t = voice.age / voice.duration;
-                        let frequency = voice.frequency + voice.sweep * t;
-                        voice.phase += frequency * std::f32::consts::TAU / 48000.0;
-                        value += voice.phase.sin() * voice.amplitude * (1.0 - t) * (1.0 - t);
-                        true
-                    });
-                    *sample = value.clamp(-0.8, 0.8);
-                }
-            },
-            |error| eprintln!("[audio] {error}"),
-            None,
-        ).ok()?;
+        let stream = device
+            .build_output_stream(
+                config,
+                move |data: &mut [f32], _| {
+                    let mut voices = match target.lock() {
+                        Ok(voices) => voices,
+                        Err(_) => return,
+                    };
+                    for sample in data {
+                        let mut value = 0.0;
+                        voices.retain_mut(|voice| {
+                            if voice.cursor >= voice.samples.len() {
+                                return false;
+                            }
+                            value += voice.samples[voice.cursor];
+                            voice.cursor += 1;
+                            true
+                        });
+                        *sample = value.clamp(-1.0, 1.0);
+                    }
+                },
+                |error| eprintln!("[audio] {error}"),
+                None,
+            )
+            .ok()?;
         stream.play().ok()?;
-        Some(Self { _stream: stream, voices })
+        Some(Self {
+            _stream: stream,
+            voices,
+        })
     }
 
-    pub fn play(&self, sound: Sound) {
-        let (frequency, sweep, duration, amplitude) = match sound {
-            Sound::Deploy => (90.0, 240.0, 0.35, 0.25),
-            Sound::Skill => (520.0, 180.0, 0.12, 0.18),
-            Sound::Block => (130.0, -30.0, 0.09, 0.2),
-            Sound::Dig => (75.0, -20.0, 0.16, 0.2),
-            Sound::Build | Sound::Bash => (180.0, 80.0, 0.12, 0.2),
-            Sound::Scanner => (660.0, 660.0, 0.5, 0.18),
-            Sound::Rescue => (660.0, 880.0, 0.7, 0.22),
-            Sound::Hazard => (110.0, -80.0, 0.25, 0.25),
-            Sound::Win => (440.0, 880.0, 1.0, 0.25),
-            Sound::Loss => (220.0, -160.0, 0.8, 0.22),
-        };
+    pub fn play(&self, sound: Sfx) {
         let Ok(mut voices) = self.voices.lock() else {
             return;
         };
         if voices.len() < 16 {
-            voices.push(Voice { phase: 0.0, age: 0.0, duration, frequency, sweep, amplitude });
+            voices.push(Voice {
+                samples: sound.synthesize(),
+                cursor: 0,
+            });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_sfx_is_finite_bounded_and_fades_cleanly() {
+        let all = [
+            Sfx::Deploy,
+            Sfx::Skill,
+            Sfx::Block,
+            Sfx::Dig,
+            Sfx::Build,
+            Sfx::Bash,
+            Sfx::Scanner,
+            Sfx::Rescue,
+            Sfx::Hazard,
+            Sfx::Win,
+            Sfx::Loss,
+            Sfx::Teleport,
+            Sfx::GateOpen,
+            Sfx::BombDetonate,
+            Sfx::AutoToggle,
+        ];
+        for sound in all {
+            let samples = sound.synthesize();
+            assert!(!samples.is_empty(), "{sound:?}");
+            assert!(
+                samples
+                    .iter()
+                    .all(|sample| sample.is_finite() && (-1.0..=1.0).contains(sample)),
+                "{sound:?}"
+            );
+            assert_eq!(samples.first(), Some(&0.0), "{sound:?} attack");
+            assert_eq!(samples.last(), Some(&0.0), "{sound:?} release");
+        }
+    }
+
+    #[test]
+    fn auto_toggle_is_a_sixty_millisecond_chirp() {
+        assert_eq!(Sfx::AutoToggle.synthesize().len(), 2_880);
     }
 }
