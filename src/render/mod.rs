@@ -254,6 +254,10 @@ impl Renderer {
         self.post.set_ray_tracing(enabled);
     }
 
+    pub fn reset_temporal_history(&mut self) {
+        self.post.reset_temporal_history();
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
@@ -505,6 +509,17 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renderer_reset_clears_temporal_history() {
+        let gpu = Gpu::headless();
+        let mut renderer = Renderer::new(&gpu);
+        renderer.post.set_temporal_history_for_test();
+
+        renderer.reset_temporal_history();
+
+        assert!(renderer.post.temporal_history_is_reset());
+    }
 
     #[test]
     fn entity_shader_uses_ring_shadows_and_spherical_ibl() {

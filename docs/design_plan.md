@@ -108,3 +108,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 51 adds biome-tinted fog-of-war mist for all five planets and a subtle animated cyan orbital-survey shimmer along the revealed frontier, with clean CoreXRay cutaways.
 - Milestone 52 adds skill-aware multi-policy Pareto refinement and a conservative FAST early exit, reducing `--bench 12 2` average skills from 4.17 to 4.00 while preserving 24/24 wins, 100.00% zero-casualty survival, and fast solve latency.
 - Milestone 53 adds all five biome-matched distance haze palettes with golden-hour blending and subtle deterministic cyan-white shooting-star streaks restricted to the cosmic night sky.
+- Milestone 54 resets temporal raytracing history on planet, seed, retry, lighting, and cutaway transitions, and adds a smooth strictly-ASCII EMA FPS readout to the bottom helper bar.

@@ -466,8 +466,23 @@ impl PostFx {
 
     pub fn set_ray_tracing(&mut self, enabled: bool) {
         self.ray.enabled = enabled;
+        self.reset_temporal_history();
+    }
+
+    pub fn reset_temporal_history(&mut self) {
         self.ray.prev_view_proj = None;
         self.ray.frame_index = 0;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn temporal_history_is_reset(&self) -> bool {
+        self.ray.prev_view_proj.is_none() && self.ray.frame_index == 0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_temporal_history_for_test(&mut self) {
+        self.ray.prev_view_proj = Some(Mat4::IDENTITY);
+        self.ray.frame_index = 9;
     }
 
     /// (Re)create HDR + half-res bloom targets when the size changes.

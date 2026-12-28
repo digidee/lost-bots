@@ -41,11 +41,12 @@ pub struct Hud {
     pub show_route: bool,
     pub auto_status: String,
     pub difficulty: &'static str,
+    pub fps: f32,
 }
 
 impl Default for Hud {
     fn default() -> Self {
-        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, hidden: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, auto_status: String::new(), difficulty: "EASY" }
+        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, hidden: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, auto_status: String::new(), difficulty: "EASY", fps: 0.0 }
     }
 }
 
@@ -68,6 +69,10 @@ fn victory_telemetry(sim: &GameSim, hud: &Hud) -> Vec<String> {
         lines.push(hud.auto_status.clone());
     }
     lines
+}
+
+fn fps_text(fps: f32) -> String {
+    if fps > 0.5 { format!("{:.0} FPS", fps.clamp(0.0, 1000.0)) } else { String::new() }
 }
 
 fn button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, action: HudAction, actions: &mut Vec<HudAction>) {
@@ -115,6 +120,10 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             button(ui, "[X] Cutaway", HudAction::Cutaway, &mut actions);
             button(ui, format!("[M] SFX:{}", if hud.muted { "OFF" } else { "ON" }), HudAction::ToggleMute, &mut actions);
             button(ui, "[H] Hide HUD", HudAction::ToggleHud, &mut actions);
+            let fps_label = fps_text(hud.fps);
+            if !fps_label.is_empty() {
+                ui.label(RichText::new(fps_label).color(egui::Color32::GRAY));
+            }
         });
         ui.horizontal_wrapped(|ui| {
             for (label, redirect) in [("Left", Redirect::Left), ("Right", Redirect::Right), ("Rev", Redirect::Reverse)] {
@@ -179,6 +188,16 @@ mod tests {
         assert!(lines[0].contains("TIME"));
         assert_eq!(lines[1], hud.auto_status);
         assert!(("*".repeat(sim.victory_stars() as usize)).is_ascii());
+    }
+
+    #[test]
+    fn fps_label_is_strictly_ascii_bounded_and_hidden_at_threshold() {
+        assert_eq!(fps_text(59.6), "60 FPS");
+        assert_eq!(fps_text(f32::INFINITY), "1000 FPS");
+        assert_eq!(fps_text(f32::NAN), "");
+        assert_eq!(fps_text(0.5), "");
+        assert!(fps_text(1000.0).len() <= 9);
+        assert!(include_str!("hud.rs").is_ascii());
     }
 
     #[test]

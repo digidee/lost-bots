@@ -115,6 +115,7 @@ impl State {
     }
 
     fn reset(&mut self, next: bool) {
+        self.renderer.reset_temporal_history();
         if next { self.config.planet = self.config.planet.saturating_add(1).max(1); }
         let level = generate_level(self.config.planet, self.config.seed);
         self.camera.set_focus_dir(voxel::tile_normal(level.pod_tile));
@@ -156,7 +157,10 @@ impl State {
                     self.sound(Sfx::Scanner);
                 }
             }
-            HudAction::Cutaway => self.sim.level.world.cutaway_mode = self.sim.level.world.cutaway_mode.next(),
+            HudAction::Cutaway => {
+                self.sim.level.world.cutaway_mode = self.sim.level.world.cutaway_mode.next();
+                self.renderer.reset_temporal_history();
+            }
             HudAction::ToggleMute => {
                 self.hud.muted = !self.hud.muted;
                 if let Some(audio) = &self.audio {
@@ -176,6 +180,7 @@ impl State {
                     render::SunMode::Sunset => render::SunMode::Orbit,
                     render::SunMode::Orbit => render::SunMode::Day,
                 };
+                self.renderer.reset_temporal_history();
                 self.sound(Sfx::AutoToggle);
             }
             HudAction::ToggleRayTracing => {
@@ -285,6 +290,8 @@ impl State {
         let now = Instant::now();
         let dt = (now - self.previous).as_secs_f32().min(0.1);
         self.previous = now;
+        let fps_dt = dt.clamp(0.001, 0.5);
+        self.hud.fps += 0.12 * (1.0 / fps_dt - self.hud.fps);
         self.camera.tick(dt);
         let pan = ((self.keys.contains(&KeyCode::KeyD)) as i32 - (self.keys.contains(&KeyCode::KeyA)) as i32,
             (self.keys.contains(&KeyCode::KeyW)) as i32 - (self.keys.contains(&KeyCode::KeyS)) as i32);
