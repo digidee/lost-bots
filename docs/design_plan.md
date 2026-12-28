@@ -112,3 +112,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 55 adds a biome-tinted procedural companion moon with crisp crater and mare detail, lowering its initial elevation so both orbital globe QA views keep the entire moon below the top HUD bar.
 - Milestone 56 adds a restrained biome-tinted sunlit lunar exosphere limb, analytic raytraced moon reflections, and a soft moon shadow across the Cassini rings.
 - Milestone 57 adds a smooth `[G]` globe/surface distance glide with saved surface zoom, immediate manual-zoom takeover, HUD hinting, and unit coverage.
+- Milestone 58 adds bounded one-bounce sunlit diffuse global illumination with HDR color bleeding from adjacent terrain into temporal raytracing.

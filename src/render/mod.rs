@@ -766,6 +766,10 @@ mod tests {
 
     #[test]
     fn raytrace_contact_shadows_submit_in_day_and_sunset() {
+        let shader = include_str!("../shaders/raytrace.wgsl");
+        assert!(shader.contains("diffuse_gi"));
+        assert!(shader.contains("reflection + emissive_gi + diffuse_gi"));
+
         let gpu = Gpu::headless();
         let mut renderer = Renderer::new(&gpu);
         let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
