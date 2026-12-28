@@ -144,3 +144,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 87 adds fog-safe wet-shoreline gloss and cool tint to revealed non-water terrain beside revealed ocean tiles, with bounded raytraced reflections and submission unit coverage.
 - Milestone 88 adds a strictly-ASCII early-exit CLI help banner covering every option, environment variable, and core shortcut, plus `[TAB]` bot-cycle toggle audio and smooth camera focus glides that preserve manual free-camera autonomy.
 - Milestone 89 adds IGN-jittered entity contact shadow taps gated by sun-horizon visibility, removing night-hemisphere contact shadows and avoiding unnecessary GPU work.
+- Milestone 90 adds a verified player and developer `README.md` covering the engine, visuals, assets, optimal AI, audio, CLI, visual QA, model regeneration, and exact controls; the 250-run benchmark remains 250/250 wins with zero casualties.

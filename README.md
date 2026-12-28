@@ -1,0 +1,56 @@
+# Lost Bots
+
+Lost Bots is a 3D spherical Lemmings-style puzzle game built in Rust with `wgpu` 30.0.2 and `egui`. It combines a cubed-sphere voxel engine, 20 Blender `.glb` hero models, hybrid screen-space/height-atlas raytracing, procedural CPAL audio, and a deterministic 4-policy optimal AI.
+
+## Highlights
+
+- **Raytracing & Visuals**: Half-res temporally reprojected raytracing (`[Y] RT:ON/OFF`) with 9-tap bilateral upsampling, IGN-jittered entity contact shadows, 6-tap RTAO, 1-bounce sunlit diffuse GI, colored emissive GI, and biome-synchronized sky/ring/3D-moon/wet-shoreline/rippled-ocean reflections. Includes 16 real-time dynamic GPU point lights and ACES filmic tonemapping with anamorphic bloom and anti-banding triangular dither. Five distinct biomes (Terran, Oceanic, Cryo, Volcanic, Arid) feature feathered atmospheres, Cryo polar aurora, volumetric orbital clouds, Keplerian Cassini planetary rings, and a 3D cratered companion moon with Rayleigh-refracted Blood-Moon lunar eclipses.
+- **Hero 3D Models**: 20/20 procedural Blender 5.3.1 `.glb` assets (226,170 vertices / 382,148 triangles) with lossless 16-bit PBR metallic/roughness packing and 7-pose GPU skeletal-style bot animation.
+- **Optimal AI (`AutoSolver`)**: Deterministic 4-policy Pareto solver (`FAST`, `SAFE`, `THRIFTY`, `MINIMAL`) achieving **250/250 wins, 10,850 bots saved, 0 casualties (100.00% survival), 87.16% avg time left, 3.57 avg skills** across `--bench 25 10`, with live `[O]` Auto-Solve, `[T]` route + gold skill-action beacons, and `replan_from_sim` adaptation after player edits.
+- **Procedural Audio**: Zero-asset CPAL voice bank with distinct skill signatures (`Build`, `Bash`, `Block`, `Climb`, `Float`, `Dig`), `Rescue` chime, 4-note `Win` fanfare, `Shutter`, and `[M]` mute toggle.
+
+## Quick Start & CLI
+
+```sh
+cargo run --release
+cargo run --release -- --help
+cargo run --release -- --bench 20 5
+LOST_BOTS_QA_DIR=/tmp/qa cargo test --release headless_visual_qa_dump_when_env_set -- --nocapture
+blender -b --python tools/generate_models.py -- --output assets/models
+```
+
+The visual QA command writes 14 native lossless PNG views across all 5 biomes. The model regeneration command requires Blender 5.3.1.
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--bench [PLANETS] [SEEDS]` | Run the headless optimal-AI benchmark |
+| `--planet <N>` | Select planet |
+| `--seed <N>` | Select seed |
+| `--speed <0.1\|1\|10>` | Set simulation speed |
+| `-h, --help` | Show this help |
+
+### Environment
+
+| Variable | Description |
+| --- | --- |
+| `LOST_BOTS_SUPERSAMPLE=1\|2` | Initial render supersampling scale |
+| `LOST_BOTS_QA_DIR=<dir>` | Headless 14-view PNG QA dump directory |
+| `LOST_BOTS_RAY_TRACING=0\|1` | Disable or enable ray tracing |
+
+## Controls
+
+| Key | Action |
+| --- | --- |
+| 1-8 | Select/Assign Skill (Blocker..Miner) |
+| O | Auto-Solve (FAST/SAFE/THRIFTY/MINIMAL) |
+| T | Toggle AI Route & Skill Beacons |
+| L | Solar Mode (Day / Dusk / Orbit) |
+| Y | Raytracing ON/OFF \| U: Supersample 2x/1x |
+| X | Cutaway / Core X-Ray \| P: Scanner Ping |
+| G | Globe/Surface Glide \| K: Auto-Orbit Turntable |
+| H | Hide/Show HUD (Photo Mode) \| F12: Save PNG |
+| M | Mute SFX \| [ / ]: Prev/Next Planet \| R: Retry |
+| F/C/V | Pod/Bot/Ship \| TAB: Next Bot \| Space: Pause |
+| [F1] | Controls |
