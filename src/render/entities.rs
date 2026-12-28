@@ -685,11 +685,14 @@ fn skill_preview_markers(
 fn biome_landmark_candidates(sim: &GameSim) -> Vec<(TileCoord, ModelId, Mat4, [f32; 3], f32)> {
     let world = &sim.level.world;
     let volcanic = world.theme == PlanetTheme::VolcanicIron;
-    if !volcanic && world.theme != PlanetTheme::Archipelago && world.theme != PlanetTheme::FrozenAlpine {
+    let arid = world.theme == PlanetTheme::AetherDesert;
+    if !volcanic && !arid && world.theme != PlanetTheme::Archipelago && world.theme != PlanetTheme::FrozenAlpine {
         return Vec::new();
     }
     let (id, tint, glow) = if volcanic {
         (ModelId::GeothermalVent, [1.0, 0.35, 0.05], 1.2)
+    } else if arid {
+        (ModelId::SolarObelisk, [1.0, 0.78, 0.22], 0.9)
     } else {
         (ModelId::TidalBeacon, [0.1, 0.75, 1.0], 0.6)
     };
@@ -698,7 +701,7 @@ fn biome_landmark_candidates(sim: &GameSim) -> Vec<(TileCoord, ModelId, Mat4, [f
         let hash = tile.u.wrapping_mul(73_856_093)
             ^ tile.v.wrapping_mul(19_349_663)
             ^ (tile.face as u32).wrapping_mul(83_492_791);
-        if !hash.is_multiple_of(37)
+        if !hash.is_multiple_of(if arid { 29 } else { 37 })
             || tile == sim.level.ship_tile
             || pod == tile
             || [(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().any(|(du, dv)| step_tile(tile, du, dv) == pod)
@@ -711,11 +714,21 @@ fn biome_landmark_candidates(sim: &GameSim) -> Vec<(TileCoord, ModelId, Mat4, [f
         {
             return false;
         }
-        [(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().any(|(du, dv)| {
+        let surface_valid = if arid {
+            matches!(world.surface_block(tile), Block::Sand | Block::Stone)
+        } else if volcanic {
+            world.surface_block(tile) == Block::Obsidian
+        } else {
+            true
+        };
+        if !surface_valid {
+            return false;
+        }
+        arid || [(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().any(|(du, dv)| {
             let adjacent = world.surface_block(step_tile(tile, du, dv));
             if volcanic { adjacent == Block::Lava }
             else { matches!(adjacent, Block::Water | Block::Ice) }
-        }) && (!volcanic || world.surface_block(tile) == Block::Obsidian)
+        })
     }).collect();
     candidates.sort_by_key(|tile| tile.index());
     candidates.into_iter().take(8)
@@ -737,6 +750,7 @@ pub fn revealed_landmark_lights(sim: &GameSim) -> Vec<(Vec3, [f32; 4], f32)> {
         let (lift, color, radius) = match id {
             ModelId::TidalBeacon => (0.85, [0.14, 0.92, 1.0, 1.25], 7.0),
             ModelId::GeothermalVent => (0.45, [1.0, 0.45, 0.12, 1.35], 7.5),
+            ModelId::SolarObelisk => (1.05, [1.0, 0.76, 0.24, 1.30], 7.5),
             _ => continue,
         };
         let position = tile.surface_pos(sim.level.world.height(tile)) + tile.normal() * lift;
@@ -770,6 +784,15 @@ fn biome_landmark_vfx(sim: &GameSim, time: f32) -> Vec<EInst> {
                     let scale = 0.045 * (1.0 - phase * 0.35);
                     let matrix = base * Mat4::from_translation(offset) * Mat4::from_scale(Vec3::splat(scale));
                     cube(matrix, [1.0, 0.52, 0.14], 2.6)
+                }));
+            }
+            ModelId::SolarObelisk => {
+                out.extend((0..2).map(|mote| {
+                    let angle = time * 1.15 + mote as f32 * std::f32::consts::PI;
+                    let matrix = base * Mat4::from_rotation_y(angle)
+                        * Mat4::from_translation(Vec3::new(0.26, 1.05, 0.0))
+                        * Mat4::from_scale(Vec3::splat(0.036));
+                    cube(matrix, [1.0, 0.82, 0.28], 3.0)
                 }));
             }
             _ => {}
@@ -1500,6 +1523,47 @@ mod tests {
         }
         let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
         assert!(biome_landmarks(&sim).is_empty());
+    }
+
+    #[test]
+    fn aether_desert_solar_obelisks_emit_vfx_and_warm_lights() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(5, 1));
+        let mut all = Vec::new();
+        for face in Face::ALL {
+            for u in 0..FACE_N {
+                for v in 0..FACE_N {
+                    all.push(TileCoord::new(face, u, v));
+                }
+            }
+        }
+        sim.level.revealed = all.iter().copied().collect();
+        let landmarks = biome_landmark_candidates(&sim);
+        assert!(!landmarks.is_empty());
+        assert!(landmarks.iter().all(|(_, id, _, tint, glow)|
+            *id == ModelId::SolarObelisk && *tint == [1.0, 0.78, 0.22] && *glow == 0.9));
+
+        let lights = revealed_landmark_lights(&sim);
+        assert_eq!(lights.len(), landmarks.len());
+        assert!(lights.iter().all(|(_, color, radius)|
+            *color == [1.0, 0.76, 0.24, 1.30] && *radius == 7.5));
+
+        let effects = biome_landmark_vfx(&sim, 0.25);
+        assert_eq!(effects.len(), landmarks.len() * 2);
+        assert!(effects.iter().all(|effect| effect.color == [1.0, 0.82, 0.28, 3.0]));
+        for ((_, _, base, _, _), motes) in landmarks.iter().zip(effects.as_chunks::<2>().0) {
+            for mote in motes {
+                let local = (base.inverse() * mote.model).w_axis.truncate();
+                assert!((local.y - 1.05).abs() < 1e-4);
+                assert!(((local.x * local.x + local.z * local.z).sqrt() - 0.26).abs() < 1e-4);
+            }
+        }
+        assert!(effects.iter().zip(biome_landmark_vfx(&sim, 1.25))
+            .any(|(a, b)| a.model != b.model));
+
+        sim.level.revealed.clear();
+        assert!(biome_landmark_candidates(&sim).is_empty());
+        assert!(revealed_landmark_lights(&sim).is_empty());
+        assert!(biome_landmark_vfx(&sim, 0.25).is_empty());
     }
 
     #[test]

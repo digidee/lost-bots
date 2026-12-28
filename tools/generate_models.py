@@ -1,4 +1,4 @@
-"""Deterministically build the twenty Lost Bots GLB assets in Blender.
+"""Deterministically build the twenty-one Lost Bots GLB assets in Blender.
 
 Usage:
     blender -b --python tools/generate_models.py -- --output assets/models
@@ -24,6 +24,7 @@ MODELS = {
     "bot_floater.glb", "bot_bomber.glb", "launchpad.glb", "starship_s4.glb",
     "ramp_wedge.glb", "bridge_deck.glb", "tunnel_arch.glb",
     "landmark_tidal_beacon.glb", "landmark_geothermal.glb",
+    "landmark_solar_obelisk.glb",
     "portal_gate.glb", "energy_gate.glb", "pressure_plate.glb",
     "hazard_trap.glb", "holo_arrow.glb",
 }
@@ -856,6 +857,72 @@ def build_geothermal():
     cyl('ThermalCoral vent throat', (0, 0, 1.15), 0.135, 0.055, P['coral'], vertices=32)
 
 
+def build_solar_obelisk():
+    # Arid solar obelisk: a stepped desert dais, amber energy spine, and crown.
+    cyl('Heavy stepped Graphite desert plinth', (0, 0, 0.09), 0.50, 0.18,
+        P['dark'], vertices=8, bevel=0.018)
+    ring('Graphite plinth upper step', (0, 0, 0.155), 0.45, 0.29, 0.055,
+         P['dark'], sides=8)
+    ring('Titanium rim cap', (0, 0, 0.19), 0.47, 0.31, 0.025,
+         P['metal'], sides=8)
+    for i in range(4):
+        a = i * TAU / 4 + math.pi / 4
+        radial = Vector((math.cos(a), math.sin(a), 0))
+        foot = radial * 0.42 + Vector((0, 0, 0.035))
+        shoulder = radial * 0.27 + Vector((0, 0, 0.34))
+        rod('Angled Titanium corner anchor pylon', foot, shoulder,
+            0.038, P['metal'], vertices=12)
+        box('Titanium anchor pylon foot', foot, (0.19, 0.13, 0.065),
+            P['metal'], 0.012, rot=(0, 0, a))
+        sphere('Obelisk anchor bearing', shoulder, (0.048,) * 3, P['dark'])
+
+    cone('Tapered Graphite obelisk shaft', (0, 0, 0.775), 0.26, 0.13, 1.15,
+         P['dark'], vertices=8, bevel=0.008)
+    for i in range(4):
+        a = i * TAU / 4 + math.pi / 8
+        radial0 = Vector((math.cos(a), math.sin(a), 0))
+        radial1 = radial0
+        start = radial0 * 0.254 + Vector((0, 0, 0.24))
+        end = radial1 * 0.14 + Vector((0, 0, 1.30))
+        rod('Recessed graphite energy channel', start, end,
+            0.022, P['dark'], vertices=8)
+        rod('SolarAmber vertical energy rib',
+            start + radial0 * 0.009, end + radial1 * 0.009,
+            0.010, P['amber'], vertices=8)
+    for z, radius in ((0.48, 0.228), (0.86, 0.185), (1.22, 0.145)):
+        ring('Titanium obelisk collar ring', (0, 0, z), radius + 0.025,
+             radius - 0.008, 0.035, P['metal'], sides=8)
+
+    cone('Obelisk crown lower socket', (0, 0, 1.40), 0.20, 0.15, 0.10,
+         P['dark'], vertices=8, bevel=0.008)
+    ring('Titanium crown socket rim', (0, 0, 1.44), 0.18, 0.12, 0.035,
+         P['metal'], sides=8)
+    for i in range(4):
+        a = i * TAU / 4
+        radial = Vector((math.cos(a), math.sin(a), 0))
+        points = [radial * 0.16 + Vector((0, 0, 1.43)),
+                  radial * 0.24 + Vector((0, 0, 1.59)),
+                  radial * 0.20 + Vector((0, 0, 1.77)),
+                  radial * 0.14 + Vector((0, 0, 1.85))]
+        for start, end in zip(points, points[1:]):
+            rod('Curved Titanium crown prong', start, end,
+                0.024, P['metal'], vertices=12)
+        for point in points[1:-1]:
+            sphere('Crown prong elbow', point, (0.032,) * 3, P['metal'])
+
+    verts = [(0, 0, 1.47)]
+    verts += [(0.12 * math.cos(i * TAU / 6),
+               0.12 * math.sin(i * TAU / 6), 1.60) for i in range(6)]
+    verts += [(0, 0, 1.74)]
+    faces = []
+    for i in range(6):
+        j = (i + 1) % 6
+        faces.extend([(0, 1 + j, 1 + i), (1 + i, 1 + j, 7)])
+    mesh_obj('Levitating faceted SolarAmber crystal core', verts, faces,
+             P['amber'], bevel=0.003)
+    torus('IonCyan inner crystal ring', (0, 0, 1.60), 0.145, 0.012, P['cyan'])
+
+
 def build_portal_gate():
     # Octagonal stargate with eight articulated locks and twin base stabilizers.
     for s in (-1, 1):
@@ -1041,6 +1108,7 @@ BUILDERS = {
     'tunnel_arch.glb': build_arch,
     'landmark_tidal_beacon.glb': build_beacon,
     'landmark_geothermal.glb': build_geothermal,
+    'landmark_solar_obelisk.glb': build_solar_obelisk,
     'portal_gate.glb': build_portal_gate,
     'energy_gate.glb': build_energy_gate,
     'pressure_plate.glb': build_pressure_plate,
