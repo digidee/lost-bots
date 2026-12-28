@@ -88,6 +88,7 @@ pub fn scanner_text(ping: crate::sim::ScannerPing) -> String {
     format!("PING: {} ({} tiles {})", if ping.warm { ping.band() } else { "COLD" }, ping.distance_tiles, bearing)
 }
 
+#[cfg(test)]
 fn victory_telemetry(sim: &GameSim, hud: &Hud) -> Vec<String> {
     let seconds = sim.time_left_ticks() / 4;
     let lost = sim.bots.iter().filter(|bot| matches!(bot.state, BotState::Splatted | BotState::LostToHazard)).count();
@@ -218,28 +219,116 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
         ui.label("LMB drag orbit / click bot  TAB next  F pod  C bot  V ship  G globe  K orbit  F12 shot  WASD pan  wheel zoom  F1 help");
     });
     if sim.status != GameStatus::Running {
-        let (title, color) = if sim.status == GameStatus::Won { ("PLANET CLEARED", egui::Color32::GREEN) } else { ("MISSION FAILED", egui::Color32::RED) };
+        let won = sim.status == GameStatus::Won;
+        let title = if won { "MISSION ACCOMPLISHED" } else { "MISSION FAILED" };
+        let accent = if won {
+            egui::Color32::from_rgb(72, 235, 160)
+        } else {
+            egui::Color32::from_rgb(245, 86, 86)
+        };
+        let frame = egui::Frame::window(&ui.ctx().global_style())
+            .fill(egui::Color32::from_rgba_unmultiplied(12, 18, 28, 238))
+            .stroke(egui::Stroke::new(1.5, accent))
+            .corner_radius(10.0)
+            .inner_margin(egui::Margin::symmetric(24, 18));
         egui::Window::new(title)
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
+            .frame(frame)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ui.ctx(), |ui| {
+                ui.set_min_width(340.0);
                 ui.vertical_centered(|ui| {
-                    ui.heading(RichText::new(title).color(color));
-                    if sim.status == GameStatus::Won {
-                        ui.heading(RichText::new("*".repeat(sim.victory_stars() as usize)).color(egui::Color32::YELLOW));
-                        for line in victory_telemetry(sim, hud) {
-                            ui.label(line);
+                    ui.label(
+                        RichText::new(format!("PLANET #{}  |  {}  |  {}", hud.planet, sim.level.world.theme.name().to_uppercase(), hud.difficulty))
+                            .monospace()
+                            .size(11.0)
+                            .color(egui::Color32::from_rgb(150, 175, 200)),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(title).size(24.0).strong().color(accent));
+                    ui.add_space(6.0);
+                    if won {
+                        let stars = sim.victory_stars() as usize;
+                        ui.horizontal(|ui| {
+                            ui.add_space(86.0);
+                            for idx in 0..3 {
+                                let earned = idx < stars;
+                                let star_col = if earned {
+                                    egui::Color32::from_rgb(255, 212, 72)
+                                } else {
+                                    egui::Color32::from_rgb(64, 74, 90)
+                                };
+                                ui.label(RichText::new(if earned { "[ * ]" } else { "[ . ]" }).monospace().size(18.0).strong().color(star_col));
+                            }
+                        });
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        let lost = sim.bots.iter().filter(|bot| matches!(bot.state, BotState::Splatted | BotState::LostToHazard)).count();
+                        let time_left_s = sim.time_left_ticks() / 4;
+                        let par = crate::sim::planet_par_skills(hud.planet);
+                        egui::Grid::new("victory-debrief-grid")
+                            .num_columns(2)
+                            .spacing([28.0, 6.0])
+                            .show(ui, |ui| {
+                                ui.label(RichText::new("RESCUED").monospace().color(egui::Color32::GRAY));
+                                ui.label(RichText::new(format!("{} / {} (quota)", sim.saved, sim.level.quota)).monospace().strong());
+                                ui.end_row();
+                                ui.label(RichText::new("CASUALTIES").monospace().color(egui::Color32::GRAY));
+                                let loss_col = if lost == 0 { egui::Color32::from_rgb(72, 235, 160) } else { egui::Color32::from_rgb(245, 160, 72) };
+                                ui.label(RichText::new(if lost == 0 { "0  [0-LOSS MEDAL]".to_string() } else { format!("{lost}") }).monospace().strong().color(loss_col));
+                                ui.end_row();
+                                ui.label(RichText::new("TIME REMAINING").monospace().color(egui::Color32::GRAY));
+                                ui.label(RichText::new(format!("{:02}:{:02}", time_left_s / 60, time_left_s % 60)).monospace().strong());
+                                ui.end_row();
+                                ui.label(RichText::new("SKILLS USED").monospace().color(egui::Color32::GRAY));
+                                let skills_used = sim.skills_used();
+                                let par_badge = if skills_used <= par {
+                                    format!("{skills_used} / {par} par  [PAR]")
+                                } else {
+                                    format!("{skills_used} / {par} par")
+                                };
+                                let par_col = if skills_used <= par { egui::Color32::from_rgb(100, 215, 255) } else { egui::Color32::WHITE };
+                                ui.label(RichText::new(par_badge).monospace().strong().color(par_col));
+                                ui.end_row();
+                            });
+                        if hud.auto_solve && !hud.auto_status.is_empty() {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(&hud.auto_status).monospace().size(11.0).color(egui::Color32::from_rgb(150, 175, 200)));
                         }
                     } else {
-                        ui.label(format!("Saved {} of {} required", sim.saved, sim.level.quota));
+                        ui.separator();
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(format!("RESCUED {} OF {} REQUIRED", sim.saved, sim.level.quota)).monospace().strong());
                         if let Some(reason) = &sim.loss_reason {
-                            ui.label(reason);
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(reason).color(egui::Color32::from_rgb(255, 165, 140)));
                         }
                     }
+                    ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if sim.status == GameStatus::Won { button(ui, "Next Planet", HudAction::NextPlanet, &mut actions); }
-                        button(ui, "Retry", HudAction::Retry, &mut actions);
+                        if won {
+                            let next_btn = egui::Button::new(
+                                RichText::new("  NEXT PLANET >  ").strong().size(14.0).color(egui::Color32::from_rgb(10, 22, 18)),
+                            )
+                            .fill(accent)
+                            .corner_radius(6.0);
+                            if ui.add(next_btn).clicked() {
+                                actions.push(HudAction::NextPlanet);
+                            }
+                        }
+                        let retry_btn = egui::Button::new(RichText::new("  RETRY  ").strong().size(13.0))
+                            .corner_radius(6.0);
+                        if ui.add(retry_btn).clicked() {
+                            actions.push(HudAction::Retry);
+                        }
+                        let map_btn = egui::Button::new(RichText::new("  STAR-CHART  ").size(13.0))
+                            .corner_radius(6.0);
+                        if ui.add(map_btn).clicked() {
+                            actions.push(HudAction::ToggleStarChart);
+                        }
                     });
                 });
             });
