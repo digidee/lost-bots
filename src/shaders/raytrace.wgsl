@@ -76,6 +76,32 @@ fn terrain_radius(d: vec3<f32>) -> f32 {
     return 64.0 + textureLoad(height_tex, atlas_coord(d), 0).g * 255.0 * 0.85;
 }
 
+fn sample_ring_reflection(origin: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
+    let ring_n = normalize(vec3<f32>(-0.371572, 0.834565, 0.406737));
+    let denom = dot(ray, ring_n);
+    if abs(denom) <= 0.001 {
+        return vec3<f32>(0.0);
+    }
+    let t = -dot(origin, ring_n) / denom;
+    if t <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let hit = origin + ray * t;
+    let hr = length(hit);
+    if hr <= 92.0 || hr >= 148.0 {
+        return vec3<f32>(0.0);
+    }
+    let r = (hr - 92.0) / 56.0;
+    let edge = smoothstep(0.0, 0.08, r) * (1.0 - smoothstep(0.90, 1.0, r));
+    let cassini = 1.0 - smoothstep(0.61, 0.63, r) * (1.0 - smoothstep(0.66, 0.68, r));
+    let bands = 0.52 + 0.32 * sin(r * 46.0) + 0.16 * sin(r * 118.0);
+    let band_alpha = clamp(edge * cassini * bands, 0.0, 1.0);
+    let b = dot(hit, sun);
+    let axis_dist = length(hit - sun * b);
+    let shadow = select(1.0, smoothstep(63.2, 66.8, axis_dist), b < 0.0);
+    return vec3<f32>(0.75, 0.84, 0.96) * band_alpha * shadow * 0.28;
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let full_size = vec2<u32>(ru.params.xy);
@@ -178,14 +204,18 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let origin = p + n * 0.16;
     var hit = false;
     var hit_distance = 0.45;
+    var prev_distance = 0.0;
     for (var i = 0; i < 14; i = i + 1) {
         let distance = 0.45 * (pow(1.24, f32(i)) - 1.0) / 0.24;
         let q = origin + ray * distance;
         if length(q) < terrain_radius(q) {
+            let mid = 0.5 * (prev_distance + distance);
+            let mid_q = origin + ray * mid;
             hit = true;
-            hit_distance = distance;
+            hit_distance = select(0.5 * (mid + distance), mid, length(mid_q) < terrain_radius(mid_q));
             break;
         }
+        prev_distance = distance;
     }
     var reflection = tint * 0.012;
     if hit {
@@ -198,9 +228,17 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
         } else {
             reflection = tint * max(dot(ray, sun), 0.0) * 0.08;
         }
+    } else {
+        let daylight = smoothstep(-0.12, 0.32, dot(n, sun));
+        let sky_gradient = clamp(dot(ray, n), 0.0, 1.0);
+        let sky = mix(vec3<f32>(0.18, 0.34, 0.58), vec3<f32>(0.05, 0.11, 0.24), sky_gradient);
+        let skylight = sky * daylight * 0.10 + vec3<f32>(0.012) * (1.0 - daylight);
+        let sun_glint = vec3<f32>(1.0, 0.88, 0.68) * pow(max(dot(ray, sun), 0.0), 28.0) * daylight * 0.24;
+        reflection = (skylight + sun_glint + sample_ring_reflection(origin, ray, sun)) * tint;
     }
     let fresnel = 0.06 + 0.94 * pow(1.0 - max(dot(n, view_dir), 0.0), 5.0);
     reflection = reflection * gloss * mix(0.20, 0.85, fresnel);
+    reflection = clamp(reflection, vec3<f32>(0.0), vec3<f32>(0.55));
 
     var emissive_gi = vec3<f32>(0.0);
     for (var i = 0; i < 8; i = i + 1) {
