@@ -283,6 +283,13 @@ impl State {
                 self.camera.toggle_globe_view();
                 self.sound(Sfx::AutoToggle);
             }
+            KeyCode::KeyK => {
+                self.free_camera = true;
+                self.camera.toggle_auto_orbit();
+                self.scanner_until = self.sim.tick + render::entities::SCANNER_DURATION_TICKS;
+                self.hud.scanner_text = if self.camera.auto_orbit { "AUTO-ORBIT ON" } else { "AUTO-ORBIT OFF" }.to_string();
+                self.sound(Sfx::AutoToggle);
+            }
             _ => {}
         }
     }

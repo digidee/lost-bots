@@ -28,6 +28,7 @@ pub struct OrbitCamera {
     pub dist: f32,
     pub focus_target: Option<Vec3>,
     pub cinematic: bool,
+    pub auto_orbit: bool,
     cinematic_time: f32,
     target_dist: Option<f32>,
     saved_surface_dist: f32,
@@ -37,7 +38,7 @@ impl Default for OrbitCamera {
     fn default() -> Self {
         Self { focus_dir: Vec3::Y, north: Vec3::NEG_Z, east: Vec3::X,
             yaw: std::f32::consts::FRAC_PI_4, pitch: 50f32.to_radians(),
-            dist: PRESET_SURFACE, focus_target: None, cinematic: false, cinematic_time: 0.0,
+            dist: PRESET_SURFACE, focus_target: None, cinematic: false, auto_orbit: false, cinematic_time: 0.0,
             target_dist: None, saved_surface_dist: PRESET_SURFACE }
     }
 }
@@ -69,6 +70,11 @@ impl OrbitCamera {
         self.cinematic_time = 0.0;
     }
 
+    pub fn toggle_auto_orbit(&mut self) {
+        self.auto_orbit = !self.auto_orbit;
+        if self.auto_orbit { self.cinematic = false; }
+    }
+
     pub fn look_target(&self) -> Vec3 {
         self.focus_dir * GLIDE_R * (1.0 - smoothstepf(140.0, 240.0, self.dist))
     }
@@ -98,12 +104,14 @@ impl OrbitCamera {
 
     pub fn orbit(&mut self, dx: f32, dy: f32) {
         self.cinematic = false;
+        self.auto_orbit = false;
         self.yaw -= dx * 0.008;
         self.pitch = (self.pitch + dy * 0.008).clamp(22f32.to_radians(), 80f32.to_radians());
     }
 
     pub fn pan(&mut self, fwd: f32, right: f32, dt: f32) {
         self.cinematic = false;
+        self.auto_orbit = false;
         let movement = -(self.north * self.yaw.cos() + self.east * self.yaw.sin()) * fwd
             + (self.north * self.yaw.sin() - self.east * self.yaw.cos()) * right;
         if movement.length_squared() < 1e-12 { return; }
@@ -137,6 +145,8 @@ impl OrbitCamera {
             self.yaw += dt * 0.10;
             self.pitch += (33f32.to_radians() - self.pitch) * (1.0 - (-dt * 1.4).exp());
             self.dist += (16.0 - self.dist) * (1.0 - (-dt * 1.2).exp());
+        } else if self.auto_orbit {
+            self.yaw += dt * 0.14;
         }
         if let Some(target) = self.target_dist {
             self.dist += (target - self.dist) * (1.0 - (-dt * 6.0).exp());
@@ -198,6 +208,34 @@ mod tests {
         assert_eq!(camera.target_dist, None);
         camera.tick(1.0 / 60.0);
         assert_eq!(camera.dist, manual_dist);
+    }
+
+    #[test]
+    fn auto_orbit_rotates_smoothly_and_yields_to_manual_control() {
+        let mut camera = OrbitCamera { cinematic: true, ..OrbitCamera::default() };
+        camera.toggle_auto_orbit();
+        assert!(camera.auto_orbit);
+        assert!(!camera.cinematic);
+
+        let yaw = camera.yaw;
+        let dist = camera.dist;
+        let pitch = camera.pitch;
+        camera.tick(0.5);
+        assert!((camera.yaw - (yaw + 0.07)).abs() < 1e-5);
+        assert_eq!(camera.dist, dist);
+        assert_eq!(camera.pitch, pitch);
+
+        camera.zoom(50.0);
+        let zoomed_dist = camera.dist;
+        camera.tick(0.5);
+        assert!(camera.auto_orbit);
+        assert_eq!(camera.dist, zoomed_dist);
+
+        camera.orbit(1.0, 0.0);
+        assert!(!camera.auto_orbit);
+        camera.toggle_auto_orbit();
+        camera.pan(0.0, 0.0, 1.0 / 60.0);
+        assert!(!camera.auto_orbit);
     }
 
     #[test]
