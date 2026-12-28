@@ -1080,6 +1080,8 @@ mod tests {
         assert!(shader.contains("reflection + emissive_gi + diffuse_gi"));
         assert!(shader.contains("biome_ring_color"));
         assert!(shader.contains("biome_sky_horizon"));
+        assert!(shader.contains("refl_n"));
+        assert!(shader.contains("wave_a"));
 
         let gpu = Gpu::headless();
         let mut renderer = Renderer::new(&gpu);

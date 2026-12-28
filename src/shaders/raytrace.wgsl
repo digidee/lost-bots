@@ -248,7 +248,14 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     gloss = mix(gloss, 0.78, is_entity);
     tint = mix(tint, vec3<f32>(0.85, 0.90, 0.96), is_entity);
 
-    var ray = reflect(-view_dir, n);
+    var refl_n = n;
+    if mat_class > 0.20 && mat_class < 0.50 && is_entity < 0.2 {
+        let wave_a = sin(dot(p, vec3<f32>(1.15, 0.45, 0.85)) - ru.params.z * 1.6);
+        let wave_b = cos(dot(p, vec3<f32>(-0.75, 0.90, 1.10)) + ru.params.z * 1.2);
+        refl_n = normalize(n + (t1 * wave_a + t2 * wave_b) * 0.032);
+    }
+
+    var ray = reflect(-view_dir, refl_n);
     if dot(ray, n) < 0.05 { ray = n; }
     let origin = p + n * 0.16;
     var hit = false;
