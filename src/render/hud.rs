@@ -23,6 +23,7 @@ pub enum HudAction {
     ToggleRoutePreview,
     ToggleHelp,
     CycleFpsCap,
+    Undo,
 }
 
 pub struct Hud {
@@ -46,11 +47,13 @@ pub struct Hud {
     pub difficulty: &'static str,
     pub fps: f32,
     pub fps_cap: u32,
+    pub hover_text: String,
+    pub can_undo: bool,
 }
 
 impl Default for Hud {
     fn default() -> Self {
-        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, hidden: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, show_help: false, auto_status: String::new(), difficulty: "EASY", fps: 0.0, fps_cap: 60 }
+        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, hidden: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, show_help: false, auto_status: String::new(), difficulty: "EASY", fps: 0.0, fps_cap: 60, hover_text: String::new(), can_undo: false }
     }
 }
 
@@ -159,6 +162,7 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
                 if ui.selectable_label(hud.selected_skill == skill, label).clicked() { hud.selected_skill = skill; }
             }
             button(ui, "[P] Scanner Ping", HudAction::Scanner, &mut actions);
+            if ui.add_enabled(hud.can_undo, egui::Button::new("[Z] Undo")).clicked() { actions.push(HudAction::Undo); }
             button(ui, "[X] Cutaway", HudAction::Cutaway, &mut actions);
             button(ui, format!("[M] SFX:{}", if hud.muted { "OFF" } else { "ON" }), HudAction::ToggleMute, &mut actions);
             button(ui, "[H] Hide HUD", HudAction::ToggleHud, &mut actions);
@@ -177,6 +181,7 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             }
         });
         if !hud.scanner_text.is_empty() { ui.label(&hud.scanner_text); }
+        if !hud.hover_text.is_empty() { ui.label(&hud.hover_text); }
         if hud.auto_solve && !hud.auto_status.is_empty() { ui.label(&hud.auto_status); }
         ui.label("LMB drag orbit / click bot  TAB next  F pod  C bot  V ship  G globe  K orbit  F12 shot  WASD pan  wheel zoom  F1 help");
     });

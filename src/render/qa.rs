@@ -210,6 +210,7 @@ fn headless_capture_writes_png_and_cleans_up() {
             &mut sim,
             &[],
             &[],
+            &[],
             &camera,
             &HashMap::new(),
             0,

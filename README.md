@@ -11,7 +11,7 @@ Lost Bots is a 3D spherical Lemmings-style puzzle game built in Rust with `wgpu`
   `POLICIES FAST=1660 SAFE=72 THRIFTY=128 MINIMAL=66 SURGICAL=68 PARSIMONY=6`
   `TIMING elapsed_s=140.22 planets_per_s=14.26`
   FxHash A* route search and parallel deterministic benchmarking accelerate the soak while preserving byte-identical reports.
-- **Procedural Audio**: Zero-asset CPAL voice bank with distinct skill signatures (`Build`, `Bash`, `Block`, `Climb`, `Float`, `Dig`), `Rescue` chime, 4-note `Win` fanfare, `Shutter`, and `[M]` mute toggle.
+- **Procedural Audio**: Zero-asset CPAL voice bank with distinct skill signatures (`Build`, `Bash`, `Block`, `Climb`, `Float`, `Dig`), `Rescue` chime, 4-note `Win` fanfare, `Shutter`, and `[M]` mute toggle. M138 biome soundscapes add six procedurally synthesized engineering cues fired from voxel events and timed traps: `BridgeBuild` crystalline hydraulic chord, `RockDebris` filtered shatter burst, `FragileCollapse` descending crackle tumble, `TeslaZap` high-voltage buzz sweep, `CrusherSlam` sub-bass hydraulic impact, and `GeyserWhoosh` bandpass updraft sweep.
 
 ## Quick Start & CLI
 

@@ -28,6 +28,12 @@ pub enum Sfx {
     BombDetonate,
     AutoToggle,
     Shutter,
+    BridgeBuild,
+    RockDebris,
+    FragileCollapse,
+    TeslaZap,
+    CrusherSlam,
+    GeyserWhoosh,
 }
 
 struct Voice {
@@ -247,6 +253,143 @@ fn shutter() -> Vec<f32> {
         .collect()
 }
 
+/// M138: rising crystalline hydraulic lock chord for Bridge voxel builds.
+fn bridge_build() -> Vec<f32> {
+    let count = (0.42 * SAMPLE_RATE).round() as usize;
+    let mut root_phase = 0.0;
+    let mut fifth_phase = 0.0;
+    let mut bell_phase = 0.0;
+    let mut lock_phase = 0.0;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            root_phase += (233.0 + 320.0 * t) * TAU / SAMPLE_RATE;
+            fifth_phase += root_phase * 1.4983;
+            bell_phase += root_phase * 2.006;
+            lock_phase += (98.0 - 34.0 * t) * TAU / SAMPLE_RATE;
+            let chord = root_phase.sin() * 0.26 + fifth_phase.sin() * 0.15;
+            let bell = (bell_phase + bell_phase.sin() * 0.30).sin() * 0.09 * (1.0 - t);
+            let lock_t = ((t - 0.72) / 0.28).clamp(0.0, 1.0);
+            let lock = if t < 0.72 { 0.0 } else { lock_phase.sin() * (1.0 - lock_t).powi(2) * 0.30 };
+            ((chord + bell + lock) * envelope(t)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+/// M138: crisp filtered rock-shatter crunch burst over a low hydraulic thump.
+fn rock_debris() -> Vec<f32> {
+    let count = (0.30 * SAMPLE_RATE).round() as usize;
+    let mut noise_state = 0x3f6a_c1d2_u32;
+    let mut crunch_lp = 0.0;
+    let mut thump_phase = 0.0;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            noise_state = noise_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let white_noise = (noise_state >> 8) as f32 / 16_777_216.0 - 1.0;
+            crunch_lp += (white_noise - crunch_lp) * 0.55;
+            let crunch = (white_noise - crunch_lp) * (-16.0 * t).exp() * 0.62;
+            thump_phase += (88.0 - 42.0 * t) * TAU / SAMPLE_RATE;
+            let thump = thump_phase.sin() * (-7.0 * t).exp() * 0.30;
+            ((crunch + thump) * envelope(t)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+/// M138: rapid descending crackle train over a tumbling splash noise bed.
+fn fragile_collapse() -> Vec<f32> {
+    let count = (0.45 * SAMPLE_RATE).round() as usize;
+    let mut noise_state = 0x71c4_e0a9_u32;
+    let mut tumble_lp = 0.0;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            noise_state = noise_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let white_noise = (noise_state >> 8) as f32 / 16_777_216.0 - 1.0;
+            let mut crackle = 0.0;
+            for click in 0..5 {
+                let start = click as f32 * 0.055;
+                let local = (t - start) / 0.028;
+                if (0.0..1.0).contains(&local) {
+                    crackle += white_noise * (-26.0 * local).exp() * 0.24
+                        + (1_750.0 - click as f32 * 260.0) * ((t - start) * TAU).sin()
+                            * (-30.0 * local).exp() * 0.13;
+                }
+            }
+            tumble_lp += (white_noise - tumble_lp) * 0.10;
+            let tumble = tumble_lp * (t * 2.2).clamp(0.0, 1.0) * (-3.0 * t).exp() * 0.40;
+            ((crackle + tumble) * envelope(t)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+/// M138: high-voltage square/sawtooth crackle sweep with jittering buzz.
+fn tesla_zap() -> Vec<f32> {
+    let count = (0.28 * SAMPLE_RATE).round() as usize;
+    let mut phase = 0.0;
+    let mut noise_state = 0x5b2e_d7f1_u32;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            phase += (320.0 + 2_280.0 * t * t) * TAU / SAMPLE_RATE;
+            let square = phase.sin().signum() * 0.30;
+            let saw = (2.0 * (phase / TAU).fract() - 1.0) * 0.20;
+            noise_state = noise_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let white_noise = (noise_state >> 8) as f32 / 16_777_216.0 - 1.0;
+            let crackle = white_noise * (-9.0 * t).exp() * 0.16;
+            let buzz = 0.72 + 0.28 * (t * TAU * 42.0).sin();
+            (((square + saw) * buzz + crackle) * envelope(t)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+/// M138: heavy sub-bass hydraulic impact with fast metallic ring-off.
+fn crusher_slam() -> Vec<f32> {
+    let count = (0.50 * SAMPLE_RATE).round() as usize;
+    let mut sub_phase = 0.0;
+    let mut ring_a_phase = 0.0;
+    let mut ring_b_phase = 0.0;
+    let mut noise_state = 0x2a91_f4c8_u32;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            sub_phase += (62.0 - 28.0 * t) * TAU / SAMPLE_RATE;
+            ring_a_phase += 232.0 * TAU / SAMPLE_RATE;
+            ring_b_phase += 349.0 * TAU / SAMPLE_RATE;
+            noise_state = noise_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let white_noise = (noise_state >> 8) as f32 / 16_777_216.0 - 1.0;
+            let hiss = white_noise * (-30.0 * t).exp() * 0.14;
+            let sub = sub_phase.sin() * (-4.5 * t).exp() * 0.55;
+            let ring = (ring_a_phase.sin() + 0.6 * ring_b_phase.sin()) * (-14.0 * t).exp() * 0.13;
+            ((sub + ring + hiss) * envelope(t)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+/// M138: airy bandpass updraft sweep with a rising tremolo-whistle core.
+fn geyser_whoosh() -> Vec<f32> {
+    let count = (0.55 * SAMPLE_RATE).round() as usize;
+    let mut noise_state = 0x8d5c_a2e6_u32;
+    let mut lp_fast = 0.0;
+    let mut lp_slow = 0.0;
+    let mut sweep_phase = 0.0;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            noise_state = noise_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let white_noise = (noise_state >> 8) as f32 / 16_777_216.0 - 1.0;
+            let coefficient = 0.10 + 0.42 * t;
+            lp_fast += (white_noise - lp_fast) * coefficient;
+            lp_slow += (white_noise - lp_slow) * 0.03;
+            let band = (lp_fast - lp_slow) * 2.0;
+            sweep_phase += (160.0 + 640.0 * t) * TAU / SAMPLE_RATE;
+            let airy = (sweep_phase + sweep_phase.sin() * 0.12).sin() * 0.16;
+            let swell = (std::f32::consts::PI * t).sin().powi(2);
+            ((band * 0.34 + airy) * swell * envelope(t)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
 fn arpeggio(duration: f32, notes: &[f32], amplitude: f32) -> Vec<f32> {
     let count = (duration * SAMPLE_RATE).round() as usize;
     let mut phases = vec![0.0; notes.len()];
@@ -314,6 +457,12 @@ impl Sfx {
             Self::BombDetonate => bomb_detonate(),
             Self::AutoToggle => sweep(0.060, 660.0, 880.0, 0.24),
             Self::Shutter => shutter(),
+            Self::BridgeBuild => bridge_build(),
+            Self::RockDebris => rock_debris(),
+            Self::FragileCollapse => fragile_collapse(),
+            Self::TeslaZap => tesla_zap(),
+            Self::CrusherSlam => crusher_slam(),
+            Self::GeyserWhoosh => geyser_whoosh(),
         }
     }
 }
@@ -431,6 +580,12 @@ mod tests {
             Sfx::BombDetonate,
             Sfx::AutoToggle,
             Sfx::Shutter,
+            Sfx::BridgeBuild,
+            Sfx::RockDebris,
+            Sfx::FragileCollapse,
+            Sfx::TeslaZap,
+            Sfx::CrusherSlam,
+            Sfx::GeyserWhoosh,
         ];
         for sound in all {
             let samples = sound.synthesize();
@@ -458,6 +613,26 @@ mod tests {
         for (index, sound) in skills.iter().enumerate() {
             let samples = sound.synthesize();
             for other in &skills[index + 1..] {
+                assert_ne!(samples, other.synthesize(), "{sound:?} and {other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn m138_engineering_sfx_have_audible_energy_and_unique_signatures() {
+        let m138 = [
+            Sfx::BridgeBuild,
+            Sfx::RockDebris,
+            Sfx::FragileCollapse,
+            Sfx::TeslaZap,
+            Sfx::CrusherSlam,
+            Sfx::GeyserWhoosh,
+        ];
+        for (index, sound) in m138.iter().enumerate() {
+            let samples = sound.synthesize();
+            let peak = samples.iter().fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+            assert!(peak > 0.05, "{sound:?} peak {peak}");
+            for other in &m138[index + 1..] {
                 assert_ne!(samples, other.synthesize(), "{sound:?} and {other:?}");
             }
         }

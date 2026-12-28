@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use audio::{Audio, Sfx};
 use render::camera::OrbitCamera;
 use render::hud::{Hud, HudAction};
-use sim::{GameSim, GameStatus, Redirect, SkillKind, TICKS_PER_SECOND};
+use sim::{GameSim, GameStatus, Hazard, Redirect, SkillKind, TrapState, VoxelEventKind, TICKS_PER_SECOND};
 use voxel::r#gen::generate_level;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -85,6 +85,26 @@ fn cinematic_camera_enabled(auto_solve: bool, free_camera: bool) -> bool {
     auto_solve && !free_camera
 }
 
+/// M138: maps voxel engineering events to their signature SFX.
+fn voxel_event_sound(kind: VoxelEventKind) -> Sfx {
+    match kind {
+        VoxelEventKind::Build => Sfx::BridgeBuild,
+        VoxelEventKind::Debris => Sfx::RockDebris,
+        VoxelEventKind::Collapse => Sfx::FragileCollapse,
+        VoxelEventKind::Blast => Sfx::BombDetonate,
+    }
+}
+
+/// M138: maps dynamic trap hazards to their activation SFX.
+fn trap_activation_sound(hazard: Hazard) -> Option<Sfx> {
+    match hazard {
+        Hazard::TeslaPylon => Some(Sfx::TeslaZap),
+        Hazard::Crusher => Some(Sfx::CrusherSlam),
+        Hazard::Geyser => Some(Sfx::GeyserWhoosh),
+        Hazard::Spike | Hazard::Vent => None,
+    }
+}
+
 struct State {
     window: Window,
     gpu: gpu::Gpu<'static>,
@@ -118,6 +138,10 @@ struct State {
     last_traps: usize,
     last_bombs: usize,
     last_teleports: usize,
+    /// M138: last simulation tick whose voxel events were sounded.
+    last_voxel_sfx_tick: u32,
+    /// M138: per-tile trap state at the previous frame, for activation transitions.
+    prev_trap_states: std::collections::HashMap<voxel::TileCoord, TrapState>,
     fps_cap: u32,
     next_frame: Instant,
 }
@@ -149,7 +173,8 @@ impl State {
         Self { window, gpu, renderer, sim, undo_stack: std::collections::VecDeque::new(), solver, auto_solve: true, free_camera: false, camera, hud: Hud::default(), progress: sim::Progress::load(), audio: Audio::new(), config,
             redirects: Default::default(), selected: 0, scanner_until: 0, accumulator: 0.0, previous: Instant::now(), egui_input: Default::default(),
             last_cursor_pos: egui::Pos2::ZERO, drag: None, lmb_press: None, lmb_dragged: false, keys: Default::default(), status_sounded: false, last_saved: 0, last_spawned: 1, last_dead: 0,
-            last_open_gates, last_traps, last_bombs, last_teleports, fps_cap: 60, next_frame: Instant::now() }
+            last_open_gates, last_traps, last_bombs, last_teleports, fps_cap: 60, next_frame: Instant::now(),
+            last_voxel_sfx_tick: 0, prev_trap_states: Default::default() }
     }
 
     fn reset(&mut self, next: bool) {
@@ -179,6 +204,8 @@ impl State {
         self.last_traps = self.sim.level.traps.len();
         self.last_bombs = self.sim.bots.iter().filter(|bot| bot.bomb_ticks.is_some()).count();
         self.last_teleports = self.sim.teleports_used;
+        self.last_voxel_sfx_tick = 0;
+        self.prev_trap_states.clear();
     }
 
     fn action(&mut self, action: HudAction) {
@@ -204,6 +231,7 @@ impl State {
                 if let Some(snapshot) = self.undo_stack.pop_back() {
                     self.sim = snapshot;
                     self.renderer.reset_temporal_history();
+                    self.last_voxel_sfx_tick = self.sim.tick.saturating_add(1);
                     self.sound(Sfx::AutoToggle);
                 }
             }
@@ -444,7 +472,7 @@ impl State {
             return;
         }
         let dir = (far.truncate() / far.w - near.truncate() / near.w).normalize();
-        self.hud.hover_text = match voxel::raycast(&self.sim.level.world, self.camera.eye(), dir, 2400.0) {
+        self.hud.hover_text = match voxel::raycast::raycast(&self.sim.level.world, self.camera.eye(), dir, 2400.0) {
             Some(hit) => sim::inspect_tile_text(&self.sim, hit.tile),
             None => String::new(),
         };
@@ -497,6 +525,33 @@ impl State {
             self.sound(Sfx::Teleport);
         }
         self.last_teleports = self.sim.teleports_used;
+        // M138: voxel engineering SFX, deduplicated by simulation tick so each
+        // retained event only sounds once across frames.
+        for event in &self.sim.level.voxel_events {
+            if event.tick < self.last_voxel_sfx_tick {
+                continue;
+            }
+            self.sound(voxel_event_sound(event.kind));
+        }
+        self.last_voxel_sfx_tick = self.sim.tick.saturating_add(1);
+        // M138: trap activation SFX on Safe/Warning -> Active transitions,
+        // throttled to at most one trap sound per simulation tick.
+        let mut trap_sounded = false;
+        for (&tile, trap) in &self.sim.level.traps {
+            if !self.sim.level.revealed.contains(&tile) {
+                continue;
+            }
+            let state = trap.state(self.sim.tick);
+            let previous = self.prev_trap_states.insert(tile, state);
+            if state != TrapState::Active || previous == Some(TrapState::Active) || trap_sounded {
+                continue;
+            }
+            if let Some(sound) = trap_activation_sound(trap.hazard) {
+                self.sound(sound);
+                trap_sounded = true;
+            }
+        }
+        self.prev_trap_states.retain(|tile, _| self.sim.level.traps.contains_key(tile));
         if self.sim.spawned > self.last_spawned { self.sound(Sfx::Deploy); self.last_spawned = self.sim.spawned; }
         if self.sim.saved > self.last_saved { self.sound(Sfx::Rescue); self.last_saved = self.sim.saved; }
         let dead = self.sim.bots.iter().filter(|b| !b.alive()).count();
@@ -770,6 +825,30 @@ mod camera_control_tests {
         assert!(cinematic_camera_enabled(true, false));
         assert!(!cinematic_camera_enabled(true, true));
         assert!(!cinematic_camera_enabled(false, false));
+    }
+}
+
+#[cfg(test)]
+mod m138_sfx_wiring_tests {
+    use super::{trap_activation_sound, voxel_event_sound};
+    use crate::audio::Sfx;
+    use crate::sim::{Hazard, VoxelEventKind};
+
+    #[test]
+    fn every_voxel_event_kind_maps_to_its_signature_sfx() {
+        assert_eq!(voxel_event_sound(VoxelEventKind::Build), Sfx::BridgeBuild);
+        assert_eq!(voxel_event_sound(VoxelEventKind::Debris), Sfx::RockDebris);
+        assert_eq!(voxel_event_sound(VoxelEventKind::Collapse), Sfx::FragileCollapse);
+        assert_eq!(voxel_event_sound(VoxelEventKind::Blast), Sfx::BombDetonate);
+    }
+
+    #[test]
+    fn timed_traps_map_to_activation_sfx_and_static_hazards_stay_silent() {
+        assert_eq!(trap_activation_sound(Hazard::TeslaPylon), Some(Sfx::TeslaZap));
+        assert_eq!(trap_activation_sound(Hazard::Crusher), Some(Sfx::CrusherSlam));
+        assert_eq!(trap_activation_sound(Hazard::Geyser), Some(Sfx::GeyserWhoosh));
+        assert_eq!(trap_activation_sound(Hazard::Spike), None);
+        assert_eq!(trap_activation_sound(Hazard::Vent), None);
     }
 }
 
