@@ -7,12 +7,37 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::sim::{BotState, GameSim, Level, Redirect, SAFE_DROP, SkillKind};
 use crate::voxel::block::Block;
 use crate::voxel::{TileCoord, step_tile_with_dir};
 
 type State = (TileCoord, (i32, i32), u8);
+
+const FX_SEED: u64 = 0x517cc1b727220a95;
+
+struct FxHasher(u64);
+
+impl Default for FxHasher {
+    fn default() -> Self {
+        Self(FX_SEED)
+    }
+}
+
+impl Hasher for FxHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(byte)).wrapping_mul(FX_SEED);
+        }
+    }
+}
+
+type FxBuildHasher = BuildHasherDefault<FxHasher>;
 
 #[derive(Clone, Copy, Debug)]
 pub struct PolicyWeights {
@@ -638,9 +663,41 @@ impl BenchReport {
     }
 }
 
-pub fn run_benchmark(planets: u32, seeds: u64) -> BenchReport {
+pub fn run_benchmark(max_planet: u32, seeds_per_planet: u64) -> BenchReport {
+    let jobs: Vec<(u32, u64)> = (1..=max_planet)
+        .flat_map(|planet| (0..seeds_per_planet).map(move |seed| (planet, seed)))
+        .collect();
+    let results = if jobs.len() <= 2 {
+        jobs.into_iter()
+            .map(|(planet, seed)| run_benchmark_job(planet, seed))
+            .collect()
+    } else {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let worker_count = std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .min(jobs.len());
+        let results = std::sync::Mutex::new(
+            (0..jobs.len()).map(|_| None).collect::<Vec<Option<BenchRun>>>(),
+        );
+        std::thread::scope(|scope| {
+            for _ in 0..worker_count {
+                let next = &next;
+                let results = &results;
+                let jobs = &jobs;
+                scope.spawn(move || loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&(planet, seed)) = jobs.get(index) else {
+                        break;
+                    };
+                    let run = run_benchmark_job(planet, seed);
+                    results.lock().unwrap()[index] = Some(run);
+                });
+            }
+        });
+        results.into_inner().unwrap().into_iter().map(Option::unwrap).collect()
+    };
     let mut report = BenchReport {
-        results: Vec::new(),
+        results,
         runs: 0,
         wins: 0,
         total_saved: 0,
@@ -648,46 +705,48 @@ pub fn run_benchmark(planets: u32, seeds: u64) -> BenchReport {
         total_skills: 0,
         total_time_left_pct: 0,
     };
-    for planet in 1..=planets {
-        for seed in 0..seeds {
-            let level = crate::voxel::r#gen::generate_level(planet, seed);
-            let theme = level.world.theme.name();
-            let time_limit = level.time_limit_ticks;
-            let quota = level.quota;
-            let mut sim = GameSim::new(level);
-            let mut solver = AutoSolver::new(&sim.level);
-            while sim.status == crate::sim::GameStatus::Running && sim.tick < time_limit {
-                solver.step(&mut sim);
-                sim.tick();
-            }
-            let lost = sim
-                .bots
-                .iter()
-                .filter(|bot| matches!(bot.state, BotState::Splatted | BotState::LostToHazard))
-                .count();
-            let won = sim.status == crate::sim::GameStatus::Won;
-            report.runs += 1;
-            report.wins += u64::from(won);
-            report.total_saved += sim.saved;
-            report.total_lost += lost;
-            report.total_skills += u64::from(solver.skills_assigned);
-            report.total_time_left_pct += u64::from(sim.time_left_ticks() * 100 / time_limit);
-            report.results.push(BenchRun {
-                planet,
-                seed,
-                theme,
-                policy: solver.policy_name,
-                won,
-                saved: sim.saved,
-                quota,
-                lost,
-                skills: solver.skills_assigned,
-                ticks: sim.tick,
-                time_limit,
-            });
-        }
+    for run in &report.results {
+        report.runs += 1;
+        report.wins += u64::from(run.won);
+        report.total_saved += run.saved;
+        report.total_lost += run.lost;
+        report.total_skills += u64::from(run.skills);
+        report.total_time_left_pct += u64::from(
+            run.time_limit.saturating_sub(run.ticks) * 100 / run.time_limit,
+        );
     }
     report
+}
+
+fn run_benchmark_job(planet: u32, seed: u64) -> BenchRun {
+    let level = crate::voxel::r#gen::generate_level(planet, seed);
+    let theme = level.world.theme.name();
+    let time_limit = level.time_limit_ticks;
+    let quota = level.quota;
+    let mut sim = GameSim::new(level);
+    let mut solver = AutoSolver::new(&sim.level);
+    while sim.status == crate::sim::GameStatus::Running && sim.tick < time_limit {
+        solver.step(&mut sim);
+        sim.tick();
+    }
+    let lost = sim
+        .bots
+        .iter()
+        .filter(|bot| matches!(bot.state, BotState::Splatted | BotState::LostToHazard))
+        .count();
+    BenchRun {
+        planet,
+        seed,
+        theme,
+        policy: solver.policy_name,
+        won: sim.status == crate::sim::GameStatus::Won,
+        saved: sim.saved,
+        quota,
+        lost,
+        skills: solver.skills_assigned,
+        ticks: sim.tick,
+        time_limit,
+    }
 }
 
 fn evaluate_candidate(
@@ -756,7 +815,7 @@ fn skill_index(skill: SkillKind) -> usize {
 }
 
 fn path_blocks(
-    parents: &HashMap<SearchState, (SearchState, Option<SolverAction>)>,
+    parents: &HashMap<SearchState, (SearchState, Option<SolverAction>), FxBuildHasher>,
     mut current: SearchState,
     tile: TileCoord,
 ) -> bool {
@@ -820,11 +879,18 @@ fn plan_search(
         owned: 0,
         gates_open: 0,
     };
-    let mut distances: HashMap<SearchState, u32> = HashMap::new();
-    let mut parents: HashMap<SearchState, (SearchState, Option<SolverAction>)> = HashMap::new();
+    let mut distances: HashMap<SearchState, u32, FxBuildHasher> =
+        HashMap::with_capacity_and_hasher(4096, FxBuildHasher::default());
+    let mut parents: HashMap<SearchState, (SearchState, Option<SolverAction>), FxBuildHasher> =
+        HashMap::with_capacity_and_hasher(4096, FxBuildHasher::default());
     let mut heap = BinaryHeap::new();
+    let ship_normal = level.ship_tile.normal();
     distances.insert(initial, 0);
-    heap.push(Reverse((heuristic(level, initial.state.0), 0u32, initial)));
+    heap.push(Reverse((
+        heuristic(level, initial.state.0, ship_normal),
+        0u32,
+        initial,
+    )));
 
     let mut goal = None;
     while let Some(Reverse((_, cost, current))) = heap.pop() {
@@ -851,6 +917,7 @@ fn plan_search(
                     next.state = (raw_next, next_direction, depth);
                     relax(
                         level,
+                        ship_normal,
                         &mut distances,
                         &mut parents,
                         &mut heap,
@@ -874,6 +941,7 @@ fn plan_search(
                 next.owned |= 1 << skill_index(SkillKind::Digger);
                 relax(
                     level,
+                    ship_normal,
                     &mut distances,
                     &mut parents,
                     &mut heap,
@@ -893,6 +961,7 @@ fn plan_search(
                 next.owned |= 1 << skill_index(SkillKind::Climber);
                 relax(
                     level,
+                    ship_normal,
                     &mut distances,
                     &mut parents,
                     &mut heap,
@@ -953,6 +1022,7 @@ fn plan_search(
                 };
                 relax(
                     level,
+                    ship_normal,
                     &mut distances,
                     &mut parents,
                     &mut heap,
@@ -1035,6 +1105,7 @@ fn plan_search(
         };
         relax(
             level,
+            ship_normal,
             &mut distances,
             &mut parents,
             &mut heap,
@@ -1092,8 +1163,8 @@ fn plan_search(
     (Some(route), actions)
 }
 
-fn heuristic(level: &Level, tile: TileCoord) -> u32 {
-    let dot = tile.normal().dot(level.ship_tile.normal()).clamp(-1.0, 1.0);
+fn heuristic(_level: &Level, tile: TileCoord, ship_normal: glam::Vec3) -> u32 {
+    let dot = tile.normal().dot(ship_normal).clamp(-1.0, 1.0);
     // Approximate tile steps on a 64-tile face (~40 tiles per radian), scaled gently.
     (dot.acos() * 40.0) as u32 * 5
 }
@@ -1135,9 +1206,10 @@ fn teleport_exit(level: &Level, tile: TileCoord) -> TileCoord {
 
 #[allow(clippy::too_many_arguments)]
 fn relax(
-    level: &Level,
-    distances: &mut HashMap<SearchState, u32>,
-    parents: &mut HashMap<SearchState, (SearchState, Option<SolverAction>)>,
+    _level: &Level,
+    ship_normal: glam::Vec3,
+    distances: &mut HashMap<SearchState, u32, FxBuildHasher>,
+    parents: &mut HashMap<SearchState, (SearchState, Option<SolverAction>), FxBuildHasher>,
     heap: &mut BinaryHeap<Reverse<(u32, u32, SearchState)>>,
     previous: SearchState,
     next: SearchState,
@@ -1149,7 +1221,7 @@ fn relax(
     }
     distances.insert(next, cost);
     parents.insert(next, (previous, action));
-    let priority = cost.saturating_add(heuristic(level, next.state.0));
+    let priority = cost.saturating_add(heuristic(_level, next.state.0, ship_normal));
     heap.push(Reverse((priority, cost, next)));
 }
 
@@ -1742,6 +1814,15 @@ mod tests {
             sim.tick();
         }
         assert_eq!(sim.status, crate::sim::GameStatus::Won);
+    }
+
+    #[test]
+    fn parallel_benchmark_output_is_deterministic() {
+        let first = run_benchmark(6, 2);
+        let second = run_benchmark(6, 2);
+        assert_eq!(first.wins, 12);
+        assert_eq!(second.wins, 12);
+        assert_eq!(first.format_ascii(), second.format_ascii());
     }
 
     #[test]

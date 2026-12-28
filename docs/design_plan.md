@@ -165,3 +165,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 108 remasters Miner and Climber hero GLBs: Miner 9,555 vertices / 13,824 triangles; Climber 12,981 vertices / 19,004 triangles.
 - Milestone 109 adds six-tap IGN-jittered screen-space depth-buffer reflections of entities and landmarks on glossy surfaces.
 - Milestone 110 remasters the Floater and Hauler hero GLBs with rotor-safety shrouds, gyro pods, hydraulic arms, safety bars, fabricator core, and armored tread cowls.
+- Milestone 111 adds deterministic FxHash route search and parallel benchmarking with byte-identical reports.
