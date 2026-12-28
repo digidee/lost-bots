@@ -197,6 +197,23 @@ fn ship_launch_offset(position: Vec3, won: bool, frame_alpha: f32) -> Vec3 {
     position.normalize() * (12.0 * t)
 }
 
+fn ship_idle_ion_wisps(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    if sim.status != GameStatus::Running
+        || !sim.level.revealed.contains(&sim.level.ship_tile)
+    {
+        return Vec::new();
+    }
+    let time = sim.tick as f32 + frame_alpha;
+    let pulse = 0.5 + 0.5 * (time * 4.0).sin();
+    let base = frame(world, sim.level.ship_tile, (1, 0), 0.0, 1.0);
+    (0..2).map(|i| {
+        let offset = Vec3::new((i as f32 - 0.5) * 0.23, 0.27, -0.59 - pulse * 0.025);
+        cube(base * Mat4::from_translation(offset)
+            * Mat4::from_scale(Vec3::new(0.038 + pulse * 0.008, 0.038 + pulse * 0.008, 0.10 + pulse * 0.035)),
+            [0.18, 0.90, 1.0], 1.4 + pulse * 0.8)
+    }).collect()
+}
+
 pub fn victory_fireworks(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
     if sim.status != GameStatus::Won || !sim.level.revealed.contains(&sim.level.ship_tile) {
         return Vec::new();
@@ -332,6 +349,30 @@ pub fn drop_pod_deploy_pulse(world: &World, sim: &GameSim, frame_alpha: f32) -> 
         cube(base * Mat4::from_rotation_y(angle)
             * Mat4::from_translation(Vec3::new(radius, 0.0, 0.0))
             * Mat4::from_scale(Vec3::new(0.12, 0.025, 0.055)), color, glow)
+    }).collect()
+}
+
+pub fn drop_pod_hatch_sparks(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    if sim.status != GameStatus::Running
+        || sim.spawned >= sim.level.drop_count as u64
+        || !sim.level.revealed.contains(&sim.level.pod_tile)
+    {
+        return Vec::new();
+    }
+    let time = sim.tick as f32 + frame_alpha;
+    let base = frame(world, sim.level.pod_tile, sim.level.initial_direction, 0.0, 1.0);
+    (0..3).map(|i| {
+        let phase = (time * 0.65 + i as f32 / 3.0).fract();
+        let angle = i as f32 / 3.0 * std::f32::consts::TAU;
+        let radial = 0.08 + phase * 0.20;
+        let offset = Vec3::new(
+            angle.cos() * radial,
+            0.34 + phase * 0.38,
+            0.30 + angle.sin() * radial,
+        );
+        cube(base * Mat4::from_translation(offset)
+            * Mat4::from_scale(Vec3::splat(0.032 * (1.0 - phase * 0.5))),
+            [1.0, 0.78, 0.24], 2.0 + (1.0 - phase) * 1.2)
     }).collect()
 }
 
@@ -701,12 +742,14 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
     let revealed = |tile| sim.level.revealed.contains(&tile);
     out.model_glow(ModelId::DropPod, frame(world, sim.level.pod_tile, sim.level.initial_direction, 0.0, 1.0), [1.0, 0.75, 0.35], 0.6);
     out.cubes.extend(drop_pod_deploy_pulse(world, sim, frame_alpha));
+    out.cubes.extend(drop_pod_hatch_sparks(world, sim, frame_alpha));
     if revealed(sim.level.ship_tile) {
         let launch = ship_launch_offset(surface_pos_for(sim.level.ship_tile, world.height(sim.level.ship_tile)),
             sim.status == GameStatus::Won, frame_alpha);
         out.model(ModelId::Spaceship, Mat4::from_translation(launch)
             * frame(world, sim.level.ship_tile, (1, 0), 0.0, 1.0), [0.8, 0.9, 1.0]);
         out.cubes.extend(boarding_beam(world, sim, frame_alpha));
+        out.cubes.extend(ship_idle_ion_wisps(world, sim, frame_alpha));
         if sim.status == GameStatus::Won {
             let ship_base = frame(world, sim.level.ship_tile, (1, 0), 0.0, 1.0);
             let exhaust_phase = frame_alpha;
@@ -1114,6 +1157,50 @@ mod tests {
         assert_eq!(bot_animation(&bot), BotAnimation::Blocker);
         bot.bomb_ticks = Some(crate::sim::BOMB_DURATION_TICKS);
         assert_eq!(bot_animation(&bot), BotAnimation::Bomber);
+    }
+
+    #[test]
+    fn revealed_running_ship_emits_two_pulsing_idle_ion_wisps() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        sim.level.revealed.clear();
+        assert!(ship_idle_ion_wisps(&sim.level.world, &sim, 0.25).is_empty());
+        sim.level.revealed.insert(sim.level.ship_tile);
+        let first = ship_idle_ion_wisps(&sim.level.world, &sim, 0.25);
+        assert_eq!(first.len(), 2);
+        assert_eq!(first, ship_idle_ion_wisps(&sim.level.world, &sim, 0.25));
+        assert!(first.iter().all(|wisp| wisp.color[..3] == [0.18, 0.90, 1.0]));
+        let base = frame(&sim.level.world, sim.level.ship_tile, (1, 0), 0.0, 1.0);
+        let local: Vec<_> = first.iter().map(|wisp| (base.inverse() * wisp.model).w_axis.truncate()).collect();
+        assert!(local[0].x < 0.0 && local[1].x > 0.0);
+        assert!(local.iter().all(|position| (position.y - 0.27).abs() < 1e-3 && position.z < -0.59), "{local:?}");
+        assert!(first.iter().zip(ship_idle_ion_wisps(&sim.level.world, &sim, 0.75))
+            .all(|(a, b)| a.model != b.model && a.color[3] != b.color[3]));
+        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert!(first.iter().all(|wisp| scene.cubes.contains(wisp)));
+        sim.status = GameStatus::Won;
+        assert!(ship_idle_ion_wisps(&sim.level.world, &sim, 0.25).is_empty());
+    }
+
+    #[test]
+    fn active_drop_pod_emits_three_deterministic_hatch_sparks() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        sim.spawned = 0;
+        sim.level.revealed.clear();
+        assert!(drop_pod_hatch_sparks(&sim.level.world, &sim, 0.25).is_empty());
+        sim.level.revealed.insert(sim.level.pod_tile);
+        let first = drop_pod_hatch_sparks(&sim.level.world, &sim, 0.25);
+        assert_eq!(first.len(), 3);
+        assert_eq!(first, drop_pod_hatch_sparks(&sim.level.world, &sim, 0.25));
+        assert!(first.iter().all(|spark| spark.color[..3] == [1.0, 0.78, 0.24]));
+        assert!(first.iter().zip(drop_pod_hatch_sparks(&sim.level.world, &sim, 0.75))
+            .any(|(a, b)| a.model != b.model));
+        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert!(first.iter().all(|spark| scene.cubes.contains(spark)));
+        sim.spawned = sim.level.drop_count as u64;
+        assert!(drop_pod_hatch_sparks(&sim.level.world, &sim, 0.25).is_empty());
+        sim.spawned = 0;
+        sim.status = GameStatus::Won;
+        assert!(drop_pod_hatch_sparks(&sim.level.world, &sim, 0.25).is_empty());
     }
 
     #[test]
