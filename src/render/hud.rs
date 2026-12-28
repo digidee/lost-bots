@@ -154,7 +154,22 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             let seconds = sim.time_left_ticks() / 4;
             let out = sim.bots.iter().filter(|bot| matches!(bot.state, BotState::Splatted | BotState::LostToHazard)).count();
             if ui.add_enabled(hud.planet > 1, egui::Button::new("<")).clicked() { actions.push(HudAction::PrevPlanet); }
-            ui.label(format!("Planet #{} ({})", hud.planet, hud.difficulty));
+            ui.label(format!("Planet #{}", hud.planet));
+            let (diff_color, next_diff_planet) = match hud.planet {
+                1..=2 => (egui::Color32::from_rgb(80, 215, 130), 3),
+                3..=4 => (egui::Color32::from_rgb(245, 200, 72), 5),
+                5..=7 => (egui::Color32::from_rgb(245, 132, 62), 8),
+                8..=14 => (egui::Color32::from_rgb(235, 78, 92), 15),
+                _ => (egui::Color32::from_rgb(195, 95, 245), 1),
+            };
+            let diff_btn = egui::Button::new(
+                RichText::new(hud.difficulty).monospace().strong().color(egui::Color32::from_rgb(12, 16, 22)),
+            )
+            .fill(diff_color)
+            .corner_radius(4.0);
+            if ui.add(diff_btn).on_hover_text("Click to cycle difficulty tier (EASY -> MEDIUM -> HARD -> EXPERT -> EXTREME)").clicked() {
+                actions.push(HudAction::SelectPlanet(next_diff_planet));
+            }
             button(ui, ">", HudAction::NextPlanet, &mut actions);
             button(ui, "[N] Map", HudAction::ToggleStarChart, &mut actions);
             button(ui, format!("[O] Auto:{}", if hud.auto_solve { "ON" } else { "OFF" }), HudAction::ToggleAutoSolve, &mut actions);
@@ -376,6 +391,27 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("JUMP DIFFICULTY:").monospace().strong());
+                    for (label, target, col) in [
+                        ("EASY #1", 1, egui::Color32::from_rgb(80, 215, 130)),
+                        ("MED #3", 3, egui::Color32::from_rgb(245, 200, 72)),
+                        ("HARD #5", 5, egui::Color32::from_rgb(245, 132, 62)),
+                        ("EXPERT #8", 8, egui::Color32::from_rgb(235, 78, 92)),
+                        ("EXTREME #15", 15, egui::Color32::from_rgb(195, 95, 245)),
+                        ("OMEGA #25", 25, egui::Color32::from_rgb(255, 72, 168)),
+                    ] {
+                        let btn = egui::Button::new(
+                            RichText::new(label).monospace().strong().color(egui::Color32::from_rgb(12, 16, 22)),
+                        )
+                        .fill(col)
+                        .corner_radius(4.0);
+                        if ui.add(btn).clicked() {
+                            actions.push(HudAction::SelectPlanet(target));
+                        }
+                    }
+                });
+                ui.separator();
                 ui.label(RichText::new("PLANET  BIOME     DIFF   RATING  BADGES       ACTION").monospace());
                 ui.separator();
                 for entry in &hud.star_chart {
