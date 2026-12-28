@@ -18,6 +18,8 @@ pub struct MeshVertex {
     pub normal: [f32; 3],
     pub emissive: f32,
     pub aux: f32,
+    /// Box-projected object-space UV for GLB hero models; zero for voxels/cubes.
+    pub uv: [f32; 2],
 }
 
 #[derive(Clone, Debug, Default)]
@@ -65,6 +67,7 @@ fn quad(
             normal: normal.to_array(),
             emissive,
             aux,
+            uv: [0.0; 2],
         });
     }
     mesh.indices
@@ -87,6 +90,7 @@ fn quad_ao(
             normal: normal.to_array(),
             emissive,
             aux: ao,
+            uv: [0.0; 2],
         });
     }
     mesh.indices

@@ -74,6 +74,23 @@ fn triplanar_pbr_terrain_materials_are_wired_and_compile() {
 }
 
 #[test]
+fn entity_procedural_pbr_detail_is_wired_and_compiles() {
+    let shader = include_str!("../shaders/entity.wgsl");
+    for expected in [
+        "struct EntityPbrDetail",
+        "fn eval_entity_pbr_detail",
+        "1.0 - smoothstep(30.0, 120.0, cam_dist)",
+        "detail = eval_entity_pbr_detail(i.local_pos, i.local_n",
+        "i.detail_mask > 0.5",
+        "detail.ao",
+    ] {
+        assert!(shader.contains(expected), "missing entity PBR detail term: {expected}");
+    }
+    let gpu = Gpu::headless();
+    let _renderer = Renderer::new(&gpu);
+}
+
+#[test]
 fn solid_ibl_shader_bindings_and_all_pipelines_compile() {
     for shader in [
         include_str!("../shaders/voxel.wgsl"),
@@ -493,6 +510,41 @@ fn halo_aurora_is_separate_and_biome_pipelines_submit() {
     let view = target.create_view(&Default::default());
     renderer.render(&mut sim, &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
     gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+}
+
+#[test]
+fn taa_shader_and_consecutive_headless_frames_validate() {
+    let shader = include_str!("../shaders/tonemap.wgsl");
+    for expected in [
+        "struct TaaUniforms",
+        "fn fs_taa",
+        "var n_min",
+        "var n_max",
+        "let prev_uv",
+        "clamp(history.rgb, n_min, n_max)",
+    ] {
+        assert!(shader.contains(expected), "missing TAA shader term: {expected}");
+    }
+
+    let gpu = Gpu::headless();
+    let error_scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut renderer = Renderer::new(&gpu);
+    let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+    let camera = camera::OrbitCamera::default();
+    let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("taa-smoke-target"), dimension: wgpu::TextureDimension::D2,
+        size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+        mip_level_count: 1, sample_count: 1, format: wgpu::TextureFormat::Bgra8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    assert_eq!(renderer.post.taa_jitter_ndc([64, 64]), glam::Vec2::ZERO);
+    for _ in 0..2 {
+        renderer.render(&mut sim, &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+    }
+    assert_ne!(renderer.post.taa_jitter_ndc([64, 64]), glam::Vec2::ZERO);
+    gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    assert!(pollster::block_on(error_scope.pop()).is_none());
 }
 
 #[test]

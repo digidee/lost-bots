@@ -80,6 +80,11 @@ fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
                 offset: 40,
                 shader_location: 4,
             },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 44,
+                shader_location: 5,
+            },
         ],
     }
 }

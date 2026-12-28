@@ -16,6 +16,17 @@ struct PostUniforms {
 @group(0) @binding(6) var ray_tex : texture_2d<f32>;
 @group(0) @binding(7) var ray_smp : sampler;
 
+struct TaaUniforms {
+    inv_view_proj : mat4x4<f32>,
+    prev_view_proj : mat4x4<f32>,
+    params : vec4<f32>, // has_history, blend, jitter x/y
+};
+@group(0) @binding(0) var<uniform> tu : TaaUniforms;
+@group(0) @binding(1) var taa_hdr_tex : texture_2d<f32>;
+@group(0) @binding(2) var taa_depth_tex : texture_depth_2d;
+@group(0) @binding(3) var taa_history_tex : texture_2d<f32>;
+@group(0) @binding(4) var taa_smp : sampler;
+
 struct VSOut {
     @builtin(position) clip : vec4<f32>,
     @location(0) uv : vec2<f32>,
@@ -127,6 +138,41 @@ fn compute_ssao(uv: vec2<f32>, pixel_coord: vec2<i32>) -> f32 {
         }
     }
     return 1.0 - clamp((occ / 8.0) * pu.ssao.x * dist_fade, 0.0, 0.36);
+}
+
+@fragment
+fn fs_taa(i : VSOut) -> @location(0) vec4<f32> {
+    let dims = vec2<i32>(textureDimensions(taa_hdr_tex));
+    let pixel = vec2<i32>(i.uv * vec2<f32>(dims));
+    let curr = textureLoad(taa_hdr_tex, pixel, 0);
+    var n_min = curr.rgb;
+    var n_max = curr.rgb;
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            let neighbor = textureLoad(taa_hdr_tex, clamp(pixel + vec2<i32>(x, y), vec2<i32>(0), dims - vec2<i32>(1)), 0).rgb;
+            n_min = min(n_min, neighbor);
+            n_max = max(n_max, neighbor);
+        }
+    }
+    if (tu.params.x < 0.5) {
+        return curr;
+    }
+    let depth = textureLoad(taa_depth_tex, pixel, 0);
+    if (depth >= 0.9999) {
+        return curr;
+    }
+    let clip = vec4<f32>(i.uv.x * 2.0 - 1.0, 1.0 - i.uv.y * 2.0, depth, 1.0);
+    let world_clip = tu.inv_view_proj * clip;
+    let world = world_clip.xyz / world_clip.w;
+    let previous_clip = tu.prev_view_proj * vec4<f32>(world, 1.0);
+    let p = previous_clip.xyz / previous_clip.w;
+    let prev_uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    if (all(prev_uv >= vec2<f32>(0.0)) && all(prev_uv <= vec2<f32>(1.0))) {
+        let history = textureSampleLevel(taa_history_tex, taa_smp, prev_uv, 0.0);
+        let clamped_history = clamp(history.rgb, n_min, n_max);
+        return vec4<f32>(mix(curr.rgb, clamped_history, tu.params.y), curr.a);
+    }
+    return curr;
 }
 
 @fragment

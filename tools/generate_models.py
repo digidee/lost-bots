@@ -2106,6 +2106,30 @@ BUILDERS = {
 }
 
 
+def ensure_box_uvs(obj):
+    """Replace a mesh's active UVs with normalized object-space box projection."""
+    if obj.type != 'MESH' or not obj.data.vertices:
+        return
+    mesh = obj.data
+    lower = [min(v.co[axis] for v in mesh.vertices) for axis in range(3)]
+    extent = [max(v.co[axis] for v in mesh.vertices) - lower[axis] for axis in range(3)]
+    extent = [max(value, 1e-6) for value in extent]
+    uv_layer = mesh.uv_layers.active or mesh.uv_layers.new(name='BoxUV')
+    uv_layer.name = 'BoxUV'
+    for polygon in mesh.polygons:
+        normal = polygon.normal
+        axis = max(range(3), key=lambda index: abs(normal[index]))
+        u_axis, v_axis = ((1, 2), (0, 2), (0, 1))[axis]
+        for loop_index in polygon.loop_indices:
+            vertex = mesh.vertices[mesh.loops[loop_index].vertex_index]
+            uv_layer.data[loop_index].uv = (
+                (vertex.co[u_axis] - lower[u_axis]) / extent[u_axis],
+                (vertex.co[v_axis] - lower[v_axis]) / extent[v_axis],
+            )
+    mesh.uv_layers.active = uv_layer
+    mesh.update()
+
+
 def export_asset(filename):
     reset()
     global P
@@ -2204,6 +2228,7 @@ def main():
     assert actual <= EXPECTED, f'Unexpected GLBs: {actual - EXPECTED}'
     for filename in sorted(EXPECTED):
         obj = export_asset(filename)
+        ensure_box_uvs(obj)
         path = output / filename
         bpy.ops.export_scene.gltf(filepath=str(path), export_format='GLB',
             use_selection=True, export_apply=True, export_yup=True,

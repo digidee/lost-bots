@@ -408,7 +408,10 @@ impl Renderer {
         let render_scale = self.supersample.clamp(1, 2);
         let render_size = [size[0].saturating_mul(render_scale).max(1), size[1].saturating_mul(render_scale).max(1)];
         self.post.ensure(render_size);
-        let aspect = size[0] as f32 / size[1].max(1) as f32;
+        let aspect = render_size[0] as f32 / render_size[1] as f32;
+        let unjittered_vp = cam.view_proj(aspect);
+        let jitter_ndc = self.post.taa_jitter_ndc(render_size);
+        let view_proj = cam.jittered_view_proj(aspect, jitter_ndc);
         let frustum = cam.frustum(aspect);
         let sun = sun_direction(self.sun_mode, time);
         let eye = cam.eye();
@@ -423,7 +426,7 @@ impl Renderer {
         } else { [0.0; 4] };
         let (lights, light_colors) = collect_dynamic_lights(sim, frame_alpha, sun);
         let uniforms = Uniforms {
-            view_proj: cam.view_proj(aspect),
+            view_proj,
             light_view_proj: cam.light_view_proj((cam.dist * 0.55).clamp(24.0, 68.0), sun),
             light_view_proj_far: cam.light_view_proj((cam.dist * 1.9).clamp(115.0, 230.0), sun),
             sun_dir: [sun.x, sun.y, sun.z, 1.0], focus: { let p = cam.look_target(); [p.x, p.y, p.z, 1.0] }, params: [1.0, night, time, 0.0],
@@ -504,10 +507,10 @@ impl Renderer {
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
                 timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
             }).forget_lifetime();
-            self.post.draw_sky(&mut pass, cam.view_proj(aspect).inverse(), time, night, camera::space_alpha(cam.dist), sun, theme);
+            self.post.draw_sky(&mut pass, view_proj.inverse(), time, night, camera::space_alpha(cam.dist), sun, theme);
             let backing_mode = if cutaway { -2.0 } else { -1.0 };
             let backing_radius = PLANET_R - 0.15;
-            let backing = HaloUniforms { view_proj: cam.view_proj(aspect), center: [0.0, 0.0, 0.0, backing_radius],
+            let backing = HaloUniforms { view_proj, center: [0.0, 0.0, 0.0, backing_radius],
                 sun_dir: [sun.x, sun.y, sun.z, 1.0], params: [backing_mode, 0.0, time, theme], cam_pos: [eye.x, eye.y, eye.z, 1.0] };
             self.queue.write_buffer(&self.pipes.planet_backing_uniform_buf, 0, cast_slice(&[backing]));
             pass.set_pipeline(if cutaway { &self.pipes.cutaway_interior } else { &self.pipes.fog_shell });
@@ -573,7 +576,7 @@ impl Renderer {
             }
             if cloud_a > 0.01 {
                 let clouds = HaloUniforms {
-                    view_proj: cam.view_proj(aspect),
+                    view_proj,
                     center: [0.0, 0.0, 0.0, CLOUD_RADIUS],
                     sun_dir: [sun.x, sun.y, sun.z, 1.0],
                     params: [cloud_a * 0.6, night, time, theme],
@@ -589,7 +592,7 @@ impl Renderer {
             if sim.level.world.cutaway_mode != CutawayMode::CoreXRay {
                 let moon_position = moon_position(time);
                 let moon = HaloUniforms {
-                    view_proj: cam.view_proj(aspect),
+                    view_proj,
                     center: [moon_position.x, moon_position.y, moon_position.z, 11.5],
                     sun_dir: [sun.x, sun.y, sun.z, 1.0],
                     params: [1.0, night, time, theme],
@@ -604,7 +607,7 @@ impl Renderer {
             }
             if !cutaway {
                 let rings = HaloUniforms {
-                    view_proj: cam.view_proj(aspect),
+                    view_proj,
                     center: [0.0; 4],
                     sun_dir: [sun.x, sun.y, sun.z, 1.0],
                     params: [1.0, night, time, theme],
@@ -619,7 +622,7 @@ impl Renderer {
             }
             if halo_a > 0.01 {
                 let halo = HaloUniforms {
-                    view_proj: cam.view_proj(aspect),
+                    view_proj,
                     center: [0.0, 0.0, 0.0, HALO_RADIUS],
                     sun_dir: [sun.x, sun.y, sun.z, 1.0],
                     params: [halo_a, night, time, theme],
@@ -634,27 +637,16 @@ impl Renderer {
             }
         }
         let fog_view = self.fog_tex.create_view(&Default::default());
-        self.post.trace_rays(&mut encoder, &depth_view, &fog_view, cam.view_proj(aspect), cam.view_proj(aspect).inverse(), eye, sun, time, theme, sim.level.world.cutaway_mode == CutawayMode::Off);
-        let bright = self.post.bloom_a_view().clone();
-        let blur_h = self.post.bloom_b_view().clone();
-        let blur_v = self.post.bloom_a_view().clone();
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("bright"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &bright, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None }).forget_lifetime();
-            self.post.draw_bright(&mut pass);
-        }
-        let texel = [3.0 / size[0].max(1) as f32, 3.0 / size[1].max(1) as f32];
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("blur-h"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &blur_h, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None }).forget_lifetime();
-            self.post.draw_blur(&mut pass, &bright, [texel[0], 0.0]);
-        }
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("blur-v"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &blur_v, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None }).forget_lifetime();
-            self.post.draw_blur(&mut pass, &blur_h, [0.0, texel[1]]);
-        }
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("composite"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: color_view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None }).forget_lifetime();
-            self.post.draw_composite(&mut pass, &depth_view, if sim.level.world.cutaway_mode == CutawayMode::Off { 0.45 } else { 0.0 }, cam.dist);
-        }
+        self.post.trace_rays(&mut encoder, &depth_view, &fog_view, view_proj, view_proj.inverse(), eye, sun, time, theme, sim.level.world.cutaway_mode == CutawayMode::Off);
+        self.post.finish(
+            &mut encoder,
+            color_view,
+            &depth_view,
+            view_proj.inverse(),
+            unjittered_vp,
+            if sim.level.world.cutaway_mode == CutawayMode::Off { 0.45 } else { 0.0 },
+            cam.dist,
+        );
         let mut extra = Vec::new();
         if let Some((jobs, descriptor)) = egui_jobs {
             extra = self.egui_renderer.update_buffers(&self.device, &self.queue, &mut encoder, &jobs, &descriptor);

@@ -62,6 +62,12 @@ struct VSOut {
     @location(5) pbr      : vec2<f32>,
     @location(6) lp       : vec4<f32>,
     @location(7) lp_far   : vec4<f32>,
+    @location(8) local_pos : vec3<f32>,
+    @location(9) local_n   : vec3<f32>,
+    @location(10) axis_x   : vec3<f32>,
+    @location(11) axis_y   : vec3<f32>,
+    @location(12) axis_z   : vec3<f32>,
+    @location(13) detail_mask : f32,
 };
 
 // M11: NO wrap — entity model matrices already place every part on the
@@ -167,6 +173,12 @@ fn vs_main(@builtin(instance_index) ii : u32, i : VSIn) -> VSOut {
     o.emissive = e.emissive.rgb + i.color * i.emissive;
     o.wpos = wp;
     o.space = e.emissive.a;
+    o.local_pos = local.pos;
+    o.local_n = normalize(local.normal);
+    o.axis_x = normalize(e.model[0].xyz);
+    o.axis_y = normalize(e.model[1].xyz);
+    o.axis_z = normalize(e.model[2].xyz);
+    o.detail_mask = select(0.0, 1.0, i.aux >= 32768.0 && i.emissive < 0.01);
     return o;
 }
 
@@ -186,6 +198,95 @@ fn vnoise2(p : vec2<f32>) -> f32 {
     let n01 = hash13(vec3<f32>(i + vec2<f32>(0.0, 1.0), 0.0));
     let n11 = hash13(vec3<f32>(i + vec2<f32>(1.0, 1.0), 0.0));
     return mix(mix(n00, n10, u.x), mix(n01, n11, u.x), u.y);
+}
+
+fn entity_box_uv(p : vec3<f32>, n : vec3<f32>) -> vec2<f32> {
+    let a = abs(n);
+    if (a.x >= a.y && a.x >= a.z) {
+        return p.yz;
+    }
+    if (a.y >= a.z) {
+        return p.xz;
+    }
+    return p.xy;
+}
+
+fn vnoise3(p : vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let n000 = hash13(i);
+    let n100 = hash13(i + vec3<f32>(1.0, 0.0, 0.0));
+    let n010 = hash13(i + vec3<f32>(0.0, 1.0, 0.0));
+    let n110 = hash13(i + vec3<f32>(1.0, 1.0, 0.0));
+    let n001 = hash13(i + vec3<f32>(0.0, 0.0, 1.0));
+    let n101 = hash13(i + vec3<f32>(1.0, 0.0, 1.0));
+    let n011 = hash13(i + vec3<f32>(0.0, 1.0, 1.0));
+    let n111 = hash13(i + vec3<f32>(1.0, 1.0, 1.0));
+    return mix(mix(mix(n000, n100, u.x), mix(n010, n110, u.x), u.y),
+        mix(mix(n001, n101, u.x), mix(n011, n111, u.x), u.y), u.z);
+}
+
+fn entity_micro_height(p : vec3<f32>) -> f32 {
+    return vnoise3(p * 64.0) * 0.68 + vnoise3(p * 173.0) * 0.32;
+}
+
+struct EntityPbrDetail {
+    albedo_mul : vec3<f32>,
+    normal_offset : vec3<f32>,
+    roughness_delta : f32,
+    ao : f32,
+}
+
+fn eval_entity_pbr_detail(local_pos : vec3<f32>, local_n : vec3<f32>, base_col : vec3<f32>, metallic : f32, cam_dist : f32) -> EntityPbrDetail {
+    var detail : EntityPbrDetail;
+    detail.albedo_mul = vec3<f32>(1.0);
+    detail.normal_offset = vec3<f32>(0.0);
+    detail.roughness_delta = 0.0;
+    detail.ao = 1.0;
+    let detail_fade = 1.0 - smoothstep(30.0, 120.0, cam_dist);
+    if (detail_fade <= 0.001) {
+        return detail;
+    }
+    let n = normalize(local_n);
+    var tangent = cross(n, vec3<f32>(0.0, 1.0, 0.0));
+    if (length(tangent) < 0.01) {
+        tangent = cross(n, vec3<f32>(1.0, 0.0, 0.0));
+    }
+    tangent = normalize(tangent);
+    let bitangent = normalize(cross(n, tangent));
+    if (metallic > 0.35) {
+        let panel_uv = entity_box_uv(local_pos, n) * 5.0;
+        let cell = fract(panel_uv);
+        let edge = min(min(cell.x, 1.0 - cell.x), min(cell.y, 1.0 - cell.y));
+        let seam = 1.0 - smoothstep(0.008, 0.035, edge);
+        let rim = (1.0 - smoothstep(0.025, 0.090, edge)) * smoothstep(0.004, 0.018, edge);
+        let brush = sin(dot(local_pos, tangent) * 210.0 + vnoise2(panel_uv * 9.0) * 3.0);
+        let groove = vec2<f32>(sign(cell.x - 0.5), sign(cell.y - 0.5)) * seam;
+        detail.normal_offset = (tangent * (brush * 0.018 - groove.x * 0.035)
+            + bitangent * (-groove.y * 0.035)) * detail_fade;
+        detail.albedo_mul = vec3<f32>(1.0 - seam * 0.24 + rim * 0.10);
+        detail.roughness_delta = (-rim * 0.18 + seam * 0.09 + brush * 0.025) * detail_fade;
+        detail.ao = 1.0 - seam * 0.38 * detail_fade;
+    } else {
+        let epsilon = 0.002;
+        let dx = entity_micro_height(local_pos + vec3<f32>(epsilon, 0.0, 0.0))
+            - entity_micro_height(local_pos - vec3<f32>(epsilon, 0.0, 0.0));
+        let dy = entity_micro_height(local_pos + vec3<f32>(0.0, epsilon, 0.0))
+            - entity_micro_height(local_pos - vec3<f32>(0.0, epsilon, 0.0));
+        let dz = entity_micro_height(local_pos + vec3<f32>(0.0, 0.0, epsilon))
+            - entity_micro_height(local_pos - vec3<f32>(0.0, 0.0, epsilon));
+        let gradient = vec3<f32>(dx, dy, dz) / (2.0 * epsilon);
+        let medium = vnoise3(local_pos * 23.0);
+        let fine = vnoise3(local_pos * 111.0);
+        detail.normal_offset = (gradient - n * dot(gradient, n)) * 0.00018 * detail_fade;
+        detail.albedo_mul = vec3<f32>(clamp(0.90 + fine * 0.16 + medium * 0.04, 0.72, 1.10));
+        detail.roughness_delta = (medium - 0.5) * 0.14 * detail_fade;
+        detail.ao = 1.0 - (1.0 - medium) * 0.18 * detail_fade;
+    }
+    // Keep very dark emitters from acquiring colored panel wear.
+    detail.albedo_mul = mix(vec3<f32>(1.0), detail.albedo_mul, smoothstep(0.005, 0.04, max(base_col.r, max(base_col.g, base_col.b))));
+    return detail;
 }
 
 // Keep the entity cloud pattern identical to the voxel cloud pattern.
@@ -359,13 +460,13 @@ fn ggx_specular(n: vec3<f32>, view_dir: vec3<f32>, sun: vec3<f32>, roughness: f3
 
 @fragment
 fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
-    let n = normalize(i.nrm);
+    var n = normalize(i.nrm);
     let up = normalize(i.wpos);
     let sun = normalize(g.sun_dir.xyz);
     let ring_shadow = select(1.0, ring_shadow_factor(i.wpos, sun), g.curve.x < 0.5);
     let sun_elev = dot(up, sun);
     let view_dir = normalize(g.cam_pos.xyz - i.wpos);
-    let ndl = max(dot(n, sun), 0.0);
+    var ndl = max(dot(n, sun), 0.0);
     var fog_vis = 1.0;
     let space = i.space > 0.5;
     if !space && g.curve.x > 2.5 {
@@ -421,25 +522,38 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     amb = amb + vec3<f32>(1.0, 0.48, 0.22) * twilight * 0.12;
     sun_col = mix(sun_col, vec3<f32>(1.0, 0.72, 0.42) * g.era_tint.rgb, golden_hour * 0.82);
     sun_col = sun_col + vec3<f32>(1.0, 0.48, 0.22) * twilight * 0.12;
-    let base_col = i.color;
+    var detail : EntityPbrDetail;
+    detail.albedo_mul = vec3<f32>(1.0);
+    detail.normal_offset = vec3<f32>(0.0);
+    detail.roughness_delta = 0.0;
+    detail.ao = 1.0;
+    if (i.detail_mask > 0.5) {
+        detail = eval_entity_pbr_detail(i.local_pos, i.local_n, i.color, i.pbr.x,
+            length(g.cam_pos.xyz - i.wpos));
+        let world_offset = i.axis_x * detail.normal_offset.x
+            + i.axis_y * detail.normal_offset.y + i.axis_z * detail.normal_offset.z;
+        n = normalize(n + world_offset);
+        ndl = max(dot(n, sun), 0.0);
+    }
+    let base_col = i.color * detail.albedo_mul;
     let metallic = i.pbr.x;
-    let roughness = i.pbr.y;
+    let roughness = clamp(i.pbr.y + detail.roughness_delta, 0.06, 0.98);
     let f0 = mix(vec3<f32>(0.04), base_col, metallic);
     let view_fresnel = f0 + (vec3<f32>(1.0) - f0)
         * pow(1.0 - max(dot(n, view_dir), 0.0), 5.0);
     let kd = (vec3<f32>(1.0) - view_fresnel) * (1.0 - metallic);
-    var col = base_col * kd * (amb + sun_col * ndl * sun_i);
-    col = col + sun_col * ggx_specular(n, view_dir, sun, roughness, f0) * sun_i;
+    var col = base_col * kd * (amb + sun_col * ndl * sun_i) * detail.ao;
+    col = col + sun_col * ggx_specular(n, view_dir, sun, roughness, f0) * sun_i * mix(0.65, 1.0, detail.ao);
     let clearcoat = ggx_specular(n, view_dir, sun, 0.14, vec3<f32>(0.04));
-    col = col + clearcoat * sun_col * (0.28 * (1.0 - roughness)) * sun_i;
+    col = col + clearcoat * sun_col * (0.28 * (1.0 - roughness)) * sun_i * mix(0.65, 1.0, detail.ao);
 
     let reflection_dir = reflect(-view_dir, n);
     let ibl_diffuse = textureSampleLevel(ibl_cube, ibl_sampler, n, 4.0).rgb;
     let ibl_specular = textureSampleLevel(ibl_cube, ibl_sampler, reflection_dir, roughness * 3.0).rgb;
     let ibl_weight = fog_vis * mix(0.12, 1.0, 1.0 - local_night) * g.era_tint.rgb;
     let ibl_reflection = min(ibl_specular, vec3<f32>(1.5)) * view_fresnel * mix(0.45, 1.0, metallic)
-        * mix(0.75, 1.0, ring_shadow);
-    col = col + base_col * kd * ibl_diffuse * ibl_weight * 0.72 + ibl_reflection * ibl_weight;
+        * mix(0.75, 1.0, ring_shadow) * detail.ao;
+    col = col + base_col * kd * ibl_diffuse * ibl_weight * 0.72 * detail.ao + ibl_reflection * ibl_weight;
 
     let near_uv = vec2<f32>(i.lp.x / i.lp.w * 0.5 + 0.5, 0.5 - i.lp.y / i.lp.w * 0.5);
     let far_uv = vec2<f32>(i.lp_far.x / i.lp_far.w * 0.5 + 0.5, 0.5 - i.lp_far.y / i.lp_far.w * 0.5);
@@ -486,8 +600,8 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
             let l_dir = to_l / max(dist, 0.001);
             let l_ndl = max(dot(n, l_dir), 0.15);
             let light_col = g.light_colors[li].rgb * g.light_colors[li].a;
-            let p_spec = ggx_specular(n, view_dir, l_dir, max(roughness, 0.16), f0) * light_col * att * 0.45;
-            pl = pl + base_col * light_col * att * l_ndl * 0.85;
+            let p_spec = ggx_specular(n, view_dir, l_dir, max(roughness, 0.16), f0) * light_col * att * 0.45 * mix(0.65, 1.0, detail.ao);
+            pl = pl + base_col * light_col * att * l_ndl * 0.85 * detail.ao;
             pl = pl + p_spec;
         }
     }

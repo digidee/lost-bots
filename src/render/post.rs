@@ -26,6 +26,15 @@ pub struct SkyUniforms {
     pub sun_dir: [f32; 4], // xyz = live planetary sun direction
 }
 
+/// TAA reprojection uniform mirror (matches tonemap.wgsl `TaaUniforms`).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct TaaUniforms {
+    pub inv_view_proj: Mat4,
+    pub prev_view_proj: Mat4,
+    pub params: [f32; 4],
+}
+
 pub const BLOOM_THRESHOLD: f32 = 1.15;
 pub const BLOOM_KNEE: f32 = 0.45;
 pub const BLOOM_INTENSITY: f32 = 0.45;
@@ -234,18 +243,25 @@ pub struct PostFx {
     queue: wgpu::Queue,
     uniform_buf: wgpu::Buffer,
     sky_buf: wgpu::Buffer,
+    taa_uniform_buf: wgpu::Buffer,
     sampler: wgpu::Sampler,
     sky_pipeline: wgpu::RenderPipeline,
     sky_bg: wgpu::BindGroup,
     bright_pipeline: wgpu::RenderPipeline,
     blur_pipeline: wgpu::RenderPipeline,
     composite_pipeline: wgpu::RenderPipeline,
+    taa_pipeline: wgpu::RenderPipeline,
     /// uniform@0 + tex@1 + smp@2 (bright pass, one blur direction).
     bloom_src_bgl: wgpu::BindGroupLayout,
     /// uniform@0 + (hdr tex@1 + smp@2) + (bloom tex@3 + smp@4) + depth@5
     composite_bgl: wgpu::BindGroupLayout,
+    taa_bgl: wgpu::BindGroupLayout,
     ray: RayTracer,
     hdr: Option<Target>,
+    taa_resolved: Option<Target>,
+    taa_history: Option<Target>,
+    taa_prev_view_proj: Option<Mat4>,
+    taa_frame_index: u32,
     bloom_a: Option<Target>,
     bloom_b: Option<Target>,
     size: [u32; 2],
@@ -267,6 +283,12 @@ impl PostFx {
         let sky_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sky-uniforms"),
             size: std::mem::size_of::<SkyUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let taa_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("taa-uniforms"),
+            size: std::mem::size_of::<TaaUniforms>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -336,6 +358,10 @@ impl PostFx {
         let bloom_src_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bloom-src-bgl"),
             entries: &[uniform_entry(0), tex_entry(1), smp_entry(2)],
+        });
+        let taa_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("taa-bgl"),
+            entries: &[uniform_entry(0), tex_entry(1), depth_entry(2), tex_entry(3), smp_entry(4)],
         });
 
         let sky_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -436,6 +462,14 @@ impl PostFx {
             surface_format,
             None,
         );
+        let taa_pipeline = pipeline(
+            &tonemap_src,
+            "vs_full",
+            "fs_taa",
+            &taa_bgl,
+            wgpu::TextureFormat::Rgba16Float,
+            None,
+        );
 
         let ray = RayTracer::new(device, queue, &sampler);
 
@@ -444,16 +478,23 @@ impl PostFx {
             queue: queue.clone(),
             uniform_buf,
             sky_buf,
+            taa_uniform_buf,
             sampler,
             sky_pipeline,
             sky_bg,
             bright_pipeline,
             blur_pipeline,
             composite_pipeline,
+            taa_pipeline,
             bloom_src_bgl,
             composite_bgl,
+            taa_bgl,
             ray,
             hdr: None,
+            taa_resolved: None,
+            taa_history: None,
+            taa_prev_view_proj: None,
+            taa_frame_index: 0,
             bloom_a: None,
             bloom_b: None,
             size: [0; 2],
@@ -472,17 +513,31 @@ impl PostFx {
     pub fn reset_temporal_history(&mut self) {
         self.ray.prev_view_proj = None;
         self.ray.frame_index = 0;
+        self.taa_prev_view_proj = None;
+        self.taa_frame_index = 0;
     }
 
     #[cfg(test)]
     pub(crate) fn temporal_history_is_reset(&self) -> bool {
-        self.ray.prev_view_proj.is_none() && self.ray.frame_index == 0
+        self.ray.prev_view_proj.is_none()
+            && self.ray.frame_index == 0
+            && self.taa_prev_view_proj.is_none()
+            && self.taa_frame_index == 0
     }
 
     #[cfg(test)]
     pub(crate) fn set_temporal_history_for_test(&mut self) {
         self.ray.prev_view_proj = Some(Mat4::IDENTITY);
         self.ray.frame_index = 9;
+        self.taa_prev_view_proj = Some(Mat4::IDENTITY);
+        self.taa_frame_index = 9;
+    }
+
+    pub fn taa_jitter_ndc(&self, size: [u32; 2]) -> glam::Vec2 {
+        if self.taa_prev_view_proj.is_none() {
+            return glam::Vec2::ZERO;
+        }
+        super::camera::halton_jitter(self.taa_frame_index, size)
     }
 
     /// (Re)create HDR + half-res bloom targets when the size changes.
@@ -491,7 +546,14 @@ impl PostFx {
             return;
         }
         let half = [(size[0].max(2)) / 2, (size[1].max(2)) / 2];
+        self.reset_temporal_history();
         self.hdr = Some(make_target(&self.device, "hdr-color", size));
+        let taa_usage = wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST;
+        self.taa_resolved = Some(make_ray_target(&self.device, "taa-resolved", size, taa_usage));
+        self.taa_history = Some(make_ray_target(&self.device, "taa-history", size, taa_usage));
         self.ray.target = None;
         self.ray.history = None;
         self.ray.ensure(size);
@@ -502,14 +564,6 @@ impl PostFx {
 
     pub fn hdr_view(&self) -> &wgpu::TextureView {
         &self.hdr.as_ref().expect("hdr target").view
-    }
-
-    pub fn bloom_a_view(&self) -> &wgpu::TextureView {
-        &self.bloom_a.as_ref().expect("bloom-a").view
-    }
-
-    pub fn bloom_b_view(&self) -> &wgpu::TextureView {
-        &self.bloom_b.as_ref().expect("bloom-b").view
     }
 
     pub fn ray_view(&self) -> &wgpu::TextureView { self.ray.view() }
@@ -551,6 +605,144 @@ impl PostFx {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        color_view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+        inv_view_proj: Mat4,
+        unjittered_view_proj: Mat4,
+        ssao_strength: f32,
+        focus_depth: f32,
+    ) {
+        let resolved = self.taa_resolved.as_ref().expect("taa-resolved").view.clone();
+        let history = self.taa_history.as_ref().expect("taa-history").view.clone();
+        let hdr = self.hdr.as_ref().expect("hdr").view.clone();
+        let jitter_ndc = self.taa_jitter_ndc(self.size);
+        let uniforms = TaaUniforms {
+            inv_view_proj,
+            prev_view_proj: self.taa_prev_view_proj.unwrap_or(unjittered_view_proj),
+            params: [
+                self.taa_prev_view_proj.is_some() as u32 as f32,
+                0.85,
+                jitter_ndc.x,
+                jitter_ndc.y,
+            ],
+        };
+        self.queue
+            .write_buffer(&self.taa_uniform_buf, 0, cast_slice(&[uniforms]));
+        let taa_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("taa-bg"),
+            layout: &self.taa_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.taa_uniform_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&hdr) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(depth_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&history) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("taa-resolve"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &resolved,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }).forget_lifetime();
+        pass.set_pipeline(&self.taa_pipeline);
+        pass.set_bind_group(0, &taa_bg, &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.taa_resolved.as_ref().expect("taa-resolved").texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.taa_history.as_ref().expect("taa-history").texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d { width: self.size[0], height: self.size[1], depth_or_array_layers: 1 },
+        );
+        self.taa_prev_view_proj = Some(unjittered_view_proj);
+        self.taa_frame_index = self.taa_frame_index.wrapping_add(1);
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("bloom-bright"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.bloom_a.as_ref().expect("bloom-a").view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }).forget_lifetime();
+        self.draw_bright(&mut pass, &resolved);
+        drop(pass);
+
+        let bloom_a = self.bloom_a.as_ref().expect("bloom-a").view.clone();
+        let bloom_b = self.bloom_b.as_ref().expect("bloom-b").view.clone();
+        let texel = [3.0 / self.size[0].max(1) as f32, 3.0 / self.size[1].max(1) as f32];
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("bloom-horizontal"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &bloom_b,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }).forget_lifetime();
+        self.draw_blur(&mut pass, &bloom_a, [texel[0], 0.0]);
+        drop(pass);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("bloom-vertical"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &bloom_a,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }).forget_lifetime();
+        self.draw_blur(&mut pass, &bloom_b, [0.0, texel[1]]);
+        drop(pass);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("composite"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: color_view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }).forget_lifetime();
+        self.draw_composite(&mut pass, depth_view, &resolved, ssao_strength, focus_depth);
+    }
+
     fn src_bind_group(&self, layout: &wgpu::BindGroupLayout, src: &wgpu::TextureView) -> wgpu::BindGroup {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("bloom-src-bg"),
@@ -573,9 +765,8 @@ impl PostFx {
     }
 
     /// Bright-pass: HDR -> current target (bloom_a).
-    pub fn draw_bright(&self, rp: &mut wgpu::RenderPass<'static>) {
-        let hdr = self.hdr.as_ref().expect("hdr").view.clone();
-        let bg = self.src_bind_group(&self.bloom_src_bgl, &hdr);
+    pub fn draw_bright(&self, rp: &mut wgpu::RenderPass<'static>, src: &wgpu::TextureView) {
+        let bg = self.src_bind_group(&self.bloom_src_bgl, src);
         self.write_params([0.0, 0.0, BLOOM_THRESHOLD, BLOOM_KNEE], [0.0; 4]);
         rp.set_pipeline(&self.bright_pipeline);
         rp.set_bind_group(0, &bg, &[]);
@@ -596,10 +787,10 @@ impl PostFx {
         &self,
         rp: &mut wgpu::RenderPass<'static>,
         depth_view: &wgpu::TextureView,
+        hdr_view: &wgpu::TextureView,
         ssao_strength: f32,
         focus_depth: f32,
     ) {
-        let hdr = self.hdr.as_ref().expect("hdr").view.clone();
         let bloom = self.bloom_a.as_ref().expect("bloom_a").view.clone();
         let ray = self.ray_view().clone();
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -612,7 +803,7 @@ impl PostFx {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&hdr),
+                    resource: wgpu::BindingResource::TextureView(hdr_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,

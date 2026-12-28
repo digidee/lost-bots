@@ -55,7 +55,9 @@ pub fn cube_mesh() -> (Vec<MeshVertex>, Vec<u32>) {
     let mut indices = Vec::new();
     for (normal, corners) in faces {
         let base = vertices.len() as u32;
-        vertices.extend(corners.into_iter().map(|pos| MeshVertex { pos, color: [1.0; 3], normal, emissive: 0.0, aux: 0.0 }));
+        vertices.extend(corners.into_iter().map(|pos| MeshVertex {
+            pos, color: [1.0; 3], normal, emissive: 0.0, aux: 0.0, uv: [0.0; 2],
+        }));
         indices.extend_from_slice(&[base, base+1, base+2, base, base+2, base+3]);
     }
     (vertices, indices)

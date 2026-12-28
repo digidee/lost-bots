@@ -229,6 +229,48 @@ fn read_vec3_accessor(root: &GltfRoot, bin: &[u8], acc_idx: usize) -> Result<Vec
     Ok(out)
 }
 
+fn read_vec2_accessor(root: &GltfRoot, bin: &[u8], acc_idx: usize) -> Result<Vec<[f32; 2]>, String> {
+    let acc = root
+        .accessors
+        .get(acc_idx)
+        .ok_or_else(|| format!("missing accessor {acc_idx}"))?;
+    if acc.component_type != 5126 {
+        return Err(format!("expected f32 VEC2 accessor, got {}", acc.component_type));
+    }
+    let bv_idx = acc
+        .buffer_view
+        .ok_or_else(|| format!("accessor {acc_idx} missing bufferView"))?;
+    let bv = root
+        .buffer_views
+        .get(bv_idx)
+        .ok_or_else(|| format!("missing bufferView {bv_idx}"))?;
+    let stride = bv.byte_stride.unwrap_or(8);
+    let base = bv.byte_offset + acc.byte_offset;
+    let mut out = Vec::with_capacity(acc.count);
+    for i in 0..acc.count {
+        let off = base + i * stride;
+        let slice = bin
+            .get(off..off + 8)
+            .ok_or_else(|| "accessor out of BIN bounds".to_string())?;
+        out.push([
+            f32::from_le_bytes(slice[0..4].try_into().unwrap()),
+            f32::from_le_bytes(slice[4..8].try_into().unwrap()),
+        ]);
+    }
+    Ok(out)
+}
+
+fn box_project_uv(pos: [f32; 3], normal: [f32; 3]) -> [f32; 2] {
+    let n = Vec3::from(normal).normalize_or(Vec3::Y).abs();
+    if n.x >= n.y && n.x >= n.z {
+        [pos[1], pos[2]]
+    } else if n.y >= n.z {
+        [pos[0], pos[2]]
+    } else {
+        [pos[0], pos[1]]
+    }
+}
+
 fn read_indices_accessor(root: &GltfRoot, bin: &[u8], acc_idx: usize) -> Result<Vec<u32>, String> {
     let acc = root
         .accessors
@@ -322,6 +364,17 @@ pub fn parse_glb(bytes: &[u8]) -> Result<(Vec<MeshVertex>, Vec<u32>), String> {
                 Some(&n_acc) => read_vec3_accessor(&root, bin, n_acc)?,
                 None => vec![[0.0, 1.0, 0.0]; positions.len()],
             };
+            let uvs = match prim.attributes.get("TEXCOORD_0") {
+                Some(&uv_acc) => read_vec2_accessor(&root, bin, uv_acc)?,
+                None => positions
+                    .iter()
+                    .zip(normals.iter())
+                    .map(|(&p, &n)| box_project_uv(p, n))
+                    .collect(),
+            };
+            if uvs.len() != positions.len() {
+                return Err("TEXCOORD_0 and POSITION counts differ".to_string());
+            }
             let mat = prim
                 .material
                 .and_then(|i| root.materials.get(i));
@@ -358,7 +411,7 @@ pub fn parse_glb(bytes: &[u8]) -> Result<(Vec<MeshVertex>, Vec<u32>), String> {
             let aux = (32768u32 | (r << 8) | (m << 1) | fixed) as f32;
 
             let base_v = verts.len() as u32;
-            for (p, n) in positions.iter().zip(normals.iter()) {
+            for ((p, n), uv) in positions.iter().zip(normals.iter()).zip(uvs.iter()) {
                 let nrm = Vec3::from(*n).normalize_or(Vec3::Y).to_array();
                 verts.push(MeshVertex {
                     pos: *p,
@@ -366,6 +419,7 @@ pub fn parse_glb(bytes: &[u8]) -> Result<(Vec<MeshVertex>, Vec<u32>), String> {
                     normal: nrm,
                     emissive: em_strength,
                     aux,
+                    uv: *uv,
                 });
             }
             if let Some(idx_acc) = prim.indices {
@@ -572,7 +626,8 @@ mod tests {
                 assert!(
                     v.pos.iter().all(|f| f.is_finite())
                         && v.normal.iter().all(|f| f.is_finite())
-                        && v.color.iter().all(|f| f.is_finite()),
+                        && v.color.iter().all(|f| f.is_finite())
+                        && v.uv.iter().all(|f| f.is_finite()),
                     "{} has non-finite vertex attributes",
                     id.filename()
                 );

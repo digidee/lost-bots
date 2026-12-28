@@ -2,7 +2,7 @@
 
 use glam::camera::rh::proj::directx;
 use glam::camera::rh::view::look_at_mat4;
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 
 use crate::voxel::{LAYER_H, PLANET_R};
 
@@ -41,6 +41,26 @@ impl Frustum {
 pub fn smoothstepf(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+pub fn halton_jitter(frame_index: u32, size: [u32; 2]) -> Vec2 {
+    if size[0] == 0 || size[1] == 0 {
+        return Vec2::ZERO;
+    }
+    fn radical_inverse(mut index: u32, base: u32) -> f32 {
+        let mut fraction = 1.0;
+        let mut value = 0.0;
+        while index > 0 {
+            fraction /= base as f32;
+            value += fraction * (index % base) as f32;
+            index /= base;
+        }
+        value
+    }
+    let index = frame_index % 8;
+    let jx = radical_inverse(index, 2) - 0.5;
+    let jy = radical_inverse(index, 3) - 0.5;
+    Vec2::new(2.0 * jx / size[0] as f32, 2.0 * jy / size[1] as f32)
 }
 
 pub fn space_alpha(dist: f32) -> f32 { smoothstepf(80.0, 140.0, dist) }
@@ -112,6 +132,10 @@ impl OrbitCamera {
 
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
         directx::perspective(0.9, aspect, 0.5, 2400.0) * look_at_mat4(self.eye(), self.look_target(), self.focus_dir)
+    }
+
+    pub fn jittered_view_proj(&self, aspect: f32, jitter_ndc: Vec2) -> Mat4 {
+        Mat4::from_translation(Vec3::new(jitter_ndc.x, jitter_ndc.y, 0.0)) * self.view_proj(aspect)
     }
 
     pub fn frustum(&self, aspect: f32) -> Frustum {
@@ -201,6 +225,20 @@ impl OrbitCamera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn halton_jitter_is_distinct_bounded_and_zero_sized_safe() {
+        let size = [1600, 900];
+        let offsets: Vec<Vec2> = (0..8).map(|frame| halton_jitter(frame, size)).collect();
+        for (index, offset) in offsets.iter().enumerate() {
+            assert!(offset.x.abs() <= 1.0 / size[0] as f32);
+            assert!(offset.y.abs() <= 1.0 / size[1] as f32);
+            assert!(offsets[..index].iter().all(|previous| *previous != *offset));
+        }
+        assert_eq!(halton_jitter(8, size), offsets[0]);
+        assert_eq!(halton_jitter(7, [0, 900]), Vec2::ZERO);
+        assert_eq!(halton_jitter(7, [1600, 0]), Vec2::ZERO);
+    }
 
     #[test]
     fn cinematic_motion_is_smooth_and_manual_input_takes_over() {
