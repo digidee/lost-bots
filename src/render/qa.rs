@@ -65,6 +65,15 @@ fn halo_radius_clears_crust_and_mountains() {
 }
 
 #[test]
+fn triplanar_pbr_terrain_materials_are_wired_and_compile() {
+    let wgsl = include_str!("../shaders/voxel.wgsl");
+    assert!(wgsl.contains("fn triplanar_sample"));
+    assert!(wgsl.contains("fn eval_triplanar_pbr"));
+    let gpu = crate::gpu::Gpu::headless();
+    let _renderer = Renderer::new(&gpu);
+}
+
+#[test]
 fn rgb_png_has_valid_chunks_crcs_scanlines_and_adler() {
     fn crc32(bytes: &[u8]) -> u32 {
         let mut crc = 0xffff_ffff;

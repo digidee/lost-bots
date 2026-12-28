@@ -71,6 +71,28 @@ fn quad(
         .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
+fn quad_ao(
+    mesh: &mut ChunkMesh,
+    points: [Vec3; 4],
+    normal: Vec3,
+    colors: [[f32; 3]; 4],
+    emissive: f32,
+    ao: [f32; 4],
+) {
+    let base = mesh.vertices.len() as u32;
+    for ((point, color), ao) in points.into_iter().zip(colors).zip(ao) {
+        mesh.vertices.push(MeshVertex {
+            pos: point.to_array(),
+            color,
+            normal: normal.to_array(),
+            emissive,
+            aux: ao,
+        });
+    }
+    mesh.indices
+        .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
 fn solid_quad(mesh: &mut ChunkMesh, points: [Vec3; 4], normal: Vec3, color: [f32; 3]) {
     quad(mesh, points, normal, [color; 4], 0.0, 0.0);
 }
@@ -127,7 +149,7 @@ fn surface_tile(mesh: &mut ChunkMesh, world: &World, tile: TileCoord) {
     let ao = tile_ao(world, tile);
     let points = tile_corners(tile).map(|point| point * radius_at(height));
     let colors = ao.map(|level| scale_color(base_color, ao_float(level)));
-    quad(mesh, points, tile.normal(), colors, emissive, 0.0);
+    quad_ao(mesh, points, tile.normal(), colors, emissive, ao.map(ao_float));
 
     let walls: [Wall; 4] = [
         (1, 0, tile.face.u_axis(), [(1.0, 0.0), (1.0, 1.0)], [1, 2]),
@@ -153,13 +175,18 @@ fn surface_tile(mesh: &mut ChunkMesh, world: &World, tile: TileCoord) {
             let e1t = corner(tile.face, tile.u, tile.v, ends[1].0, ends[1].1) * radius_at(layer);
             let e0b = corner(tile.face, tile.u, tile.v, ends[0].0, ends[0].1) * radius_at(layer - 1);
             let e1b = corner(tile.face, tile.u, tile.v, ends[1].0, ends[1].1) * radius_at(layer - 1);
-            quad(
+            quad_ao(
                 mesh,
                 [e0t, e0b, e1b, e1t],
                 normal,
                 layer_ao,
                 block.emissive() * if layer == height { 0.75 } else { 0.5 },
-                0.0,
+                [
+                    ao_float(ao[ao_indices[0]]),
+                    ao_float(ao[ao_indices[0]]),
+                    ao_float(ao[ao_indices[1]]),
+                    ao_float(ao[ao_indices[1]]),
+                ],
             );
         }
     }

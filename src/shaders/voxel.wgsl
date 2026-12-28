@@ -35,7 +35,7 @@ struct VSIn {
     @location(1) color    : vec3<f32>,  // rgb * baked AO
     @location(2) normal   : vec3<f32>,
     @location(3) emissive : f32,
-    @location(4) aux      : f32,        // coastal foam mask (ocean shell)
+    @location(4) aux      : f32,        // coastal foam (water) / baked AO (solid)
 };
 
 struct VSOut {
@@ -46,6 +46,7 @@ struct VSOut {
     @location(3) lp       : vec4<f32>,
     @location(4) wpos     : vec3<f32>,
     @location(5) aux      : f32,
+    @location(6) ao       : f32,
 };
 
 // M11: NO wrap_to_globe — the voxel mesh vertices are ALREADY true 3D
@@ -65,6 +66,7 @@ fn vs_main(i : VSIn) -> VSOut {
     o.emissive = i.emissive;
     o.wpos = p;
     o.aux = i.aux;
+    o.ao = i.aux;
     return o;
 }
 
@@ -350,6 +352,149 @@ fn adjacent_fluid(dir : vec3<f32>, lava : bool) -> f32 {
     return adjacent;
 }
 
+// M128: two-octave value-noise FBM sampled on all three cube planes.
+fn fbm2(p : vec2<f32>) -> f32 {
+    return vnoise2(p) * 0.64 + vnoise2(p * 2.03 + vec2<f32>(17.1, 9.7)) * 0.36;
+}
+
+fn triplanar_sample(wpos : vec3<f32>, n : vec3<f32>, scale : f32) -> f32 {
+    var weights = pow(abs(normalize(n)), vec3<f32>(4.0));
+    weights = weights / max(weights.x + weights.y + weights.z, 0.0001);
+    let p = wpos * scale;
+    return fbm2(p.yz) * weights.x + fbm2(p.xz) * weights.y + fbm2(p.xy) * weights.z;
+}
+
+fn perturb_triplanar_normal(wpos : vec3<f32>, n : vec3<f32>, height_grad : vec3<f32>, strength : f32) -> vec3<f32> {
+    let normal = normalize(n);
+    let tangent_grad = height_grad - normal * dot(height_grad, normal);
+    return normalize(normal - tangent_grad * strength);
+}
+
+fn triplanar_height_grad(wpos : vec3<f32>, n : vec3<f32>, scale : f32) -> vec3<f32> {
+    var tangent = cross(n, vec3<f32>(0.0, 1.0, 0.0));
+    if (length(tangent) < 0.01) {
+        tangent = cross(n, vec3<f32>(1.0, 0.0, 0.0));
+    }
+    tangent = normalize(tangent);
+    let bitangent = normalize(cross(n, tangent));
+    let epsilon = 0.035;
+    let dx = triplanar_sample(wpos + tangent * epsilon, n, scale)
+        - triplanar_sample(wpos - tangent * epsilon, n, scale);
+    let dy = triplanar_sample(wpos + bitangent * epsilon, n, scale)
+        - triplanar_sample(wpos - bitangent * epsilon, n, scale);
+    return tangent * (dx / (2.0 * epsilon)) + bitangent * (dy / (2.0 * epsilon));
+}
+
+fn triplanar_micro_bevel(wpos : vec3<f32>, cam_dist : f32) -> f32 {
+    let detail_fade = 1.0 - smoothstep(45.0, 145.0, cam_dist);
+    let tile_uv = fract(fog_atlas_uv(wpos) * vec2<f32>(384.0, 64.0));
+    let tile_edge = min(min(tile_uv.x, 1.0 - tile_uv.x), min(tile_uv.y, 1.0 - tile_uv.y));
+    let layer_frac = fract(length(wpos) / STEP_R);
+    let layer_edge = min(layer_frac, 1.0 - layer_frac);
+    let tile_bevel = 1.0 - smoothstep(0.0, 0.045, tile_edge);
+    let layer_bevel = 1.0 - smoothstep(0.0, 0.075, layer_edge);
+    return max(tile_bevel, layer_bevel * 0.72) * detail_fade;
+}
+
+struct TriplanarPbr {
+    albedo : vec3<f32>,
+    normal : vec3<f32>,
+    roughness : f32,
+    f0 : f32,
+    crevice_ao : f32,
+};
+
+fn eval_triplanar_pbr(wpos : vec3<f32>, n : vec3<f32>, base_color : vec3<f32>, theme : f32, ao : f32, cam_dist : f32) -> TriplanarPbr {
+    var p : TriplanarPbr;
+    p.albedo = base_color;
+    p.normal = n;
+    p.roughness = 0.78;
+    p.f0 = 0.04;
+    p.crevice_ao = 1.0;
+
+    let up = normalize(wpos);
+    let top = smoothstep(0.45, 0.90, dot(n, up));
+    let side = 1.0 - top;
+    let detail_fade = 1.0 - smoothstep(45.0, 145.0, cam_dist);
+    let broad = triplanar_sample(wpos, n, 0.42);
+    let medium = triplanar_sample(wpos, n, 2.3);
+    let fine = triplanar_sample(wpos, n, 10.0);
+    let cavity_noise = triplanar_sample(wpos, n, 3.7);
+    let micro_cavity = clamp(smoothstep(0.18, 0.82, cavity_noise) * 0.75 + fine * 0.25, 0.0, 1.0);
+    var height_strength = 0.045;
+
+    if (theme < 0.5) {
+        let blade_phase = (wpos.x + wpos.z) * 31.0 + medium * 8.0;
+        let blades = mix(0.5, 0.5 + 0.5 * sin(blade_phase), detail_fade);
+        let grass = mix(vec3<f32>(0.075, 0.24, 0.055), vec3<f32>(0.20, 0.39, 0.11), blades * 0.65 + broad * 0.35);
+        let moss = vec3<f32>(0.16, 0.30, 0.085) * (0.72 + medium * 0.56);
+        p.albedo = mix(base_color, mix(grass, moss, medium * 0.30), top * 0.84);
+        let strata = 0.5 + 0.5 * sin(length(wpos) * 10.0 + broad * 4.0);
+        let soil = vec3<f32>(0.25, 0.14, 0.075) * (0.72 + medium * 0.56);
+        let limestone = vec3<f32>(0.46, 0.43, 0.36) * (0.78 + fine * 0.30);
+        p.albedo = mix(p.albedo, mix(soil, limestone, strata), side * 0.88);
+        p.roughness = clamp(mix(0.76, 0.82, top) + (medium - 0.5) * 0.08, 0.68, 0.88);
+        height_strength = 0.065;
+    } else if (theme < 1.5) {
+        let elev = (length(wpos) - (BASE_R + 5.0 * STEP_R)) / STEP_R;
+        let shore = adjacent_fluid(up, false) * (1.0 - smoothstep(0.0, 1.3, max(elev, 0.0)));
+        let ripples = sin(dot(wpos, vec3<f32>(8.1, 2.7, 6.3)) + vnoise2(wpos.xz * 3.0) * 4.0);
+        let sand = mix(vec3<f32>(0.48, 0.34, 0.17), vec3<f32>(0.72, 0.59, 0.34), medium * 0.65 + ripples * 0.12 + 0.20);
+        let coral = step(0.94, fine) * detail_fade;
+        let sand_coral = mix(sand, vec3<f32>(0.62, 0.20, 0.16), coral * 0.55);
+        let turf = vec3<f32>(0.08, 0.27, 0.09) * (0.72 + broad * 0.56);
+        let basalt = vec3<f32>(0.025, 0.032, 0.038) * (0.70 + medium * 0.60);
+        let sand_mask = top * (1.0 - smoothstep(0.8, 1.8, elev));
+        p.albedo = mix(basalt, mix(turf, sand_coral, sand_mask), top);
+        p.albedo = mix(p.albedo, p.albedo * 0.68, shore * 0.65);
+        p.roughness = mix(0.72, 0.38, sand_mask);
+        p.roughness = mix(p.roughness, 0.26 + medium * 0.26, shore);
+        p.f0 = mix(0.04, 0.05, shore);
+        height_strength = 0.035;
+    } else if (theme < 2.5) {
+        let ice = smoothstep(0.50, 0.76, broad * 0.65 + medium * 0.35);
+        let snow = vec3<f32>(0.72, 0.84, 0.92) * (0.90 + fine * 0.14);
+        let glacial_ice = vec3<f32>(0.24, 0.58, 0.78) * (0.82 + medium * 0.36);
+        p.albedo = mix(snow, glacial_ice, ice);
+        p.roughness = mix(0.66, 0.22, ice);
+        p.f0 = 0.06;
+        height_strength = 0.085;
+    } else if (theme < 3.5) {
+        let fault = vnoise3(wpos * 1.7);
+        let ridge = 1.0 - abs(fault * 2.0 - 1.0);
+        let cracks = pow(clamp(ridge, 0.0, 1.0), 12.0);
+        let ash = smoothstep(0.56, 0.80, broad) * (1.0 - cracks);
+        let obsidian = vec3<f32>(0.022, 0.026, 0.034) * (0.72 + medium * 0.56);
+        let matte_ash = vec3<f32>(0.10, 0.082, 0.074) * (0.76 + fine * 0.40);
+        p.albedo = mix(obsidian, matte_ash, max(ash, cracks * 0.65));
+        p.roughness = mix(0.22, 0.84, max(ash, cracks));
+        p.f0 = 0.065;
+        let ember = adjacent_fluid(up, true) * (1.0 - micro_cavity) * (1.0 - smoothstep(0.0, 1.1, (length(wpos) - BASE_R) / STEP_R - 5.0));
+        p.albedo = p.albedo + vec3<f32>(0.24, 0.035, 0.008) * ember * 0.65;
+        height_strength = 0.075;
+    } else {
+        let warp = vnoise3(wpos * 0.38);
+        let bands = 0.5 + 0.5 * sin(length(wpos) * 5.2 + warp * 2.4);
+        let terracotta = vec3<f32>(0.55, 0.20, 0.09);
+        let ochre = vec3<f32>(0.76, 0.52, 0.26);
+        let dunes = sin(dot(wpos, vec3<f32>(2.4, 0.5, 1.3)) * 2.2 + warp * 3.0);
+        let sand = mix(vec3<f32>(0.55, 0.35, 0.15), vec3<f32>(0.78, 0.62, 0.34), medium * 0.55 + dunes * 0.10 + 0.25);
+        p.albedo = mix(mix(terracotta, ochre, bands), sand, top);
+        p.roughness = clamp(mix(0.82, 0.78, top) + (fine - 0.5) * 0.08, 0.70, 0.86);
+        height_strength = 0.05;
+    }
+
+    let height_grad = triplanar_height_grad(wpos, n, 9.0);
+    p.normal = perturb_triplanar_normal(wpos, n, height_grad, height_strength * detail_fade);
+    let bevel = triplanar_micro_bevel(wpos, cam_dist);
+    p.normal = normalize(p.normal + up * bevel * 0.14);
+    p.crevice_ao = clamp(ao * mix(0.84, 1.04, micro_cavity), 0.18, 1.0);
+    if (theme > 1.5 && theme < 2.5) {
+        p.albedo = mix(p.albedo, vec3<f32>(0.20, 0.55, 0.68), (1.0 - micro_cavity) * 0.16);
+    }
+    return p;
+}
+
 // Fourteen short radial samples along the sun give distant voxel cliffs a
 // soft shadow even when they are outside the orthographic shadow frustum.
 fn ray_march_voxel_shadow(wpos : vec3<f32>, n : vec3<f32>, sun : vec3<f32>) -> f32 {
@@ -450,7 +595,9 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let sun = normalize(g.sun_dir.xyz);
     let ring_shadow = select(1.0, ring_shadow_factor(i.wpos, sun), g.curve.x < 0.5);
     let sun_elev = dot(up, sun);
-    let ndl = max(dot(n, sun), 0.0);
+    let geometric_ndl = max(dot(n, sun), 0.0);
+    let cam_dist = length(g.cam_pos.xyz - i.wpos);
+    let detail_fade = 1.0 - smoothstep(45.0, 145.0, cam_dist);
     let fog_vis = sample_fog_vis(i.wpos);
     var cut_rim = 0.0;
     if (g.curve.x > 0.5) {
@@ -499,6 +646,9 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let surface_texel = textureLoad(fog_atlas, fog_atlas_coord(up), 0);
     let surface_revealed = select(0.0, 1.0, surface_texel.r > 0.5 && g.curve.x < 0.5);
     if (g.params.w < 0.5 && surface_revealed > 0.5) {
+        albedo = i.color / max(i.ao, 0.001) * grain;
+    }
+    if (g.params.w < 0.5 && surface_revealed > 0.5) {
         let r = length(i.wpos);
         let elev = (r - (BASE_R + 5.0 * STEP_R)) / STEP_R;
         let water_biome = g.model_offset.w < 0.5
@@ -521,7 +671,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
                 * (0.55 + 0.45 * convection);
         } else if (g.model_offset.w > 1.5 && g.model_offset.w < 2.5) {
             let flat_snow = smoothstep(0.68, 0.90, dot(n, up))
-                * smoothstep(0.08, 0.42, ndl) * smoothstep(9.0, 10.0, r / STEP_R - BASE_R / STEP_R);
+                * smoothstep(0.08, 0.42, geometric_ndl) * smoothstep(9.0, 10.0, r / STEP_R - BASE_R / STEP_R);
             let wind_phase = dot(i.wpos, vec3<f32>(3.1, -1.7, 2.3)) + vnoise3(i.wpos * 0.80) * 2.4;
             let drift = clamp(sin(wind_phase) * 0.72 + (vnoise3(i.wpos * 1.7) - 0.5) * 0.56, -1.0, 1.0);
             let snow_mask = flat_snow * surface_revealed;
@@ -562,10 +712,26 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         }
     }
 
+    // M128: revealed solid terrain gets procedural PBR; water, lava and fog
+    // retain their original normal, albedo and lighting response.
+    var pbr : TriplanarPbr;
+    pbr.albedo = albedo;
+    pbr.normal = n;
+    pbr.roughness = 0.78;
+    pbr.f0 = 0.04;
+    pbr.crevice_ao = 1.0;
+    if (g.params.w < 0.5 && surface_revealed > 0.5) {
+        pbr = eval_triplanar_pbr(i.wpos, n, albedo, g.model_offset.w, i.ao, cam_dist);
+        albedo = pbr.albedo * pbr.crevice_ao;
+        micro_bevel = max(micro_bevel, triplanar_micro_bevel(i.wpos, cam_dist));
+    }
+    let material_n = pbr.normal;
+    let ndl = max(dot(material_n, sun), 0.0);
+
     // Hemisphere ambient: cool indigo ground bounce below, sky blue above —
     // warm golden sun against indigo shadows makes blocks pop.
     // M19 Pass B: ambient + sun gently tinted by the planetary era.
-    let hemi = mix(vec3<f32>(0.18, 0.24, 0.36), vec3<f32>(0.36, 0.44, 0.60), dot(n, up) * 0.5 + 0.5);
+    let hemi = mix(vec3<f32>(0.18, 0.24, 0.36), vec3<f32>(0.36, 0.44, 0.60), dot(material_n, up) * 0.5 + 0.5);
     var amb = mix(hemi, hemi * 0.30, local_night) * g.era_tint.rgb;
     let sun_i = mix(1.0, 0.16, local_night) * ring_shadow;
     var sun_col = mix(vec3<f32>(1.0, 0.94, 0.82), vec3<f32>(0.55, 0.66, 0.98), local_night) * g.era_tint.rgb;
@@ -587,7 +753,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     if g.params.w < 0.5 {
         let uv = vec2<f32>(i.lp.x / i.lp.w * 0.5 + 0.5, 0.5 - i.lp.y / i.lp.w * 0.5);
         let shadow_map_factor = shadow_factor(uv, i.lp.z / i.lp.w * 0.5 + 0.5, ndl);
-        let voxel_ray_shadow = ray_march_voxel_shadow(i.wpos, n, sun);
+        let voxel_ray_shadow = ray_march_voxel_shadow(i.wpos, material_n, sun);
         let shadow = min(shadow_map_factor, mix(0.32, 1.0, voxel_ray_shadow));
         col = col * shadow;
         col = col * cloud_shadow_factor(i.wpos, t, sun_elev);
@@ -597,37 +763,42 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         // M28: backlit Cryo ice transmits a crisp cyan-sapphire glow through
         // bright snow and ice tiles, strongest on the sunlit side of the planet.
         if g.model_offset.w > 1.5 && g.model_offset.w < 2.5 {
-            let back_scatter = pow(max(dot(-view_dir, sun), 0.0), 3.0) * 0.45 + (1.0 - max(dot(n, view_dir), 0.0)) * 0.35;
+            let back_scatter = pow(max(dot(-view_dir, sun), 0.0), 3.0) * 0.45 + (1.0 - max(dot(material_n, view_dir), 0.0)) * 0.35;
             let ice_weight = smoothstep(0.35, 0.75, dot(albedo, vec3<f32>(0.33)));
             col = col + vec3<f32>(0.12, 0.58, 0.88) * back_scatter * 0.24
                 * ice_weight * (1.0 - local_night) * ring_shadow;
         }
         // Biome-specific PBR response: wet oceans, polished ice, dry rock and
         // molten volcanic surfaces now read differently under the same sun.
-        var roughness = 0.78;
-        var f0 = 0.04;
-        var spec_strength = 0.26;
-        if (g.model_offset.w > 0.5 && g.model_offset.w < 1.5) {
-            roughness = 0.38;
-            f0 = 0.08;
-            spec_strength = 0.48;
-        } else if (g.model_offset.w > 1.5 && g.model_offset.w < 2.5) {
-            roughness = 0.16;
-            f0 = 0.14;
-            spec_strength = 0.72;
-        } else if (g.model_offset.w > 3.5) {
-            roughness = 0.92;
-            spec_strength = 0.08;
+        var roughness = pbr.roughness;
+        var f0 = pbr.f0;
+        var spec_strength = 0.72;
+        if (surface_revealed < 0.5) {
+            roughness = 0.78;
+            f0 = 0.04;
+            spec_strength = 0.26;
+            if (g.model_offset.w > 0.5 && g.model_offset.w < 1.5) {
+                roughness = 0.38;
+                f0 = 0.08;
+                spec_strength = 0.48;
+            } else if (g.model_offset.w > 1.5 && g.model_offset.w < 2.5) {
+                roughness = 0.16;
+                f0 = 0.14;
+                spec_strength = 0.72;
+            } else if (g.model_offset.w > 3.5) {
+                roughness = 0.92;
+                spec_strength = 0.08;
+            }
         }
-        roughness = mix(roughness, 0.14, wet);
+        roughness = mix(roughness, select(0.14, 0.26, surface_revealed > 0.5), wet);
         spec_strength = mix(spec_strength * drift_spec, 0.68, wet);
         col = col + vec3<f32>(1.0, 0.28, 0.04) * ember_rim * 0.28 * (0.65 + 0.35 * local_night);
-        col = col + sun_col * ggx_specular(n, view_dir, sun, roughness, f0) * sun_i * spec_strength;
+        col = col + sun_col * ggx_specular(material_n, view_dir, sun, roughness, f0) * sun_i * spec_strength;
         if (g.model_offset.w > 1.5 && g.model_offset.w < 2.5) {
-            let glitter = step(0.982, micro_noise) * ndl * (1.0 - local_night);
+            let glitter = step(0.982, micro_noise) * ndl * (1.0 - local_night) * detail_fade;
             col = col + vec3<f32>(0.55, 0.82, 1.0) * glitter * 0.65;
         }
-        let spec_fresnel = pow(1.0 - max(dot(n, view_dir), 0.0), 5.0);
+        let spec_fresnel = pow(1.0 - max(dot(material_n, view_dir), 0.0), 5.0);
         col = col + hemi * spec_fresnel * 0.08 * (1.0 - local_night);
     }
 
@@ -642,13 +813,13 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         if (dist < radius) {
             let att = pow(1.0 - dist / radius, 2.0) / (1.0 + dist * dist * 0.18);
             let l_dir = to_l / max(dist, 0.001);
-            let l_ndl = max(dot(n, l_dir), 0.15);
+            let l_ndl = max(dot(material_n, l_dir), 0.15);
             let light = g.light_colors[li].rgb * g.light_colors[li].a;
             pl = pl + albedo * light * att * l_ndl * 0.85;
-            if (g.params.w > 0.5 || wet > 0.001) {
-                let point_roughness = select(0.14, 0.18, g.params.w > 0.5);
-                let point_strength = select(0.68, 0.85, g.params.w > 0.5);
-                water_point_spec = water_point_spec + light * ggx_specular(n, normalize(g.cam_pos.xyz - i.wpos), l_dir, point_roughness, 0.02) * att * point_strength;
+            if (g.params.w > 0.5) {
+                water_point_spec = water_point_spec + light * ggx_specular(material_n, normalize(g.cam_pos.xyz - i.wpos), l_dir, 0.18, 0.02) * att * 0.85;
+            } else if (surface_revealed > 0.5) {
+                water_point_spec = water_point_spec + light * ggx_specular(material_n, normalize(g.cam_pos.xyz - i.wpos), l_dir, pbr.roughness, pbr.f0) * att * 0.55;
             }
         }
     }
