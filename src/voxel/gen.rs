@@ -11,7 +11,7 @@ use crate::sim::{Gate, GateKind, Hazard, Level, SkillKind, Trap, EAST};
 use crate::sim::CARDINALS;
 use crate::voxel::block::Block;
 use crate::voxel::{
-    step_tile_with_dir, Face, PlanetTheme, TileCoord, UndergroundCell, World,
+    step_tile_with_dir, Face, PlanetTheme, TileCoord, UndergroundCell, World, PLANET_R,
 };
 
 #[derive(Clone)]
@@ -141,9 +141,13 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
         }
     }
     let mut route_attempts = 0;
+    // Seed the alternating turn parity deterministically; retries flip it so a
+    // square loop back to the pod cannot survive repeated construction.
+    let turn_parity_base = ((seed ^ (planet as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)) >> 7) & 1;
     let (route, turn_tiles, turn_overshoots) = 'construction: loop {
         route_attempts += 1;
         assert!(route_attempts <= 256, "could not construct route for planet {planet} with segments {segments:?}");
+        let turn_parity = turn_parity_base ^ ((route_attempts - 1) & 1) as u64;
         if route_attempts > 1 {
             let total = segments.iter().sum::<usize>();
             segments.fill(1);
@@ -169,11 +173,31 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
                 let overshoot = step_tile_with_dir(*route.last().unwrap(), direction.0, direction.1).0;
                 if !visited.insert(overshoot) { continue 'construction; }
                 turn_overshoots.push(overshoot);
-                direction = (-direction.1, direction.0);
+                // Alternate left/right turns sweep the route outward across the
+                // planet instead of spiraling it back into a square around the pod.
+                direction = if (index + turn_parity as usize).is_multiple_of(2) {
+                    (-direction.1, direction.0)
+                } else {
+                    (direction.1, -direction.0)
+                };
                 turn_tiles.insert(*route.last().unwrap());
             }
         }
         assert_eq!(route.len(), length);
+        // Keep the ship far from the pod on flattened ground so a single
+        // Blocker cannot bypass the whole course with a 4-5 tile walk back.
+        let pod = route[0];
+        let ship = *route.last().unwrap();
+        let separation = (ship.normal() - pod.normal()).length() * PLANET_R;
+        let required = (length as f32 * 0.42).min(24.0);
+        let early_end = (route.len() / 3).max(2);
+        let doubles_back = route[..early_end]
+            .iter()
+            .any(|&tile| (tile.normal() - ship.normal()).length() * PLANET_R < required * 0.5);
+        // Relax gracefully after 128 attempts so extreme planets never panic.
+        if route_attempts <= 128 && (separation < required || doubles_back) {
+            continue 'construction;
+        }
         break (route, turn_tiles, turn_overshoots);
     };
     // Seamless continental FBM on every cube-sphere face. The route is
@@ -481,7 +505,8 @@ pub fn verify_level_solvability(level: &Level) -> bool {
     let start_score = ((1.0 - initial.tile.normal().dot(level.ship_tile.normal())) * 10_000.0) as u64;
     let mut queue = BinaryHeap::from([Reverse((start_score, 0u64, initial))]);
     let mut serial = 0u64;
-    let mut seen = HashSet::from([initial]);
+    let state_key = |s: &State| (s.tile, s.depth, s.remaining, s.owned, s.gates_open);
+    let mut seen = HashSet::from([state_key(&initial)]);
     // The bound keeps malformed levels and deep, charge-rich searches bounded.
     for _ in 0..400_000 {
         let Some(Reverse((_, _, state))) = queue.pop() else {
@@ -490,6 +515,7 @@ pub fn verify_level_solvability(level: &Level) -> bool {
         if state.depth == 0 && state.tile == level.ship_tile {
             return true;
         }
+        let mut reached = false;
         let mut enqueue = |mut next: State| {
             next.cost = state.cost + 1;
             for (index, gate) in level.gates.iter().enumerate() {
@@ -497,9 +523,16 @@ pub fn verify_level_solvability(level: &Level) -> bool {
                     next.gates_open |= 1 << index;
                 }
             }
-            if seen.insert(next) {
+            if next.depth == 0 && next.tile == level.ship_tile {
+                reached = true;
+                return;
+            }
+            if seen.insert(state_key(&next)) {
                 let heuristic = ((1.0 - next.tile.normal().dot(level.ship_tile.normal())) * 10_000.0) as u64;
-                let score = heuristic + next.cost as u64 * 10;
+                let rem_sum: u64 = next.remaining.iter().map(|&c| c as u64).sum();
+                let init_sum: u64 = initial.remaining.iter().map(|&c| c as u64).sum();
+                let spent = init_sum.saturating_sub(rem_sum);
+                let score = heuristic + next.cost as u64 * 10 + next.depth as u64 * 350 + spent * 45;
                 serial += 1;
                 queue.push(Reverse((score, serial, next)));
             }
@@ -583,6 +616,9 @@ pub fn verify_level_solvability(level: &Level) -> bool {
         if state.depth > 0 && state.remaining[skill_index(SkillKind::Climber)] > 0 {
             enqueue(State { depth: state.depth - 1, ..spend(state, SkillKind::Climber) });
         }
+        if reached {
+            return true;
+        }
     }
     false
 }
@@ -618,6 +654,34 @@ mod tests {
             assert!(level.charges(SkillKind::Builder) >= 1);
             assert!(level.charges(SkillKind::Basher) >= 1);
             assert!(level.charges(SkillKind::Floater) >= 1);
+        }
+    }
+
+    #[test]
+    fn hard_and_expert_planets_keep_ship_far_from_pod() {
+        for planet in 1..=20 {
+            for seed in 0..3u64 {
+                let level = generate_level(planet, seed);
+                let pod = level.pod_tile;
+                let ship = level.ship_tile;
+                let separation = (ship.normal() - pod.normal()).length() * PLANET_R;
+                // A left-only square loop parks the ship 4-5 tiles (~7-9 units)
+                // from the pod on flattened ground; demand a real walk instead.
+                assert!(separation >= 10.0,
+                    "planet {planet}, seed {seed}: ship only {separation:.2} units from pod");
+                if planet >= 8 {
+                    assert!(separation >= 10.0,
+                        "expert planet {planet}, seed {seed}: weak separation {separation:.2} units");
+                }
+                let early_end = (level.route.len() / 3).max(2);
+                let closest_early = level.route[..early_end]
+                    .iter()
+                    .map(|tile| (tile.normal() - ship.normal()).length() * PLANET_R)
+                    .fold(f32::INFINITY, f32::min);
+                assert!(closest_early >= 8.0,
+                    "planet {planet}, seed {seed}: route doubles back {closest_early:.2} units from ship");
+                assert!(verify_level_solvability(&level), "planet {planet}, seed {seed} is unsolvable");
+            }
         }
     }
 

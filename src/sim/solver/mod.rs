@@ -1223,7 +1223,9 @@ mod tests {
         assert_eq!(report.wins, 100);
         assert_eq!(report.total_lost, 0);
         assert_eq!(report.survival_pct(), 100.0);
-        assert!(report.avg_skills() < 3.71);
+        // Expert planets now sweep outward over real obstacles instead of
+        // looping back to the pod, so skill usage rose from the ~3.6 era.
+        assert!(report.avg_skills() < 5.6);
         assert!(report.format_ascii().is_ascii());
 
         let minimal = report
@@ -1256,7 +1258,9 @@ mod tests {
         assert_eq!(report.wins, 100);
         assert_eq!(report.total_lost, 0);
         assert_eq!(report.survival_pct(), 100.0);
-        assert!(report.avg_skills() < 3.71);
+        // Expert planets now sweep outward over real obstacles instead of
+        // looping back to the pod, so skill usage rose from the ~3.6 era.
+        assert!(report.avg_skills() < 5.6);
         let formatted = report.format_ascii();
         assert!(formatted.is_ascii());
         assert!(formatted.contains("MINIMAL="));
@@ -1292,7 +1296,9 @@ mod tests {
         assert_eq!(report.wins, 100);
         assert_eq!(report.total_lost, 0);
         assert_eq!(report.survival_pct(), 100.0);
-        assert!(report.avg_skills() <= 3.66);
+        // Expert planets now sweep outward over real obstacles instead of
+        // looping back to the pod, so skill usage rose from the ~3.6 era.
+        assert!(report.avg_skills() <= 5.6);
 
         let formatted = report.format_ascii();
         assert!(formatted.is_ascii());
