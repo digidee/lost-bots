@@ -55,16 +55,18 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let outer_limb = mix(day_limb, vec3<f32>(0.025, 0.055, 0.22), local_night);
     let mie = pow(max(dot(-view_dir, sun), 0.0), 10.0) * 0.55;
     col = col + vec3<f32>(1.0, 0.72, 0.32) * mie * fres;
+    var aurora_term = vec3<f32>(0.0);
     if (g.params.w > 1.5 && g.params.w < 2.5) {
-        let latitude = abs(n.y);
         let azimuth = atan2(n.z, n.x);
         let wave = sin(azimuth * 7.0 + g.params.z * 0.65);
-        let ribbon = pow(0.5 + 0.5 * sin(azimuth * 19.0 + wave * 3.0 + n.y * 18.0 - g.params.z * 1.4), 5.0);
+        let ribbon = pow(0.5 + 0.5 * sin(azimuth * 14.0 + wave * 2.8 + n.y * 12.0 - g.params.z * 1.2), 2.4);
         let shimmer = 0.65 + 0.35 * sin(azimuth * 31.0 - g.params.z * 2.1);
-        let polar = smoothstep(0.45, 0.82, latitude);
-        let aurora = mix(vec3<f32>(0.08, 0.95, 0.48), vec3<f32>(0.48, 0.20, 1.0),
+        let polar = smoothstep(0.42, 0.78, abs(n.y));
+        let aurora = mix(vec3<f32>(0.08, 0.98, 0.54), vec3<f32>(0.52, 0.24, 1.0),
             0.5 + 0.5 * sin(azimuth * 5.0 + g.params.z * 0.4));
-        col = col + aurora * ribbon * polar * fres * shimmer * (0.16 + 0.30 * g.params.y);
+        aurora_term = aurora * ribbon * polar * pow(fres, 0.75) * shimmer * (0.42 + 0.55 * g.params.y);
+    } else if (g.params.w > 2.5 && g.params.w < 3.5) {
+        aurora_term = aurora_term + vec3<f32>(1.0, 0.36, 0.10) * outer_fres * 0.24 * (0.6 + 0.4 * local_night);
     }
-    return vec4<f32>((col * fres + outer_limb * outer_fres * 0.34) * g.params.x, 1.0);
+    return vec4<f32>((col * fres + outer_limb * outer_fres * 0.34 + aurora_term) * g.params.x, 1.0);
 }
