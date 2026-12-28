@@ -599,6 +599,12 @@ impl BenchReport {
             )
             .unwrap();
         }
+        let policies = [
+            self.results.iter().filter(|run| run.policy == "FAST").count(),
+            self.results.iter().filter(|run| run.policy == "SAFE").count(),
+            self.results.iter().filter(|run| run.policy == "THRIFTY").count(),
+            self.results.iter().filter(|run| run.policy == "MINIMAL").count(),
+        ];
         writeln!(
             output,
             "TOTAL  runs={} wins={} saved={} lost={} survival={:.2}% avg_time_left={:.2}% avg_skills={:.2}",
@@ -609,6 +615,12 @@ impl BenchReport {
             self.survival_pct(),
             self.avg_time_left_pct(),
             self.avg_skills()
+        )
+        .unwrap();
+        writeln!(
+            output,
+            "POLICIES FAST={} SAFE={} THRIFTY={} MINIMAL={}",
+            policies[0], policies[1], policies[2], policies[3]
         )
         .unwrap();
         output
@@ -1726,9 +1738,20 @@ mod tests {
         let report = run_benchmark(5, 2);
         assert_eq!(report.wins, 10);
         assert!(report.survival_pct() >= 99.0);
-        let report = report.format_ascii();
-        assert!(report.contains("avg_skills="));
-        assert!(report.is_ascii());
+        let formatted = report.format_ascii();
+        assert!(formatted.contains("avg_skills="));
+        let policies = formatted
+            .lines()
+            .find(|line| line.starts_with("POLICIES FAST="))
+            .expect("policy distribution must be present");
+        let counts: Vec<u64> = policies
+            .strip_prefix("POLICIES ")
+            .unwrap()
+            .split_whitespace()
+            .map(|policy| policy.split_once('=').unwrap().1.parse().unwrap())
+            .collect();
+        assert_eq!(counts.iter().sum::<u64>(), report.runs);
+        assert!(formatted.is_ascii());
     }
 
     #[test]

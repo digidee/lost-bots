@@ -116,12 +116,13 @@ impl State {
 
     fn reset(&mut self, next: bool) {
         self.renderer.reset_temporal_history();
+        self.camera.set_cinematic(false);
+        self.camera.auto_orbit = false;
         if next { self.config.planet = self.config.planet.saturating_add(1).max(1); }
         let level = generate_level(self.config.planet, self.config.seed);
         self.camera.set_focus_dir(voxel::tile_normal(level.pod_tile));
         self.sim = GameSim::new(level);
         self.solver = sim::solver::AutoSolver::new(&self.sim.level);
-        self.camera.set_cinematic(self.auto_solve);
         self.free_camera = false;
         self.hud.auto_status.clear();
         self.hud.seed = self.config.seed;
