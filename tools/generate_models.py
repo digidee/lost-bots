@@ -522,7 +522,7 @@ def build_researcher():
 
 
 def build_pod():
-    # Orbital Drop Pod: articulated heat shields, shock struts, and a forward hatch.
+    # Orbital Drop Pod: articulated heat shields, twin dampers, and a forward hatch.
     ring('Beveled octagonal Graphite base ring', (0, 0, 0.10), 0.50, 0.29, 0.14,
          P['dark'], sides=8)
     ring('Titanium base-ring upper bevel', (0, 0, 0.175), 0.47, 0.34, 0.025,
@@ -530,20 +530,33 @@ def build_pod():
     for i in range(4):
         a = i * TAU / 4 + math.pi / 4
         radial = (math.cos(a), math.sin(a))
+        tangent = (-radial[1], radial[0])
         hip = (0.27 * radial[0], 0.27 * radial[1], 0.30)
         foot = (0.45 * radial[0], 0.45 * radial[1], 0.055)
         rod('Angled Titanium landing shock strut', hip, foot, 0.035, P['metal'])
         sphere('Shock-strut articulation bearing', hip, (0.052,) * 3, P['dark'])
+        damper_hip = (hip[0] + tangent[0] * 0.065, hip[1] + tangent[1] * 0.065, 0.285)
+        damper_foot = (foot[0] + tangent[0] * 0.045, foot[1] + tangent[1] * 0.045, 0.06)
+        rod('Secondary hydraulic damper piston', damper_hip, damper_foot,
+            0.016, P['metal'], vertices=12)
+        sleeve_end = tuple((Vector(damper_hip) * 0.58 + Vector(damper_foot) * 0.42))
+        rod('Secondary graphite damper sleeve', damper_hip, sleeve_end,
+            0.024, P['dark'], vertices=12)
+        sphere('Damper upper ball joint', damper_hip, (0.026,) * 3, P['metal'])
         box('Titanium landing shock foot pad', foot, (0.16, 0.13, 0.05),
             P['metal'], 0.009, rot=(0, 0, a))
+        for offset in (-0.045, 0.0, 0.045):
+            tread = (foot[0] + radial[0] * offset, foot[1] + radial[1] * offset, 0.025)
+            box('Graphite foot-pad tread rib', tread, (0.018, 0.14, 0.012),
+                P['dark'], 0.002, rot=(0, 0, a))
         box('SolarAmber foot-pad marker',
             (0.47 * radial[0], 0.47 * radial[1], 0.083),
             (0.075, 0.022, 0.008), P['amber'], 0.002, rot=(0, 0, a))
 
         # Each trapezoidal petal splays outward and carries a ceramic ablative tip.
-        def petal_point(radius, tangent, z):
-            return (radius * radial[0] + tangent * -radial[1],
-                    radius * radial[1] + tangent * radial[0], z)
+        def petal_point(radius, tangent_offset, z):
+            return (radius * radial[0] + tangent_offset * tangent[0],
+                    radius * radial[1] + tangent_offset * tangent[1], z)
         verts = [petal_point(0.23, -0.085, 0.37), petal_point(0.23, 0.085, 0.37),
                  petal_point(0.48, -0.15, 0.17), petal_point(0.48, 0.15, 0.17),
                  petal_point(0.23, -0.085, 0.40), petal_point(0.23, 0.085, 0.40),
@@ -555,12 +568,33 @@ def build_pod():
         petal.data.polygons[3].material_index = 1
         rod('Ceramic petal outer edge', petal_point(0.48, -0.14, 0.22),
             petal_point(0.48, 0.14, 0.22), 0.014, P['light'], vertices=12)
+        for side in (-1, 1):
+            rod('Sculpted Titanium heat-shield structural rib',
+                petal_point(0.25, side * 0.052, 0.407),
+                petal_point(0.465, side * 0.12, 0.219), 0.009, P['metal'], vertices=10)
 
     cone('Central pressurized capsule', (0, 0, 0.59), 0.245, 0.17, 0.66,
          P['body'], vertices=16, bevel=0.016)
     sphere('Pressurized capsule crown', (0, 0, 0.92), (0.17, 0.17, 0.12), P['metal'])
     for z, radius in ((0.34, 0.24), (0.68, 0.20), (0.84, 0.17)):
         torus('Capsule pressure reinforcement', (0, 0, z), radius, 0.012, P['dark'])
+
+    # Four cardinal RCS pods each carry opposed micro-nozzles at the shoulder.
+    for i in range(4):
+        a = i * TAU / 4
+        radial = Vector((math.cos(a), math.sin(a), 0))
+        tangent = Vector((-math.sin(a), math.cos(a), 0))
+        center = radial * 0.205 + Vector((0, 0, 0.78))
+        box('Graphite RCS attitude-thruster pod', center, (0.09, 0.07, 0.07),
+            P['dark'], 0.012, rot=(0, 0, a))
+        for side in (-1, 1):
+            start = center + tangent * side * 0.025
+            end = center + tangent * side * 0.052
+            rod('Micro Titanium RCS nozzle', start, end, 0.010, P['metal'], vertices=10)
+
+    # A recessed telemetry band sits proud of the crown without hiding its shell.
+    torus('Graphite crown telemetry-ring recess', (0, 0, 0.90), 0.177, 0.014, P['dark'])
+    torus('Recessed IonCyan orbital telemetry ring', (0, 0, 0.90), 0.181, 0.006, P['cyan'])
 
     # Blender -Y exports to glTF +Z, facing the bots' march direction.
     box('Recessed deployment hatch bay', (0, -0.225, 0.46), (0.31, 0.065, 0.25),
@@ -576,23 +610,43 @@ def build_pod():
     for x in (-0.07, 0.07):
         box('Hatch central cyan rib', (x, -0.278, 0.46), (0.012, 0.008, 0.12),
             P['cyan'], 0.002)
+    for x in (-0.17, 0.17):
+        for z in (0.39, 0.53):
+            cyl('Titanium deployment-hatch hinge knuckle', (x, -0.267, z),
+                0.018, 0.055, P['metal'], vertices=16)
+    box('Overhead boarding floodlight housing', (0, -0.267, 0.655),
+        (0.28, 0.055, 0.045), P['dark'], 0.009)
+    box('IonCyan overhead boarding floodlight bar', (0, -0.296, 0.645),
+        (0.23, 0.012, 0.018), P['cyan'], 0.003)
 
     for x in (-0.105, 0.105):
         rod('Slender Titanium telemetry antenna', (x, 0.075, 0.96), (x, 0.075, 1.25),
             0.011, P['metal'], vertices=12)
         sphere('Telemetry antenna joint', (x, 0.075, 1.00), (0.022,) * 3, P['dark'])
+        sphere('SolarAmber twin antenna tip beacon', (x, 0.075, 1.26),
+               (0.018, 0.018, 0.020), P['amber'])
     cyl('Apex beacon cap base', (0, 0, 1.015), 0.055, 0.09, P['dark'], vertices=16)
     cone('Glowing SolarAmber apex beacon cap', (0, 0, 1.10), 0.052, 0.018, 0.12,
          P['amber'], vertices=16, bevel=0.004)
 
 
 def build_ship():
-    # Sleek delta fuselage with sculpted spine fins, fuel pods, ion bells, and gear.
+    # Hero delta fuselage with armored wings, canted fins, and gimbaled ion bells.
     sphere('Tinted streamlined fuselage', (0, 0.01, 0.30), (0.115, 0.40, 0.105), P['body'])
     cone('Tapered nose', (0, -0.40, 0.30), 0.105, 0.012, 0.18, P['metal'],
          vertices=24, rot=(-math.pi / 2, 0, 0))
     sphere('Wraparound IonCyan bridge canopy', (0, -0.235, 0.365), (0.108, 0.145, 0.047), P['cyan'])
     box('Canopy graphite lower seal', (0, -0.235, 0.337), (0.15, 0.22, 0.018), P['dark'], 0.008)
+    for y in (-0.285, -0.185):
+        canopy_points = [(-0.097, y, 0.374), (-0.052, y, 0.405),
+                         (0, y, 0.416), (0.052, y, 0.405), (0.097, y, 0.374)]
+        for start, end in zip(canopy_points, canopy_points[1:]):
+            rod('Curved Titanium canopy frame mullion', start, end,
+                0.005, P['metal'], vertices=10)
+    cyl('Ventral docking-radar chin sensor housing', (0, -0.454, 0.249),
+        0.030, 0.035, P['metal'], vertices=20, rot=(math.pi / 2, 0, 0))
+    sphere('Forward ventral SolarAmber docking-radar chin sensor',
+           (0, -0.475, 0.249), (0.022, 0.010, 0.016), P['amber'])
     for y, height in ((-0.055, 0.085), (0.075, 0.105), (0.205, 0.075)):
         verts = [(-0.012, y - 0.055, 0.385), (-0.012, y + 0.055, 0.385),
                  (-0.012, y + 0.025, 0.385 + height),
@@ -601,12 +655,32 @@ def build_ship():
         mesh_obj('Sculpted dorsal spine fin', verts,
                  [(0, 1, 2), (5, 4, 3), (0, 3, 4, 1), (1, 4, 5, 2), (2, 5, 3, 0)],
                  P['metal'], 0.005)
+    for y in (0.015, 0.080, 0.145, 0.210):
+        box('Segmented dorsal radiator recess', (0, y, 0.409),
+            (0.115, 0.044, 0.012), P['dark'], 0.003)
+        for s in (-1, 1):
+            box('Segmented Titanium dorsal heat-radiator louver',
+                (s * 0.031, y, 0.418), (0.046, 0.032, 0.012),
+                P['metal'], 0.003, rot=(0.18, 0, 0))
     for s in (-1, 1):
-        wing = [(s * 0.07, 0.12, 0.25), (s * 0.32, 0.30, 0.14),
-                (s * 0.18, -0.19, 0.22), (s * 0.07, -0.30, 0.25)]
-        mesh_obj('Swept wing', wing, [(0, 1, 2, 3)], P['metal'], 0.012)
-        box('Wingtip navigation', (s * 0.30, 0.28, 0.15), (0.035, 0.10, 0.025),
-            P['cyan'] if s < 0 else P['amber'], 0.007)
+        outline = [(s * 0.07, 0.12, 0.25), (s * 0.35, 0.30, 0.14),
+                   (s * 0.35, -0.19, 0.22), (s * 0.07, -0.30, 0.25)]
+        wing = [(x, y, z - 0.011) for x, y, z in outline]
+        wing += [(x, y, z + 0.011) for x, y, z in outline]
+        mesh_obj('Thick beveled swept delta-wing prism', wing,
+            [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4),
+             (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)], P['metal'], 0.010)
+        rod('Titanium leading-edge intake cowl',
+            (s * 0.075, -0.292, 0.255), (s * 0.347, 0.292, 0.153),
+            0.016, P['metal'], vertices=16)
+        rod('Recessed IonCyan wing-root energy channel',
+            (s * 0.083, -0.20, 0.266), (s * 0.083, 0.10, 0.265),
+            0.008, P['cyan'], vertices=10)
+        rod('Graphite trailing-edge flap',
+            (s * 0.085, 0.122, 0.254), (s * 0.335, 0.298, 0.147),
+            0.013, P['dark'], vertices=12)
+        box('Wingtip navigation', (s * 0.337, 0.28, 0.15), (0.027, 0.085, 0.022),
+            P['cyan'] if s < 0 else P['amber'], 0.006)
         cyl('Twin side fuel pod', (s * 0.175, 0.055, 0.235), 0.052, 0.29, P['body'],
             vertices=24, rot=(math.pi / 2, 0, 0))
         for y in (-0.055, 0.165):
@@ -614,10 +688,34 @@ def build_ship():
                   rot=(math.pi / 2, 0, 0))
         rod('Fuel pod titanium mount', (s * 0.09, 0.04, 0.27), (s * 0.175, 0.04, 0.235),
             0.018, P['metal'])
+
+        # Canted Ceramic tail fins expose a Titanium leading edge and amber tip.
+        fin = [(s * 0.08, 0.20, 0.385), (s * 0.08, 0.30, 0.385),
+               (s * 0.22, 0.33, 0.50), (s * 0.21, 0.21, 0.50)]
+        verts = [(x, y - 0.009, z) for x, y, z in fin]
+        verts += [(x, y + 0.009, z) for x, y, z in fin]
+        mesh_obj('Canted Ceramic vertical tail stabilizer', verts,
+            [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4),
+             (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)], P['light'], 0.005)
+        rod('Titanium tail-fin leading edge',
+            (s * 0.083, 0.195, 0.39), (s * 0.214, 0.21, 0.498),
+            0.007, P['metal'], vertices=10)
+        sphere('SolarAmber tail tip beacon', (s * 0.215, 0.27, 0.505),
+               (0.012, 0.018, 0.009), P['amber'])
+
         cyl('Engine nacelle', (s * 0.115, 0.29, 0.27), 0.061, 0.22, P['dark'],
             rot=(math.pi / 2, 0, 0))
         cone('Ion engine bell', (s * 0.115, 0.405, 0.27), 0.078, 0.047, 0.14, P['metal'],
              rot=(math.pi / 2, 0, 0))
+        torus('Titanium aft thruster gimbal ring', (s * 0.115, 0.355, 0.27),
+              0.073, 0.009, P['metal'], rot=(math.pi / 2, 0, 0))
+        torus('Titanium nozzle gimbal ring', (s * 0.115, 0.458, 0.27),
+              0.077, 0.007, P['metal'], rot=(math.pi / 2, 0, 0))
+        for a in (0, math.pi / 2, math.pi, 3 * math.pi / 2):
+            rod('Thruster gimbal actuator linkage',
+                (s * 0.115 + 0.068 * math.cos(a), 0.355, 0.27 + 0.068 * math.sin(a)),
+                (s * 0.115 + 0.074 * math.cos(a), 0.451, 0.27 + 0.074 * math.sin(a)),
+                0.006, P['metal'], vertices=8)
         torus('IonCyan engine lip', (s * 0.115, 0.478, 0.27), 0.061, 0.012, P['cyan'],
               rot=(math.pi / 2, 0, 0))
         cyl('Recessed IonCyan thruster core', (s * 0.115, 0.466, 0.27), 0.044, 0.009, P['cyan'],

@@ -158,3 +158,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 101 adds three animated orbital survey satellites with solar wings and blinking navigation beacons between the atmospheric halo and Cassini rings.
 - Milestone 102 adds the 24th hero Blender orbital survey satellite GLB with sculpted arrays, telemetry dishes, and crisply framed blinking beacons.
 - Milestone 103 adds the conditional SURGICAL ultra-conservation policy with Pareto selection, benchmark distribution coverage, and zero-casualty optimality tests.
+- Milestone 104 remasters the Starship and Drop-Pod hero GLBs with sculpted mechanical detail: Starship 10,006 vertices / 14,636 triangles; Drop-Pod 20,520 vertices / 33,044 triangles.
