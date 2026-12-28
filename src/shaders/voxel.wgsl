@@ -14,6 +14,7 @@
 struct Global {
     view_proj: mat4x4<f32>,
     light_view_proj: mat4x4<f32>,
+    light_view_proj_far: mat4x4<f32>,
     sun_dir: vec4<f32>,   // xyz = direction TOWARD sun (normalized)
     focus: vec4<f32>,     // xyz = camera focus (shadow frustum center)
     params : vec4<f32>,    // x = voxel_fade (LOD handoff to globe), y = night, z = time, w = water flag
@@ -26,9 +27,11 @@ struct Global {
 };
 
 @group(0) @binding(0) var<uniform> g : Global;
-@group(0) @binding(1) var shadow_map : texture_depth_2d;
+@group(0) @binding(1) var shadow_map : texture_depth_2d_array;
 @group(0) @binding(2) var fog_atlas : texture_2d<f32>;
 @group(0) @binding(3) var fog_sampler : sampler;
+@group(0) @binding(4) var ibl_cube : texture_cube<f32>;
+@group(0) @binding(5) var ibl_sampler : sampler;
 
 struct VSIn {
     @location(0) pos      : vec3<f32>,
@@ -47,6 +50,7 @@ struct VSOut {
     @location(4) wpos     : vec3<f32>,
     @location(5) aux      : f32,
     @location(6) ao       : f32,
+    @location(7) lp_far   : vec4<f32>,
 };
 
 // M11: NO wrap_to_globe — the voxel mesh vertices are ALREADY true 3D
@@ -60,6 +64,7 @@ fn vs_main(i : VSIn) -> VSOut {
     let world = vec4<f32>(p, 1.0);
     o.clip = g.view_proj * world;
     o.lp = g.light_view_proj * world;
+    o.lp_far = g.light_view_proj_far * world;
     o.color = i.color;
     // M11: vertex normals are already outward spherical normals.
     o.nrm = i.normal;
@@ -171,17 +176,12 @@ fn ring_shadow_factor(wpos : vec3<f32>, sun : vec3<f32>) -> f32 {
     return 1.0 - clamp(edge * cassini * bands * 0.46, 0.0, 0.46);
 }
 
-fn shadow_factor(uv : vec2<f32>, depth : f32, ndl : f32) -> f32 {
-    // Outside the shadow frustum => lit (no hard bisecting seam).
-    if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 {
-        return 1.0;
-    }
-    // Beyond the far plane => lit as well.
-    if depth > 1.0 {
+fn shadow_cascade(uv : vec2<f32>, depth : f32, ndl : f32, layer : i32) -> f32 {
+    if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || depth < 0.0 || depth > 1.0 {
         return 1.0;
     }
     let base = vec2<f32>(uv * 2048.0);
-    let angle = hash13(vec3<f32>(floor(base), 0.0)) * 6.283185307179586;
+    let angle = hash13(vec3<f32>(floor(base), f32(layer))) * 6.283185307179586;
     let rotation = mat2x2<f32>(cos(angle), -sin(angle), sin(angle), cos(angle));
     let disk = array<vec2<f32>, 9>(
         vec2<f32>(0.0, 0.0),
@@ -198,12 +198,22 @@ fn shadow_factor(uv : vec2<f32>, depth : f32, ndl : f32) -> f32 {
     var occ = 0.0;
     for (var k = 0; k < 9; k = k + 1) {
         let texel = vec2<i32>(clamp(floor(base + rotation * disk[k]), vec2<f32>(0.0), vec2<f32>(2047.0)));
-        let dd = textureLoad(shadow_map, texel, 0);
+        let dd = textureLoad(shadow_map, texel, layer, 0);
         if depth > dd + bias {
             occ = occ + 1.0;
         }
     }
     return 1.0 - 0.72 * (occ / 9.0);
+}
+
+fn shadow_factor(near_uv : vec2<f32>, near_depth : f32, far_uv : vec2<f32>, far_depth : f32, ndl : f32) -> f32 {
+    let near_valid = select(0.0, 1.0, near_uv.x >= 0.02 && near_uv.x <= 0.98
+        && near_uv.y >= 0.02 && near_uv.y <= 0.98 && near_depth >= 0.0 && near_depth <= 1.0);
+    let edge = max(abs(near_uv.x - 0.5), abs(near_uv.y - 0.5)) * 2.0;
+    let near_weight = near_valid * (1.0 - smoothstep(0.84, 0.98, edge));
+    let far = shadow_cascade(far_uv, far_depth, ndl, 1);
+    let near = shadow_cascade(near_uv, near_depth, ndl, 0);
+    return mix(far, near, near_weight);
 }
 
 // Inverse of the equiangular cube-sphere mapping in voxel/mod.rs. The
@@ -593,6 +603,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     // direction for local lighting rather than assuming a world-Y up axis.
     let up = normalize(i.wpos);
     let sun = normalize(g.sun_dir.xyz);
+    let view_dir = normalize(g.cam_pos.xyz - i.wpos);
     let ring_shadow = select(1.0, ring_shadow_factor(i.wpos, sun), g.curve.x < 0.5);
     let sun_elev = dot(up, sun);
     let geometric_ndl = max(dot(n, sun), 0.0);
@@ -616,7 +627,6 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         let latitude = abs(fract(asin(clamp(n.y, -1.0, 1.0)) * 12.0 / 3.14159));
         let grid_distance = min(min(longitude, 1.0 - longitude), min(latitude, 1.0 - latitude));
         let blueprint_grid = 1.0 - smoothstep(0.0, 0.035, grid_distance);
-        let view_dir = normalize(g.cam_pos.xyz - i.wpos);
         let holo_rim = pow(1.0 - max(dot(n, view_dir), 0.0), 3.0);
         holographic = vec3<f32>(0.08, 0.55, 0.78) * 0.22 * blueprint_grid
             + vec3<f32>(0.10, 0.65, 0.95) * 0.35 * holo_rim;
@@ -747,19 +757,23 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     }
 
     let haze_day = mix(biome_haze(g.model_offset.w), vec3<f32>(0.48, 0.40, 0.32), golden_hour * 0.45);
+    let ibl_diffuse = textureSampleLevel(ibl_cube, ibl_sampler, material_n, 4.0).rgb;
+    if g.params.w < 0.5 {
+        amb = mix(amb, ibl_diffuse * 0.62, surface_revealed * 0.68);
+    }
 
     var col : vec3<f32> = albedo * (amb + sun_col * ndl * sun_i);
     col = col + sun_col * (0.06 * ndl * micro_bevel);
     if g.params.w < 0.5 {
         let uv = vec2<f32>(i.lp.x / i.lp.w * 0.5 + 0.5, 0.5 - i.lp.y / i.lp.w * 0.5);
-        let shadow_map_factor = shadow_factor(uv, i.lp.z / i.lp.w * 0.5 + 0.5, ndl);
+        let far_uv = vec2<f32>(i.lp_far.x / i.lp_far.w * 0.5 + 0.5, 0.5 - i.lp_far.y / i.lp_far.w * 0.5);
+        let shadow_map_factor = shadow_factor(uv, i.lp.z / i.lp.w * 0.5 + 0.5, far_uv, i.lp_far.z / i.lp_far.w * 0.5 + 0.5, ndl);
         let voxel_ray_shadow = ray_march_voxel_shadow(i.wpos, material_n, sun);
         let shadow = min(shadow_map_factor, mix(0.32, 1.0, voxel_ray_shadow));
         col = col * shadow;
         col = col * cloud_shadow_factor(i.wpos, t, sun_elev);
 
         // GGX sun highlight plus a restrained hemisphere sky-fill rim.
-        let view_dir = normalize(g.cam_pos.xyz - i.wpos);
         // M28: backlit Cryo ice transmits a crisp cyan-sapphire glow through
         // bright snow and ice tiles, strongest on the sunlit side of the planet.
         if g.model_offset.w > 1.5 && g.model_offset.w < 2.5 {
@@ -794,6 +808,11 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         spec_strength = mix(spec_strength * drift_spec, 0.68, wet);
         col = col + vec3<f32>(1.0, 0.28, 0.04) * ember_rim * 0.28 * (0.65 + 0.35 * local_night);
         col = col + sun_col * ggx_specular(material_n, view_dir, sun, roughness, f0) * sun_i * spec_strength;
+        let ibl_specular = textureSampleLevel(ibl_cube, ibl_sampler, reflect(-view_dir, material_n), roughness * 3.0).rgb;
+        let ibl_fresnel = vec3<f32>(f0) + (vec3<f32>(1.0) - vec3<f32>(f0))
+            * pow(1.0 - max(dot(material_n, view_dir), 0.0), 5.0);
+        col = col + min(ibl_specular, vec3<f32>(1.5)) * ibl_fresnel
+            * fog_vis * surface_revealed * mix(0.18, 1.0, 1.0 - local_night) * 0.72;
         if (g.model_offset.w > 1.5 && g.model_offset.w < 2.5) {
             let glitter = step(0.982, micro_noise) * ndl * (1.0 - local_night) * detail_fade;
             col = col + vec3<f32>(0.55, 0.82, 1.0) * glitter * 0.65;
@@ -902,8 +921,8 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         let fres = pow(1.0 - max(dot(n2, v), 0.0), 4.0);
         let reflection_color = mix(
             vec3<f32>(0.30, 0.52, 0.72),
-            vec3<f32>(0.025, 0.12, 0.14),
-            cliff_hit * 0.72
+            textureSampleLevel(ibl_cube, ibl_sampler, refl, 0.5).rgb,
+            1.0 - cliff_hit * 0.72
         );
         wcol = wcol + reflection_color * fres * (0.42 + 0.18 * (1.0 - local_night));
         let water_spec = ggx_specular(n2, v, sun, 0.18, 0.02);

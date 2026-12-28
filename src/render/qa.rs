@@ -74,6 +74,53 @@ fn triplanar_pbr_terrain_materials_are_wired_and_compile() {
 }
 
 #[test]
+fn solid_ibl_shader_bindings_and_all_pipelines_compile() {
+    for shader in [
+        include_str!("../shaders/voxel.wgsl"),
+        include_str!("../shaders/entity.wgsl"),
+    ] {
+        for expected in ["ibl_cube", "texture_depth_2d_array", "light_view_proj_far"] {
+            assert!(shader.contains(expected), "missing IBL shader binding: {expected}");
+        }
+    }
+    let gpu = crate::gpu::Gpu::headless();
+    let _renderer = Renderer::new(&gpu);
+}
+
+#[test]
+fn ibl_cubemap_dirty_flag_caches_and_updates_every_theme() {
+    let gpu = crate::gpu::Gpu::headless();
+    let mut ibl = ibl::IblCubemap::new(&gpu.device);
+    let sun = Vec3::new(0.3, 0.8, -0.5).normalize();
+
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    assert!(ibl.update(&mut encoder, &gpu.queue, 0, sun, 0.25));
+    assert_eq!(ibl.dispatch_count, 5);
+    gpu.queue.submit(std::iter::once(encoder.finish()));
+    gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+
+    let dispatch_count = ibl.dispatch_count;
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    assert!(!ibl.update(&mut encoder, &gpu.queue, 0, sun, 0.25));
+    assert_eq!(ibl.dispatch_count, dispatch_count);
+
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    assert!(ibl.update(&mut encoder, &gpu.queue, 0, Vec3::Y, 0.25));
+    assert_eq!(ibl.dispatch_count, dispatch_count + 5);
+    gpu.queue.submit(std::iter::once(encoder.finish()));
+    gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+
+    for theme in 0..5 {
+        let dispatch_count = ibl.dispatch_count;
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        assert!(ibl.update(&mut encoder, &gpu.queue, theme, sun, theme as f32 * 0.2));
+        assert_eq!(ibl.dispatch_count, dispatch_count + 5);
+        gpu.queue.submit(std::iter::once(encoder.finish()));
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    }
+}
+
+#[test]
 fn rgb_png_has_valid_chunks_crcs_scanlines_and_adler() {
     fn crc32(bytes: &[u8]) -> u32 {
         let mut crc = 0xffff_ffff;
@@ -188,7 +235,7 @@ fn toggle_supersample_alternates_and_resets_temporal_history() {
 fn entity_shader_uses_ring_shadows_and_spherical_ibl() {
     let shader = include_str!("../shaders/entity.wgsl");
     assert!(shader.contains("ring_shadow_factor"));
-    assert!(shader.contains("dot(reflection_dir, up)"));
+    assert!(shader.contains("textureSampleLevel(ibl_cube, ibl_sampler, reflection_dir"));
 }
 
 #[test]

@@ -10,6 +10,7 @@
 struct Global {
     view_proj: mat4x4<f32>,
     light_view_proj: mat4x4<f32>,
+    light_view_proj_far: mat4x4<f32>,
     sun_dir: vec4<f32>,
     focus: vec4<f32>,
     params: vec4<f32>,    // x = voxel_fade (LOD handoff), y = night 0..1
@@ -35,6 +36,9 @@ struct EInst {
 @group(0) @binding(1) var<storage, read> inst : array<EInst>;
 @group(0) @binding(2) var fog_atlas : texture_2d<f32>;
 @group(0) @binding(3) var fog_sampler : sampler;
+@group(0) @binding(4) var shadow_map : texture_depth_2d_array;
+@group(0) @binding(5) var ibl_cube : texture_cube<f32>;
+@group(0) @binding(6) var ibl_sampler : sampler;
 
 // Matches voxel::PLANET_R and voxel::LAYER_H in the Rust world.
 const BASE_R : f32 = 64.0;
@@ -56,6 +60,8 @@ struct VSOut {
     @location(3) wpos     : vec3<f32>,
     @location(4) space    : f32,
     @location(5) pbr      : vec2<f32>,
+    @location(6) lp       : vec4<f32>,
+    @location(7) lp_far   : vec4<f32>,
 };
 
 // M11: NO wrap — entity model matrices already place every part on the
@@ -138,6 +144,9 @@ fn vs_main(@builtin(instance_index) ii : u32, i : VSIn) -> VSOut {
     let local = animate_local(i.pos, i.normal, e.anim.x, e.anim.y);
     let wp = (e.model * vec4<f32>(local.pos, 1.0)).xyz;
     o.clip = g.view_proj * vec4<f32>(wp, 1.0);
+    let world = vec4<f32>(wp, 1.0);
+    o.lp = g.light_view_proj * world;
+    o.lp_far = g.light_view_proj_far * world;
     // Bit 15 distinguishes packed Blender PBR from legacy cube aux values.
     var fixed = i.aux >= 0.5;
     var metallic = 0.20;
@@ -216,6 +225,37 @@ fn ring_shadow_factor(wpos : vec3<f32>, sun : vec3<f32>) -> f32 {
     let cassini = 1.0 - smoothstep(0.61, 0.63, r) * (1.0 - smoothstep(0.66, 0.68, r));
     let bands = 0.52 + 0.32 * sin(r * 46.0) + 0.16 * sin(r * 118.0);
     return 1.0 - clamp(edge * cassini * bands * 0.46, 0.0, 0.46);
+}
+
+fn shadow_cascade(uv : vec2<f32>, depth : f32, ndl : f32, layer : i32) -> f32 {
+    if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || depth < 0.0 || depth > 1.0 {
+        return 1.0;
+    }
+    let base = vec2<f32>(uv * 2048.0);
+    let angle = hash13(vec3<f32>(floor(base), f32(layer))) * 6.283185307179586;
+    let rotation = mat2x2<f32>(cos(angle), -sin(angle), sin(angle), cos(angle));
+    let disk = array<vec2<f32>, 9>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.45, 0.25), vec2<f32>(-1.45, -0.25),
+        vec2<f32>(-0.25, 1.45), vec2<f32>(0.25, -1.45), vec2<f32>(1.05, 1.05),
+        vec2<f32>(-1.05, 1.05), vec2<f32>(1.05, -1.05), vec2<f32>(-1.05, -1.05)
+    );
+    let bias = max(0.0008, 0.0020 * (1.0 - ndl));
+    var occ = 0.0;
+    for (var k = 0; k < 9; k = k + 1) {
+        let texel = vec2<i32>(clamp(floor(base + rotation * disk[k]), vec2<f32>(0.0), vec2<f32>(2047.0)));
+        let dd = textureLoad(shadow_map, texel, layer, 0);
+        if depth > dd + bias { occ = occ + 1.0; }
+    }
+    return 1.0 - 0.72 * (occ / 9.0);
+}
+
+fn shadow_factor(near_uv : vec2<f32>, near_depth : f32, far_uv : vec2<f32>, far_depth : f32, ndl : f32) -> f32 {
+    let near_valid = select(0.0, 1.0, near_uv.x >= 0.02 && near_uv.x <= 0.98
+        && near_uv.y >= 0.02 && near_uv.y <= 0.98 && near_depth >= 0.0 && near_depth <= 1.0);
+    let edge = max(abs(near_uv.x - 0.5), abs(near_uv.y - 0.5)) * 2.0;
+    let near_weight = near_valid * (1.0 - smoothstep(0.84, 0.98, edge));
+    return mix(shadow_cascade(far_uv, far_depth, ndl, 1),
+        shadow_cascade(near_uv, near_depth, ndl, 0), near_weight);
 }
 
 fn fog_atlas_coord(dir : vec3<f32>) -> vec2<i32> {
@@ -346,8 +386,13 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         // Keep the existing entity pipeline, but use space lighting and HDR
         // emission so orbs, trails, and the Starship read against the stars.
         let space_fresnel = pow(1.0 - max(dot(n, view_dir), 0.0), 3.0);
+        let space_f0 = mix(vec3<f32>(0.04), i.color, i.pbr.x);
+        let space_ibl_fresnel = space_f0 + (vec3<f32>(1.0) - space_f0)
+            * pow(1.0 - max(dot(n, view_dir), 0.0), 5.0);
+        let space_ibl = textureSampleLevel(ibl_cube, ibl_sampler, reflect(-view_dir, n), i.pbr.y * 3.0).rgb;
         let space_col = i.color * (0.42 + 0.68 * ndl)
             + i.emissive * 1.35
+            + min(space_ibl, vec3<f32>(1.5)) * space_ibl_fresnel * 0.65
             + vec3<f32>(0.16, 0.28, 0.52) * space_fresnel * 0.10;
         return vec4<f32>(space_col, g.params.x);
     }
@@ -389,15 +434,18 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     col = col + clearcoat * sun_col * (0.28 * (1.0 - roughness)) * sun_i;
 
     let reflection_dir = reflect(-view_dir, n);
-    let reflection_sky = mix(
-        vec3<f32>(0.10, 0.075, 0.055),
-        vec3<f32>(0.42, 0.58, 0.82) * g.era_tint.rgb,
-        0.5 + 0.5 * dot(reflection_dir, up)
-    );
-    let ibl_reflection = reflection_sky * (1.0 - roughness)
-        * mix(0.25, 1.0, metallic) * view_fresnel * (1.0 - local_night * 0.65)
+    let ibl_diffuse = textureSampleLevel(ibl_cube, ibl_sampler, n, 4.0).rgb;
+    let ibl_specular = textureSampleLevel(ibl_cube, ibl_sampler, reflection_dir, roughness * 3.0).rgb;
+    let ibl_weight = fog_vis * mix(0.12, 1.0, 1.0 - local_night) * g.era_tint.rgb;
+    let ibl_reflection = min(ibl_specular, vec3<f32>(1.5)) * view_fresnel * mix(0.45, 1.0, metallic)
         * mix(0.75, 1.0, ring_shadow);
-    col = col + ibl_reflection;
+    col = col + base_col * kd * ibl_diffuse * ibl_weight * 0.72 + ibl_reflection * ibl_weight;
+
+    let near_uv = vec2<f32>(i.lp.x / i.lp.w * 0.5 + 0.5, 0.5 - i.lp.y / i.lp.w * 0.5);
+    let far_uv = vec2<f32>(i.lp_far.x / i.lp_far.w * 0.5 + 0.5, 0.5 - i.lp_far.y / i.lp_far.w * 0.5);
+    let cascade_shadow = shadow_factor(near_uv, i.lp.z / i.lp.w * 0.5 + 0.5,
+        far_uv, i.lp_far.z / i.lp_far.w * 0.5 + 0.5, ndl);
+    col = col * mix(1.0, cascade_shadow, max(ndl, 0.15));
 
     // Ground every asset at its base, then let the same drifting cloud
     // field pass over buildings, bots, trees, and terrain.

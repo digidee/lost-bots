@@ -11,6 +11,7 @@ pub struct ScenePipelines {
     pub voxel: wgpu::RenderPipeline,
     pub water: wgpu::RenderPipeline,
     pub shadow: wgpu::RenderPipeline,
+    pub shadow_far_bg: wgpu::BindGroup,
     pub entity: wgpu::RenderPipeline,
     pub entity_xray: wgpu::RenderPipeline,
     /// uniform@0 + fog discovery atlas@1 + sampler@2 for the shadow pass.
@@ -83,13 +84,17 @@ fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn create(
     device: &wgpu::Device,
     color_format: wgpu::TextureFormat,
     uniform_buf: &wgpu::Buffer,
+    shadow_far_uniform_buf: &wgpu::Buffer,
     shadow_view: &wgpu::TextureView,
     fog_view: &wgpu::TextureView,
     fog_sampler: &wgpu::Sampler,
+    ibl_view: &wgpu::TextureView,
+    ibl_sampler: &wgpu::Sampler,
 ) -> ScenePipelines {
     let voxel_src = device.create_shader_module(wgpu::include_wgsl!("../shaders/voxel.wgsl"));
     let entity_src = device.create_shader_module(wgpu::include_wgsl!("../shaders/entity.wgsl"));
@@ -123,6 +128,33 @@ pub fn create(
         count: None,
     };
 
+    let ibl_texture_entry = wgpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::Cube,
+            multisampled: false,
+        },
+        count: None,
+    };
+    let ibl_sampler_entry = wgpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    };
+    let shadow_array_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Depth,
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        },
+        count: None,
+    };
+
     let shadow_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("shadow-fog-bgl"),
         entries: &[uniform_entry(0), fog_texture_entry(1), fog_sampler_entry(2)],
@@ -131,18 +163,11 @@ pub fn create(
         label: Some("scene-bgl"),
         entries: &[
             uniform_entry(0),
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Depth,
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
+            shadow_array_entry(1),
             fog_texture_entry(2),
             fog_sampler_entry(3),
+            wgpu::BindGroupLayoutEntry { binding: 4, ..ibl_texture_entry },
+            wgpu::BindGroupLayoutEntry { binding: 5, ..ibl_sampler_entry },
         ],
     });
     let inst_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -161,6 +186,9 @@ pub fn create(
             },
             fog_texture_entry(2),
             fog_sampler_entry(3),
+            shadow_array_entry(4),
+            wgpu::BindGroupLayoutEntry { binding: 5, ..ibl_texture_entry },
+            wgpu::BindGroupLayoutEntry { binding: 6, ..ibl_sampler_entry },
         ],
     });
 
@@ -183,6 +211,14 @@ pub fn create(
             wgpu::BindGroupEntry {
                 binding: 3,
                 resource: wgpu::BindingResource::Sampler(fog_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(ibl_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::Sampler(ibl_sampler),
             },
         ],
     });
@@ -282,6 +318,15 @@ pub fn create(
             },
         ],
     });
+    let shadow_far_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("shadow-far-fog-bg"),
+        layout: &shadow_bgl,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: shadow_far_uniform_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(fog_view) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(fog_sampler) },
+        ],
+    });
     let entity = pipeline_base(&entity_src, &[Some(&inst_bgl)], alpha_blend, true);
     let entity_xray = {
         let desc = wgpu::RenderPipelineDescriptor {
@@ -327,6 +372,14 @@ pub fn create(
             wgpu::BindGroupEntry {
                 binding: 3,
                 resource: wgpu::BindingResource::Sampler(fog_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(ibl_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::Sampler(ibl_sampler),
             },
         ],
     });
@@ -770,5 +823,6 @@ pub fn create(
         planet_backing_bg,
         planet_backing_uniform_buf,
         shadow_bg,
+        shadow_far_bg,
     }
 }

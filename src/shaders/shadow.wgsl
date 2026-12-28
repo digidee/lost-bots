@@ -6,6 +6,7 @@
 struct Global {
     view_proj: mat4x4<f32>,
     light_view_proj: mat4x4<f32>,
+    light_view_proj_far: mat4x4<f32>,
     sun_dir: vec4<f32>,
     focus: vec4<f32>,
     params: vec4<f32>,

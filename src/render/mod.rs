@@ -6,6 +6,7 @@ pub mod chunks;
 pub mod entities;
 pub mod globe;
 pub mod hud;
+pub mod ibl;
 mod lights;
 pub mod models;
 pub mod pipelines;
@@ -118,6 +119,7 @@ pub fn moon_position(time: f32) -> Vec3 {
 pub struct Uniforms {
     pub view_proj: Mat4,
     pub light_view_proj: Mat4,
+    pub light_view_proj_far: Mat4,
     pub sun_dir: [f32; 4],
     pub focus: [f32; 4],
     pub params: [f32; 4],
@@ -142,9 +144,11 @@ pub struct HaloUniforms {
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    pipes: ScenePipelines,
+    pub pipes: ScenePipelines,
+    pub ibl: ibl::IblCubemap,
     uniform_buf: wgpu::Buffer,
-    shadow_view: wgpu::TextureView,
+    shadow_far_uniform_buf: wgpu::Buffer,
+    shadow_layer_views: [wgpu::TextureView; 2],
     fog_tex: wgpu::Texture,
     fog_cache: FogAtlasCache,
     chunk_cache: ChunkCache,
@@ -182,12 +186,27 @@ impl Renderer {
             label: Some("uniforms"), size: size_of::<Uniforms>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
         });
-        let shadow_view = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("shadow"), dimension: wgpu::TextureDimension::D2,
-            size: wgpu::Extent3d { width: chunks::SHADOW_SIZE, height: chunks::SHADOW_SIZE, depth_or_array_layers: 1 },
+        let shadow_far_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow-far-uniforms"), size: size_of::<Uniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+        });
+        let shadow_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("shadow-cascades"), dimension: wgpu::TextureDimension::D2,
+            size: wgpu::Extent3d { width: chunks::SHADOW_SIZE, height: chunks::SHADOW_SIZE, depth_or_array_layers: 2 },
             mip_level_count: 1, sample_count: 1, format: wgpu::TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
-        }).create_view(&Default::default());
+        });
+        let shadow_view = shadow_texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default()
+        });
+        let shadow_layer_views = std::array::from_fn(|layer| {
+            shadow_texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: layer as u32,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        });
         let fog_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("fog"), dimension: wgpu::TextureDimension::D2,
             size: wgpu::Extent3d { width: 384, height: 64, depth_or_array_layers: 1 },
@@ -199,7 +218,8 @@ impl Renderer {
             address_mode_u: wgpu::AddressMode::ClampToEdge, address_mode_v: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default()
         });
-        let pipes = pipelines::create(&device, wgpu::TextureFormat::Rgba16Float, &uniform_buf, &shadow_view, &fog_view, &fog_sampler);
+        let ibl = ibl::IblCubemap::new(&device);
+        let pipes = pipelines::create(&device, wgpu::TextureFormat::Rgba16Float, &uniform_buf, &shadow_far_uniform_buf, &shadow_view, &fog_view, &fog_sampler, &ibl.view, &ibl.sampler);
         let (vertices, indices) = entities::cube_mesh();
         let entity_vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("entities"), contents: cast_slice(&vertices), usage: wgpu::BufferUsages::VERTEX });
         let entity_ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("entities"), contents: cast_slice(&indices), usage: wgpu::BufferUsages::INDEX });
@@ -213,6 +233,9 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 1, resource: inst_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&fog_view) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&fog_sampler) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&shadow_view) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&ibl.view) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&ibl.sampler) },
             ],
         });
         let model_lib = models::ModelLibrary::load(&device);
@@ -222,6 +245,9 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 1, resource: lib.inst_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&fog_view) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&fog_sampler) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&shadow_view) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&ibl.view) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&ibl.sampler) },
             ],
         }));
         let (vertices, indices) = uv_sphere_mesh();
@@ -237,7 +263,7 @@ impl Renderer {
         let egui_ctx = egui::Context::default();
         egui_ctx.set_visuals(egui::Visuals::dark());
         let chunk_cache = ChunkCache::new(&device);
-        Self { device, queue, pipes, uniform_buf, shadow_view, fog_tex, fog_cache: FogAtlasCache::new(), chunk_cache,
+        Self { device, queue, pipes, ibl, uniform_buf, shadow_far_uniform_buf, shadow_layer_views, fog_tex, fog_cache: FogAtlasCache::new(), chunk_cache,
             entity_vbuf, entity_ibuf, inst_buf, inst_bg, models_bg, model_lib, model_batches: Vec::new(), packed: Vec::new(),
             globe_vbuf, globe_ibuf, globe_icount,
             ring_vbuf, ring_ibuf, ring_icount,
@@ -397,7 +423,9 @@ impl Renderer {
         } else { [0.0; 4] };
         let (lights, light_colors) = collect_dynamic_lights(sim, frame_alpha, sun);
         let uniforms = Uniforms {
-            view_proj: cam.view_proj(aspect), light_view_proj: cam.light_view_proj((cam.dist * 1.8).clamp(110.0, 220.0), sun),
+            view_proj: cam.view_proj(aspect),
+            light_view_proj: cam.light_view_proj((cam.dist * 0.55).clamp(24.0, 68.0), sun),
+            light_view_proj_far: cam.light_view_proj((cam.dist * 1.9).clamp(115.0, 230.0), sun),
             sun_dir: [sun.x, sun.y, sun.z, 1.0], focus: { let p = cam.look_target(); [p.x, p.y, p.z, 1.0] }, params: [1.0, night, time, 0.0],
             curve, model_offset: [0.0, 0.0, 0.0, sim.level.world.theme as usize as f32], lights, light_colors,
             cam_pos: { let p = eye; [p.x, p.y, p.z, 1.0] }, era_tint: [1.0, 1.0, 1.0, 0.0],
@@ -405,6 +433,9 @@ impl Renderer {
         let mut water = uniforms;
         water.params[3] = 1.0;
         self.queue.write_buffer(&self.uniform_buf, 0, cast_slice(&[uniforms]));
+        let mut shadow_far_uniforms = uniforms;
+        shadow_far_uniforms.light_view_proj = shadow_far_uniforms.light_view_proj_far;
+        self.queue.write_buffer(&self.shadow_far_uniform_buf, 0, cast_slice(&[shadow_far_uniforms]));
         self.queue.write_buffer(&self.pipes.water_uniform_buf, 0, cast_slice(&[water]));
 
         if self.fog_cache.update(sim) {
@@ -447,14 +478,15 @@ impl Renderer {
         }
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
+        self.ibl.update(&mut encoder, &self.queue, sim.level.world.theme as u32, sun, night);
+        for cascade in 0..2 {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("shadow"), color_attachments: &[], depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.shadow_view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None,
+                label: Some("shadow-cascade"), color_attachments: &[], depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_layer_views[cascade], depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None,
                 }), timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
             });
             pass.set_pipeline(&self.pipes.shadow);
-            pass.set_bind_group(0, &self.pipes.shadow_bg, &[]);
+            pass.set_bind_group(0, if cascade == 0 { &self.pipes.shadow_bg } else { &self.pipes.shadow_far_bg }, &[]);
             for chunk in self.chunk_cache.iter() {
                 pass.set_vertex_buffer(0, chunk.vbuf.slice(..));
                 pass.set_index_buffer(chunk.ibuf.slice(..), wgpu::IndexFormat::Uint32);
