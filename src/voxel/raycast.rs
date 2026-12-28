@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 //! Exact mouse ray to cube-sphere tile picking.
 
 use glam::Vec3;

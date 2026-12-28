@@ -290,7 +290,7 @@ fn moon_orbit_is_clear_continuous_and_pipeline_submits() {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
     });
     let view = target.create_view(&Default::default());
-    renderer.render(&mut sim, &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+    renderer.render(&mut sim, &[], &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
     gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
 }
 
@@ -337,7 +337,7 @@ fn moon_shader_orbit_constants_match_rust_and_render() {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
     });
     let view = target.create_view(&Default::default());
-    renderer.render(&mut sim, &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+    renderer.render(&mut sim, &[], &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
     gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
 }
 
@@ -508,7 +508,7 @@ fn halo_aurora_is_separate_and_biome_pipelines_submit() {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
     });
     let view = target.create_view(&Default::default());
-    renderer.render(&mut sim, &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+    renderer.render(&mut sim, &[], &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
     gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
 }
 
@@ -540,7 +540,7 @@ fn taa_shader_and_consecutive_headless_frames_validate() {
     let view = target.create_view(&Default::default());
     assert_eq!(renderer.post.taa_jitter_ndc([64, 64]), glam::Vec2::ZERO);
     for _ in 0..2 {
-        renderer.render(&mut sim, &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+        renderer.render(&mut sim, &[], &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
     }
     assert_ne!(renderer.post.taa_jitter_ndc([64, 64]), glam::Vec2::ZERO);
     gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
@@ -562,7 +562,7 @@ fn headless_frame_submits_with_solid_crust_and_xray_pipelines() {
     });
     let view = target.create_view(&Default::default());
     for _ in 0..2 {
-        renderer.render(&mut sim, &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+        renderer.render(&mut sim, &[], &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
     }
     gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
 }
@@ -581,7 +581,7 @@ fn headless_cloud_and_voxel_shaders_compile_and_submit() {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
     });
     let view = target.create_view(&Default::default());
-    renderer.render(&mut sim, &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+    renderer.render(&mut sim, &[], &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
     gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
 }
 
@@ -674,7 +674,7 @@ fn raytrace_contact_shadows_submit_in_day_and_sunset() {
     for sun_mode in [SunMode::Day, SunMode::Sunset] {
         renderer.sun_mode = sun_mode;
         for _ in 0..3 {
-            renderer.render(&mut sim, &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+            renderer.render(&mut sim, &[], &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
         }
     }
     gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
@@ -787,7 +787,7 @@ fn headless_visual_qa_dump_when_env_set() {
             Vec::new()
         };
         let frame_alpha = if name == "starship" { 0.25 } else { 0.5 };
-        renderer.render(&mut sim, &route_preview, &skill_preview, &camera, &blocker_redirects, until, 0, frame_alpha, &view, [w, h],
+        renderer.render(&mut sim, &route_preview, &skill_preview, &[], &camera, &blocker_redirects, until, 0, frame_alpha, &view, [w, h],
             if name == "starship" { None } else { Some((jobs, desc)) });
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         enc.copy_texture_to_buffer(

@@ -533,6 +533,34 @@ pub fn skill_preview_markers(
         .collect()
 }
 
+pub fn skill_blueprint_markers(
+    world: &World,
+    sim: &GameSim,
+    blueprint: &[(TileCoord, SkillKind)],
+    time: f32,
+) -> Vec<EInst> {
+    let pulse = 0.5 + 0.5 * (time * 3.6).sin();
+    blueprint
+        .iter()
+        .filter(|(tile, _)| sim.level.revealed.contains(tile))
+        .enumerate()
+        .map(|(index, (tile, skill))| {
+            let color = match skill {
+                SkillKind::Builder => [0.15, 0.90, 1.0],
+                SkillKind::Bomber => [1.0, 0.20, 0.28],
+                _ => [1.0, 0.72, 0.14],
+            };
+            cube(
+                frame(world, *tile, (1, 0), 0.16 + pulse * 0.09, 1.0)
+                    * Mat4::from_rotation_y(time * 1.4 + index as f32 * 0.55)
+                    * Mat4::from_scale(Vec3::splat(0.20 + pulse * 0.045)),
+                color,
+                2.6 + pulse * 1.0,
+            )
+        })
+        .collect()
+}
+
 pub fn dynamic_trap_vfx(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
     let mut out = Vec::new();
     let time = sim.tick as f32 + frame_alpha;

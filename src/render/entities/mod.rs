@@ -119,7 +119,7 @@ impl SceneInstances {
 /// Interpolate across the cube-sphere using the movement progress stored on
 /// each simulation tick rather than restarting at frame_alpha every tick.
 #[allow(clippy::too_many_arguments)]
-pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[TileCoord], scanner_until_tick: u32, redirects: &HashMap<u64, Redirect>, selected_id: u64, frame_alpha: f32, sun: Vec3) -> SceneInstances {
+pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[TileCoord], blueprint: &[(TileCoord, SkillKind)], scanner_until_tick: u32, redirects: &HashMap<u64, Redirect>, selected_id: u64, frame_alpha: f32, sun: Vec3) -> SceneInstances {
     let mut out = SceneInstances { models: Vec::new(), cubes: Vec::new() };
     let world = &sim.level.world;
     for (id, matrix, tint, glow) in orbital_satellite_models(super::render_time(sim.tick, frame_alpha)) {
@@ -143,6 +143,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
     out.cubes.extend(orbital_satellite_thruster_trails(super::render_time(sim.tick, frame_alpha)));
     out.cubes.extend(route_preview_markers(world, sim, route_preview));
     out.cubes.extend(skill_preview_markers(world, sim, skill_preview, super::render_time(sim.tick, frame_alpha)));
+    out.cubes.extend(skill_blueprint_markers(world, sim, blueprint, super::render_time(sim.tick, frame_alpha)));
     out.cubes.extend(ambient_particles(sim, frame_alpha, sun));
     out.cubes.extend(voxel_event_vfx(world, sim, frame_alpha));
     out.cubes.extend(victory_fireworks(world, sim, frame_alpha));
@@ -338,7 +339,7 @@ mod tests {
         let effects = voxel_event_vfx(&sim.level.world, &sim, 0.5);
         assert_eq!(effects.len(), 8 + 8 + 26 + 12);
         assert!(effects.iter().all(|effect| effect.model.is_finite()));
-        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.5, Vec3::Y);
+        let scene = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.5, Vec3::Y);
         assert!(effects.iter().all(|effect| scene.cubes.contains(effect)));
         sim.tick = 19;
         assert!(!voxel_event_vfx(&sim.level.world, &sim, 0.5).is_empty());
@@ -373,7 +374,7 @@ mod tests {
         }));
 
         let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
-        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.0, Vec3::Y);
+        let scene = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.0, Vec3::Y);
         assert!(first.iter().all(|(id, matrix, _, _)| {
             scene.models.iter().any(|(scene_id, instance)| *scene_id == *id && instance.model == *matrix)
         }));
@@ -394,7 +395,7 @@ mod tests {
         }));
 
         let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
-        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.0, Vec3::Y);
+        let scene = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.0, Vec3::Y);
         assert!(first.iter().all(|beam| scene.cubes.contains(beam)));
     }
 
@@ -414,7 +415,7 @@ mod tests {
             && a.color[3] != b.color[3]));
 
         let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
-        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.0, Vec3::Y);
+        let scene = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.0, Vec3::Y);
         assert_eq!(first.iter().filter(|mote| scene.cubes.contains(mote)).count(), 9);
     }
 
@@ -433,7 +434,7 @@ mod tests {
         assert_ne!(first.x_axis, later.x_axis);
 
         let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
-        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.0, Vec3::Y);
+        let scene = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.0, Vec3::Y);
         let (_, instance) = scene.models.iter()
             .find(|(scene_id, _)| *scene_id == ModelId::OrbitalStation)
             .expect("rescue station must be in the scene");
@@ -461,7 +462,7 @@ mod tests {
         }));
 
         let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
-        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.0, Vec3::Y);
+        let scene = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.0, Vec3::Y);
         assert_eq!(scene.models.iter().filter(|(id, _)| *id == ModelId::ShepherdAsteroid).count(), 18);
         assert!(first.iter().all(|(id, matrix, _, _)| {
             scene.models.iter().any(|(scene_id, instance)| {
@@ -654,11 +655,11 @@ mod tests {
         sim.level.teleporters = vec![(entry, TileCoord::new(Face::PosY, 21, 20))];
         sim.level.gates = vec![Gate { plate, barrier: TileCoord::new(Face::PosY, 23, 20), kind: GateKind::Barrier, open: false }];
         sim.level.world.cutaway_mode = crate::voxel::CutawayMode::CoreXRay;
-        let hidden = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let hidden = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(hidden.cubes.iter().all(|p| !motes.contains(p) && !closed.contains(p)));
         sim.level.revealed.extend([entry, plate]);
         sim.level.world.cutaway_mode = crate::voxel::CutawayMode::Off;
-        let visible = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let visible = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(motes.iter().all(|mote| visible.cubes.contains(mote)));
         assert!(closed.iter().all(|ring| visible.cubes.contains(ring)));
     }
@@ -686,13 +687,13 @@ mod tests {
         bot.skills.insert(SkillKind::Builder);
         sim.bots = vec![bot];
         sim.level.revealed.clear();
-        let hidden = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let hidden = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(hidden.cubes.iter().all(|spark| !builder.contains(spark)));
         sim.level.revealed.insert(tile);
-        let visible = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let visible = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(builder.iter().all(|spark| visible.cubes.contains(spark)));
         sim.bots[0].state = BotState::Falling;
-        let falling = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let falling = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(falling.cubes.iter().all(|spark| !builder.contains(spark)));
     }
 
@@ -723,7 +724,7 @@ mod tests {
         }
         assert!(first.iter().zip(ship_boarding_beam(&sim.level.world, &sim, 0.75))
             .all(|(a, b)| a.model != b.model && a.color[3] != b.color[3]));
-        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let scene = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(first.iter().all(|segment| scene.cubes.contains(segment)));
         sim.saved = 0;
         assert!(ship_boarding_beam(&sim.level.world, &sim, 0.25).is_empty());
@@ -769,10 +770,10 @@ mod tests {
         let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
         sim.bots = vec![bot];
         sim.level.revealed.clear();
-        let hidden = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let hidden = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(hidden.cubes.iter().all(|cube| cube.color[..3] != [0.24, 0.94, 1.0]));
         sim.level.revealed.insert(tile);
-        let visible = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let visible = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert_eq!(visible.cubes.iter().filter(|cube| cube.color[..3] == [0.24, 0.94, 1.0]).count(), 2);
     }
 
@@ -858,7 +859,7 @@ mod tests {
         assert!(local.iter().all(|position| (position.y - 0.27).abs() < 1e-3 && position.z < -0.59), "{local:?}");
         assert!(first.iter().zip(ship_idle_ion_wisps(&sim.level.world, &sim, 0.75))
             .all(|(a, b)| a.model != b.model && a.color[3] != b.color[3]));
-        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let scene = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(first.iter().all(|wisp| scene.cubes.contains(wisp)));
         sim.status = GameStatus::Won;
         assert!(ship_idle_ion_wisps(&sim.level.world, &sim, 0.25).is_empty());
@@ -867,7 +868,7 @@ mod tests {
     #[test]
     fn drop_pod_pad_grounds_beneath_lifted_drop_pod() {
         let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
-        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.0, Vec3::Y);
+        let scene = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.0, Vec3::Y);
         let pad = frame(&sim.level.world, sim.level.pod_tile,
             sim.level.initial_direction, 0.0, 1.0);
         let pod = Mat4::from_translation(sim.level.pod_tile.normal() * 0.03) * pad;
@@ -890,7 +891,7 @@ mod tests {
         assert!(first.iter().all(|spark| spark.color[..3] == [1.0, 0.78, 0.24]));
         assert!(first.iter().zip(drop_pod_hatch_sparks(&sim.level.world, &sim, 0.75))
             .any(|(a, b)| a.model != b.model));
-        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let scene = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(first.iter().all(|spark| scene.cubes.contains(spark)));
         sim.spawned = sim.level.drop_count as u64;
         assert!(drop_pod_hatch_sparks(&sim.level.world, &sim, 0.25).is_empty());
@@ -914,18 +915,18 @@ mod tests {
         let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
         sim.bots.clear();
         sim.level.revealed.clear();
-        let hidden = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.75, Vec3::Y);
+        let hidden = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.75, Vec3::Y);
         assert!(hidden.models.iter().all(|(id, _)| *id != ModelId::StarshipPad));
 
         sim.level.revealed.insert(sim.level.ship_tile);
-        let running = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.75, Vec3::Y);
+        let running = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.75, Vec3::Y);
         let pad = running.models.iter().find(|(id, _)| *id == ModelId::StarshipPad).unwrap();
         assert_eq!(pad.1.model, frame(&sim.level.world, sim.level.ship_tile, (1, 0), 0.0, 1.0));
         let ship = running.models.iter().find(|(id, _)| *id == ModelId::Spaceship).unwrap();
         assert_eq!(ship.1.model, frame(&sim.level.world, sim.level.ship_tile, (1, 0), 0.06, 1.0));
 
         sim.status = GameStatus::Won;
-        let won = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.75, Vec3::Y);
+        let won = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.75, Vec3::Y);
         let won_pad = won.models.iter().find(|(id, _)| *id == ModelId::StarshipPad).unwrap();
         assert_eq!(won_pad.1, pad.1);
         let won_ship = won.models.iter().find(|(id, _)| *id == ModelId::Spaceship).unwrap();
@@ -936,7 +937,7 @@ mod tests {
             * frame(&sim.level.world, sim.level.ship_tile, (1, 0), 0.06, 1.0));
 
         sim.level.revealed.remove(&sim.level.ship_tile);
-        let hidden = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.75, Vec3::Y);
+        let hidden = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.75, Vec3::Y);
         assert!(hidden.models.iter().all(|(id, _)| *id != ModelId::StarshipPad));
     }
 
@@ -957,7 +958,7 @@ mod tests {
             let height = (node.model.w_axis.truncate() - base).dot(up);
             (0.15..3.0).contains(&height)
         }));
-        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let scene = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(plume.iter().all(|node| scene.cubes.contains(node)));
         sim.level.revealed.remove(&sim.level.ship_tile);
         assert!(ship_liftoff_plume(&sim.level.world, &sim, 0.25).is_empty());
@@ -982,7 +983,7 @@ mod tests {
             .sum::<f32>() / ring.len() as f32;
         assert!((radius(&early) - 1.35).abs() < 1e-4);
         assert!(radius(&late) > radius(&early));
-        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let scene = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(early.iter().all(|segment| scene.cubes.contains(segment)));
         sim.level.revealed.remove(&sim.level.ship_tile);
         assert!(ship_liftoff_shockwave(&sim.level.world, &sim, 0.25).is_empty());
@@ -1028,7 +1029,7 @@ mod tests {
         let radius = |ring: &[EInst]| ring.iter()
             .map(|p| p.model.w_axis.truncate().distance(center)).sum::<f32>() / ring.len() as f32;
         assert!((radius(&early) - (0.42 + phase * 0.48)).abs() < 1e-4);
-        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let scene = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(early.iter().all(|p| scene.cubes.contains(p)));
 
         sim.tick = 2;
@@ -1397,8 +1398,8 @@ mod tests {
         let mut bot = Bot::new(0, tile, (1, 0), 7);
         bot.skills.insert(SkillKind::Blocker);
         sim.bots = vec![bot.clone()];
-        let first = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
-        let second = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let first = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let second = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert_eq!(first.cubes, second.cubes);
         let halo: Vec<_> = first.cubes.iter().filter(|p| p.color == [1.0, 0.68, 0.12, 2.6]).collect();
         assert_eq!(halo.len(), 12);
@@ -1434,12 +1435,12 @@ mod tests {
         let barrier = TileCoord::new(Face::PosY, 22, 20);
         sim.level.gates.push(Gate { plate: TileCoord::new(Face::PosY, 21, 20), barrier, kind: GateKind::Barrier, open: true });
         sim.level.revealed.insert(barrier);
-        let first = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
-        let second = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let first = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let second = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert_eq!(first.cubes, second.cubes);
         assert_eq!(first.cubes.iter().filter(|p| p.color[..3] == [0.1, 1.0, 0.45]).count(), 6);
         sim.level.gates[0].open = false;
-        assert!(build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y)
+        assert!(build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y)
             .cubes.iter().all(|p| p.color[..3] != [0.1, 1.0, 0.45]));
     }
 
@@ -1472,12 +1473,12 @@ mod tests {
         let conduit_vfx = gate_conduit_traces(&sim.level.world, &sim, 0.25);
         assert!(trap_vfx.len() >= 3);
         assert!(!conduit_vfx.is_empty());
-        let visible = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let visible = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(trap_vfx.iter().all(|effect| visible.cubes.contains(effect)));
         assert!(conduit_vfx.iter().all(|effect| visible.cubes.contains(effect)));
 
         sim.level.revealed.clear();
-        let hidden = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let hidden = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(trap_vfx.iter().all(|effect| !hidden.cubes.contains(effect)));
         assert!(conduit_vfx.iter().all(|effect| !hidden.cubes.contains(effect)));
     }
@@ -1500,13 +1501,13 @@ mod tests {
         };
 
         sim.level.world.cutaway_mode = crate::voxel::CutawayMode::CoreXRay;
-        let hidden = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let hidden = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert_eq!(counts(&hidden, &curtain_colors), [0, 0]);
         assert_eq!(counts(&hidden, &flare_colors), [0, 0]);
 
         sim.level.revealed.extend([barrier, trap_tile]);
         sim.level.world.cutaway_mode = crate::voxel::CutawayMode::Off;
-        let visible = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let visible = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert_eq!(counts(&visible, &curtain_colors), [2, 1]);
         assert_eq!(counts(&visible, &flare_colors), [1, 1]);
         let curtain = gate_closed_curtain(&sim.level.world, barrier, 0, 0.25);
@@ -1519,16 +1520,16 @@ mod tests {
         assert!(flare.iter().all(|p| p.model.w_axis.truncate().distance(center) < 0.75));
 
         sim.level.gates[0].open = true;
-        let open = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let open = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert_eq!(counts(&open, &curtain_colors), [0, 0]);
         sim.level.gates[0].open = false;
 
         sim.tick = 1;
-        let dormant = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let dormant = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert_eq!(counts(&dormant, &flare_colors), [0, 0]);
         sim.tick = 0;
         sim.level.revealed.remove(&trap_tile);
-        let hidden_trap = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let hidden_trap = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert_eq!(counts(&hidden_trap, &flare_colors), [0, 0]);
     }
 

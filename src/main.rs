@@ -38,6 +38,7 @@ Environment:
 Controls:
   [F1] Controls  [O] Auto-Solve  [G] Globe
   [K] Auto-Orbit  [H] Photo Mode  [F12] PNG Shot
+  [Z] Undo Skill  Hover: Tile & Trap Inspector
 "#
 }
 
@@ -45,6 +46,9 @@ Controls:
 pub(crate) fn compute_frame_alpha(accumulator: f32) -> f32 {
     accumulator.clamp(0.0, 1.0)
 }
+
+/// Maximum number of pre-assignment snapshots kept for [Z] Undo.
+const UNDO_STACK_MAX: usize = 10;
 
 /// Prefer Fifo (VSync capped to monitor refresh rate) so the GPU stays cool and tear-free.
 fn select_present_mode(caps: &wgpu::SurfaceCapabilities) -> wgpu::PresentMode {
@@ -86,6 +90,7 @@ struct State {
     gpu: gpu::Gpu<'static>,
     renderer: render::Renderer,
     sim: GameSim,
+    undo_stack: std::collections::VecDeque<GameSim>,
     solver: sim::solver::AutoSolver,
     auto_solve: bool,
     free_camera: bool,
@@ -141,7 +146,7 @@ impl State {
         let last_bombs = sim.bots.iter().filter(|bot| bot.bomb_ticks.is_some()).count();
         let last_teleports = sim.teleports_used;
         let solver = sim::solver::AutoSolver::new(&sim.level);
-        Self { window, gpu, renderer, sim, solver, auto_solve: true, free_camera: false, camera, hud: Hud::default(), progress: sim::Progress::load(), audio: Audio::new(), config,
+        Self { window, gpu, renderer, sim, undo_stack: std::collections::VecDeque::new(), solver, auto_solve: true, free_camera: false, camera, hud: Hud::default(), progress: sim::Progress::load(), audio: Audio::new(), config,
             redirects: Default::default(), selected: 0, scanner_until: 0, accumulator: 0.0, previous: Instant::now(), egui_input: Default::default(),
             last_cursor_pos: egui::Pos2::ZERO, drag: None, lmb_press: None, lmb_dragged: false, keys: Default::default(), status_sounded: false, last_saved: 0, last_spawned: 1, last_dead: 0,
             last_open_gates, last_traps, last_bombs, last_teleports, fps_cap: 60, next_frame: Instant::now() }
@@ -156,6 +161,7 @@ impl State {
         self.camera.set_focus_dir(voxel::tile_normal(level.pod_tile));
         self.sim = GameSim::new(level);
         self.solver = sim::solver::AutoSolver::new(&self.sim.level);
+        self.undo_stack.clear();
         self.free_camera = false;
         self.hud.auto_status.clear();
         self.hud.seed = self.config.seed;
@@ -179,7 +185,9 @@ impl State {
         match action {
             HudAction::Speed(speed) => self.config.speed = speed,
             HudAction::Skill(skill) => {
+                let snapshot = self.sim.clone();
                 if self.sim.assign_skill(self.selected, skill) {
+                    self.push_undo(snapshot);
                     self.hud.selected_skill = skill;
                     self.sound(match skill {
                         SkillKind::Blocker => Sfx::Block,
@@ -190,6 +198,13 @@ impl State {
                         SkillKind::Floater => Sfx::Float,
                         SkillKind::Bomber => Sfx::Deploy,
                     });
+                }
+            }
+            HudAction::Undo => {
+                if let Some(snapshot) = self.undo_stack.pop_back() {
+                    self.sim = snapshot;
+                    self.renderer.reset_temporal_history();
+                    self.sound(Sfx::AutoToggle);
                 }
             }
             HudAction::Scanner => {
@@ -310,7 +325,8 @@ impl State {
                 let route_preview = if self.auto_solve && self.hud.show_route { self.solver.route_tiles() } else { Vec::new() };
                 let skill_preview = if self.auto_solve && self.hud.show_route { self.solver.pending_skill_tiles() } else { Vec::new() };
                 let frame_alpha = compute_frame_alpha(self.accumulator);
-                match self.renderer.capture_png(&mut self.sim, &route_preview, &skill_preview, &self.camera, &blocker_redirects, self.scanner_until, self.selected, frame_alpha, [size.width, size.height], std::path::Path::new(&filename)) {
+                let blueprint = self.blueprint_tiles();
+                match self.renderer.capture_png(&mut self.sim, &route_preview, &skill_preview, &blueprint, &self.camera, &blocker_redirects, self.scanner_until, self.selected, frame_alpha, [size.width, size.height], std::path::Path::new(&filename)) {
                     Ok(()) => {
                         self.sound(Sfx::Shutter);
                         self.hud.scanner_text = format!("SAVED {filename}");
@@ -340,6 +356,7 @@ impl State {
             }
             KeyCode::KeyX => self.action(HudAction::Cutaway),
             KeyCode::KeyM => self.action(HudAction::ToggleMute),
+            KeyCode::KeyZ => self.action(HudAction::Undo),
             KeyCode::KeyH => self.action(HudAction::ToggleHud),
             KeyCode::KeyR => self.action(HudAction::Retry),
             KeyCode::KeyN | KeyCode::BracketRight => self.action(HudAction::NextPlanet),
@@ -389,6 +406,48 @@ impl State {
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(id, _)| id)
+    }
+
+    /// Blueprint tiles for the live 3D skill preview: shown when playing manually or paused.
+    fn blueprint_tiles(&self) -> Vec<(voxel::TileCoord, SkillKind)> {
+        if self.auto_solve && self.config.speed > 0.0 { return Vec::new(); }
+        sim::preview_skill_tiles(&self.sim, self.selected, self.hud.selected_skill)
+            .into_iter()
+            .map(|tile| (tile, self.hud.selected_skill))
+            .collect()
+    }
+
+    fn push_undo(&mut self, snapshot: GameSim) {
+        self.undo_stack.push_back(snapshot);
+        while self.undo_stack.len() > UNDO_STACK_MAX { self.undo_stack.pop_front(); }
+    }
+
+    /// Raycast the cursor through the planet and store the hovered tile's tooltip.
+    fn update_hover(&mut self) {
+        if self.renderer.egui_ctx.egui_wants_pointer_input() {
+            self.hud.hover_text.clear();
+            return;
+        }
+        let size = self.window.inner_size();
+        if size.width == 0 || size.height == 0 { return; }
+        let scale = self.window.scale_factor() as f64;
+        let px = self.last_cursor_pos.x as f64 * scale;
+        let py = self.last_cursor_pos.y as f64 * scale;
+        let aspect = size.width as f32 / size.height as f32;
+        let inv = self.camera.view_proj(aspect).inverse();
+        let ndc_x = px / size.width as f64 * 2.0 - 1.0;
+        let ndc_y = 1.0 - py / size.height as f64 * 2.0;
+        let near = inv * glam::Vec4::new(ndc_x as f32, ndc_y as f32, 0.0, 1.0);
+        let far = inv * glam::Vec4::new(ndc_x as f32, ndc_y as f32, 1.0, 1.0);
+        if near.w <= 0.0 || far.w <= 0.0 {
+            self.hud.hover_text.clear();
+            return;
+        }
+        let dir = (far.truncate() / far.w - near.truncate() / near.w).normalize();
+        self.hud.hover_text = match voxel::raycast(&self.sim.level.world, self.camera.eye(), dir, 2400.0) {
+            Some(hit) => sim::inspect_tile_text(&self.sim, hit.tile),
+            None => String::new(),
+        };
     }
 
     fn frame(&mut self) {
@@ -531,6 +590,7 @@ impl ApplicationHandler for State {
                     self.drag = Some((MouseButton::Right, position.x, position.y));
                     if x != 0.0 || y != 0.0 { self.camera.orbit((position.x - x) as f32, (position.y - y) as f32); }
                 }
+                self.update_hover();
             }
             WindowEvent::MouseWheel {
                 delta: winit::event::MouseScrollDelta::LineDelta(_, y),
@@ -594,7 +654,9 @@ impl ApplicationHandler for State {
                 } else {
                     Vec::new()
                 };
-                self.renderer.render(&mut self.sim, &route_preview, &skill_preview, &self.camera, &blocker_redirects, self.scanner_until, self.selected, frame_alpha, &frame.texture.create_view(&Default::default()), [size.width, size.height], Some((jobs, descriptor)));
+                let blueprint = self.blueprint_tiles();
+                self.hud.can_undo = !self.undo_stack.is_empty();
+                self.renderer.render(&mut self.sim, &route_preview, &skill_preview, &blueprint, &self.camera, &blocker_redirects, self.scanner_until, self.selected, frame_alpha, &frame.texture.create_view(&Default::default()), [size.width, size.height], Some((jobs, descriptor)));
                 self.gpu.queue.present(frame);
                 for id in &raw.textures_delta.free {
                     self.renderer.egui_renderer.free_texture(id);

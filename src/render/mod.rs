@@ -21,7 +21,7 @@ use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
 use crate::gpu::Gpu;
-use crate::sim::{GameSim, Redirect};
+use crate::sim::{GameSim, Redirect, SkillKind};
 use crate::voxel::{CutawayMode, PLANET_R, TileCoord};
 
 use atlas::FogAtlasCache;
@@ -295,6 +295,7 @@ impl Renderer {
         sim: &mut GameSim,
         route_preview: &[TileCoord],
         skill_preview: &[TileCoord],
+        blueprint: &[(TileCoord, SkillKind)],
         cam: &camera::OrbitCamera,
         redirects: &HashMap<u64, Redirect>,
         scanner_until_tick: u32,
@@ -320,6 +321,7 @@ impl Renderer {
             sim,
             route_preview,
             skill_preview,
+            blueprint,
             cam,
             redirects,
             scanner_until_tick,
@@ -394,6 +396,7 @@ impl Renderer {
         sim: &mut GameSim,
         route_preview: &[TileCoord],
         skill_preview: &[TileCoord],
+        blueprint: &[(TileCoord, SkillKind)],
         cam: &camera::OrbitCamera,
         redirects: &HashMap<u64, Redirect>,
         scanner_until_tick: u32,
@@ -447,7 +450,7 @@ impl Renderer {
                 wgpu::Extent3d { width: 384, height: 64, depth_or_array_layers: 1 });
         }
 
-        let scene = entities::build_scene(sim, route_preview, skill_preview, scanner_until_tick, redirects, selected_id, frame_alpha, sun);
+        let scene = entities::build_scene(sim, route_preview, skill_preview, blueprint, scanner_until_tick, redirects, selected_id, frame_alpha, sun);
         let mut cubes = scene.cubes;
         cubes.retain(|instance| {
             frustum.intersects_sphere(

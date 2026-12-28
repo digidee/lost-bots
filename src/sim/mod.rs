@@ -907,6 +907,83 @@ impl GameSim {
     }
 }
 
+/// Strictly ASCII tooltip for a revealed tile under the cursor.
+pub fn inspect_tile_text(sim: &GameSim, tile: TileCoord) -> String {
+    if !sim.level.revealed.contains(&tile) {
+        return String::new();
+    }
+    if tile == sim.level.pod_tile {
+        return "DROP POD".to_string();
+    }
+    if tile == sim.level.ship_tile {
+        return "RESCUE SHIP".to_string();
+    }
+    if let Some(gate) = sim.level.gates.iter().find(|gate| gate.plate == tile) {
+        return match gate.kind {
+            GateKind::Barrier => "GATE PLATE: Opens barrier".to_string(),
+            GateKind::RaiseBridge => "BRIDGE PLATE: Raises bridge".to_string(),
+        };
+    }
+    if let Some(trap) = sim.level.traps.get(&tile) {
+        return match trap.hazard {
+            Hazard::Geyser => "GEYSER VENT: Floater glides; others reverse".to_string(),
+            Hazard::TeslaPylon => "TESLA PYLON: Destroy with Bomber / Digger".to_string(),
+            Hazard::Crusher => "CRUSHER PISTON: Time pass or tunnel under".to_string(),
+            Hazard::Spike | Hazard::Vent => "PERIODIC TRAP: Time pass or reroute".to_string(),
+        };
+    }
+    match sim.level.world.surface_block(tile) {
+        Block::CrackedRock => "CRACKED ROCK: Bash / Bomb / Mine".to_string(),
+        Block::Fragile => {
+            let used = sim.level.fragile_uses.get(&tile).copied().unwrap_or(0);
+            format!("FRAGILE ({}/2 left): Reinforce with Builder", 2u8.saturating_sub(used))
+        }
+        Block::Bridge => "BRIDGE DECK: Safe crossing".to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Exact tiles the selected bot's next skill assignment will modify.
+pub fn preview_skill_tiles(sim: &GameSim, bot_id: u64, skill: SkillKind) -> Vec<TileCoord> {
+    let Some(bot) = sim.bot(bot_id) else {
+        return Vec::new();
+    };
+    let mut tiles = Vec::new();
+    match skill {
+        SkillKind::Builder => {
+            let mut current = bot.tile;
+            for _ in 0..4 {
+                current = step_tile_with_dir(current, bot.direction.0, bot.direction.1).0;
+                tiles.push(current);
+            }
+        }
+        SkillKind::Basher => {
+            tiles.push(bot.tile);
+            let mut current = bot.tile;
+            for _ in 0..5 {
+                current = step_tile_with_dir(current, bot.direction.0, bot.direction.1).0;
+                tiles.push(current);
+            }
+        }
+        SkillKind::Digger => tiles.push(bot.tile),
+        SkillKind::Miner => {
+            let mut current = bot.tile;
+            for _ in 0..3 {
+                current = step_tile_with_dir(current, bot.direction.0, bot.direction.1).0;
+                tiles.push(current);
+            }
+        }
+        SkillKind::Bomber => {
+            tiles.push(bot.tile);
+            for dir in CARDINALS {
+                tiles.push(step_tile_with_dir(bot.tile, dir.0, dir.1).0);
+            }
+        }
+        SkillKind::Blocker | SkillKind::Climber | SkillKind::Floater => {}
+    }
+    tiles
+}
+
 /// Apply one four-tile Builder job ahead of the bot.
 pub fn build_forward(world: &mut World, tile: TileCoord, dir: (i32, i32)) -> usize {
     let mut current = tile;
@@ -1552,5 +1629,90 @@ mod tests {
         assert_eq!(a.bots, b.bots);
         assert_eq!(a.saved, b.saved);
         assert_eq!(a.status, b.status);
+    }
+
+    #[test]
+    fn inspect_tile_text_is_ascii_and_covers_every_setpiece() {
+        let mut level = flat_level();
+        level.ship_tile = TileCoord::new(Face::PosY, 23, 21);
+        let cracked = TileCoord::new(Face::PosY, 21, 20);
+        level.world.overlay.insert(cracked, Block::CrackedRock);
+        let fragile = TileCoord::new(Face::PosY, 22, 20);
+        level.world.overlay.insert(fragile, Block::Fragile);
+        level.fragile_uses.insert(fragile, 1);
+        let bridge = TileCoord::new(Face::PosY, 23, 20);
+        level.world.overlay.insert(bridge, Block::Bridge);
+        let geyser = TileCoord::new(Face::PosY, 24, 20);
+        level.traps.insert(geyser, Trap { hazard: Hazard::Geyser, period: 4, active_ticks: 1, offset: 0 });
+        let pylon = TileCoord::new(Face::PosY, 20, 21);
+        level.traps.insert(pylon, Trap { hazard: Hazard::TeslaPylon, period: 4, active_ticks: 1, offset: 0 });
+        let crusher = TileCoord::new(Face::PosY, 20, 22);
+        level.traps.insert(crusher, Trap { hazard: Hazard::Crusher, period: 4, active_ticks: 1, offset: 0 });
+        let vent = TileCoord::new(Face::PosY, 21, 21);
+        level.traps.insert(vent, Trap { hazard: Hazard::Vent, period: 8, active_ticks: 1, offset: 0 });
+        level.gates.push(Gate { plate: TileCoord::new(Face::PosY, 22, 21), barrier: TileCoord::new(Face::PosY, 22, 22), kind: GateKind::RaiseBridge, open: false });
+        level.gates.push(Gate { plate: TileCoord::new(Face::PosY, 20, 23), barrier: TileCoord::new(Face::PosY, 20, 24), kind: GateKind::Barrier, open: false });
+        let sim = GameSim::new(level);
+
+        assert_eq!(inspect_tile_text(&sim, sim.level.pod_tile), "DROP POD");
+        assert_eq!(inspect_tile_text(&sim, sim.level.ship_tile), "RESCUE SHIP");
+        assert_eq!(inspect_tile_text(&sim, cracked), "CRACKED ROCK: Bash / Bomb / Mine");
+        assert_eq!(inspect_tile_text(&sim, fragile), "FRAGILE (1/2 left): Reinforce with Builder");
+        assert_eq!(inspect_tile_text(&sim, bridge), "BRIDGE DECK: Safe crossing");
+        assert_eq!(inspect_tile_text(&sim, geyser), "GEYSER VENT: Floater glides; others reverse");
+        assert_eq!(inspect_tile_text(&sim, pylon), "TESLA PYLON: Destroy with Bomber / Digger");
+        assert_eq!(inspect_tile_text(&sim, crusher), "CRUSHER PISTON: Time pass or tunnel under");
+        assert_eq!(inspect_tile_text(&sim, vent), "PERIODIC TRAP: Time pass or reroute");
+        assert_eq!(inspect_tile_text(&sim, TileCoord::new(Face::PosY, 22, 21)), "BRIDGE PLATE: Raises bridge");
+        assert_eq!(inspect_tile_text(&sim, TileCoord::new(Face::PosY, 20, 23)), "GATE PLATE: Opens barrier");
+        assert_eq!(inspect_tile_text(&sim, TileCoord::new(Face::PosY, 40, 40)), "");
+
+        let mut fresh = flat_level();
+        fresh.world.overlay.insert(TileCoord::new(Face::PosY, 21, 20), Block::Fragile);
+        let sim = GameSim::new(fresh);
+        assert_eq!(inspect_tile_text(&sim, TileCoord::new(Face::PosY, 21, 20)), "FRAGILE (2/2 left): Reinforce with Builder");
+        assert!(inspect_tile_text(&sim, sim.level.pod_tile).is_ascii());
+    }
+
+    #[test]
+    fn preview_skill_tiles_match_assignment_targets() {
+        let mut g = sim();
+        let forward = |count: u32| (21..21 + count).map(|u| TileCoord::new(Face::PosY, u, 20)).collect::<Vec<_>>();
+
+        let builder = preview_skill_tiles(&g, 0, SkillKind::Builder);
+        assert_eq!(builder, forward(4));
+        assert!(g.assign_skill(0, SkillKind::Builder));
+        let mut built: Vec<TileCoord> = g.level.built_tiles.iter().copied().collect();
+        built.sort_by_key(|tile| tile.index());
+        let mut expected = builder.clone();
+        expected.sort_by_key(|tile| tile.index());
+        assert_eq!(built, expected);
+
+        let mut g = sim();
+        assert_eq!(preview_skill_tiles(&g, 0, SkillKind::Basher), {
+            let mut tiles = vec![TileCoord::new(Face::PosY, 20, 20)];
+            tiles.extend(forward(5));
+            tiles
+        });
+
+        let mut g = sim();
+        assert_eq!(preview_skill_tiles(&g, 0, SkillKind::Digger), vec![TileCoord::new(Face::PosY, 20, 20)]);
+
+        let mut g = sim();
+        assert_eq!(preview_skill_tiles(&g, 0, SkillKind::Miner), forward(3));
+
+        let mut g = sim();
+        let bomber = preview_skill_tiles(&g, 0, SkillKind::Bomber);
+        assert_eq!(bomber.len(), 5);
+        assert!(bomber.contains(&TileCoord::new(Face::PosY, 20, 20)));
+        assert!(bomber.contains(&TileCoord::new(Face::PosY, 21, 20)));
+        assert!(bomber.contains(&TileCoord::new(Face::PosY, 19, 20)));
+        assert!(bomber.contains(&TileCoord::new(Face::PosY, 20, 19)));
+        assert!(bomber.contains(&TileCoord::new(Face::PosY, 20, 21)));
+
+        assert!(preview_skill_tiles(&g, 99, SkillKind::Builder).is_empty());
+        for skill in [SkillKind::Blocker, SkillKind::Climber, SkillKind::Floater] {
+            assert!(preview_skill_tiles(&g, 0, skill).is_empty(), "{skill:?} must be passive");
+        }
     }
 }
