@@ -268,7 +268,7 @@ impl Renderer {
             globe_vbuf, globe_ibuf, globe_icount,
             ring_vbuf, ring_ibuf, ring_icount,
             post, egui_renderer, egui_ctx, sun_mode: SunMode::Day,
-            supersample: std::env::var("LOST_BOTS_SUPERSAMPLE").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(2).clamp(1, 2) }
+            supersample: std::env::var("LOST_BOTS_SUPERSAMPLE").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(1).clamp(1, 2) }
     }
 
     pub fn ray_tracing_enabled(&self) -> bool {

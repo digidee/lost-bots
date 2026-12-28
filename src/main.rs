@@ -6,7 +6,7 @@ mod render;
 mod sim;
 mod voxel;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use audio::{Audio, Sfx};
 use render::camera::OrbitCamera;
@@ -113,6 +113,8 @@ struct State {
     last_traps: usize,
     last_bombs: usize,
     last_teleports: usize,
+    fps_cap: u32,
+    next_frame: Instant,
 }
 
 impl State {
@@ -142,7 +144,7 @@ impl State {
         Self { window, gpu, renderer, sim, solver, auto_solve: true, free_camera: false, camera, hud: Hud::default(), progress: sim::Progress::load(), audio: Audio::new(), config,
             redirects: Default::default(), selected: 0, scanner_until: 0, accumulator: 0.0, previous: Instant::now(), egui_input: Default::default(),
             last_cursor_pos: egui::Pos2::ZERO, drag: None, lmb_press: None, lmb_dragged: false, keys: Default::default(), status_sounded: false, last_saved: 0, last_spawned: 1, last_dead: 0,
-            last_open_gates, last_traps, last_bombs, last_teleports }
+            last_open_gates, last_traps, last_bombs, last_teleports, fps_cap: 60, next_frame: Instant::now() }
     }
 
     fn reset(&mut self, next: bool) {
@@ -263,6 +265,15 @@ impl State {
             }
             HudAction::ToggleHelp => {
                 self.hud.show_help = !self.hud.show_help;
+                self.sound(Sfx::AutoToggle);
+            }
+            HudAction::CycleFpsCap => {
+                self.fps_cap = match self.fps_cap {
+                    60 => 120,
+                    120 => 0,
+                    _ => 60,
+                };
+                self.next_frame = Instant::now();
                 self.sound(Sfx::AutoToggle);
             }
         }
@@ -546,6 +557,7 @@ impl ApplicationHandler for State {
                     self.hud.sun_mode = self.renderer.sun_mode;
                     self.hud.ray_tracing = self.renderer.ray_tracing_enabled();
                     self.hud.difficulty = sim::Level::difficulty(self.config.planet);
+                    self.hud.fps_cap = self.fps_cap;
                     let actions = render::hud::draw(ui, &self.sim, &mut self.hud);
                     for action in actions { self.action(action); }
                 });
@@ -592,7 +604,21 @@ impl ApplicationHandler for State {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) { self.frame(); }
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.fps_cap > 0 {
+            let now = Instant::now();
+            if now < self.next_frame {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+                return;
+            }
+            let interval = Duration::from_secs_f64(1.0 / self.fps_cap as f64);
+            self.next_frame = (self.next_frame + interval).max(now + Duration::from_millis(1));
+            event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+        } else {
+            event_loop.set_control_flow(ControlFlow::Poll);
+        }
+        self.frame();
+    }
 }
 
 struct App {

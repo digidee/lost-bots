@@ -22,6 +22,7 @@ pub enum HudAction {
     ToggleAutoSolve,
     ToggleRoutePreview,
     ToggleHelp,
+    CycleFpsCap,
 }
 
 pub struct Hud {
@@ -44,11 +45,12 @@ pub struct Hud {
     pub auto_status: String,
     pub difficulty: &'static str,
     pub fps: f32,
+    pub fps_cap: u32,
 }
 
 impl Default for Hud {
     fn default() -> Self {
-        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, hidden: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, show_help: false, auto_status: String::new(), difficulty: "EASY", fps: 0.0 }
+        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, hidden: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, show_help: false, auto_status: String::new(), difficulty: "EASY", fps: 0.0, fps_cap: 60 }
     }
 }
 
@@ -132,16 +134,18 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
                 button(ui, label, HudAction::Speed(speed), &mut actions);
             }
             let fps_label = fps_text(hud.fps);
-            if !fps_label.is_empty() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("{fps_label} | VSYNC"))
-                            .monospace()
-                            .strong()
-                            .color(egui::Color32::from_rgb(130, 235, 195)),
-                    );
-                });
-            }
+            let cap_label = if hud.fps_cap == 0 { "VSYNC".to_string() } else { format!("CAP:{}", hud.fps_cap) };
+            let badge = if fps_label.is_empty() { cap_label } else { format!("{fps_label} | {cap_label}") };
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(
+                    RichText::new(badge)
+                        .monospace()
+                        .strong()
+                        .color(egui::Color32::from_rgb(130, 235, 195)),
+                ).clicked() {
+                    actions.push(HudAction::CycleFpsCap);
+                }
+            });
         });
     });
     egui::Panel::bottom("skills").show(ui, |ui| {
