@@ -1102,6 +1102,7 @@ mod tests {
             ("arid", 5u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE, false, 16u32, SunMode::Day),
             ("dusk_globe", 2u32, crate::voxel::CutawayMode::Off, camera::PRESET_GLOBE, false, 16u32, SunMode::Sunset),
             ("cryo_globe", 3u32, crate::voxel::CutawayMode::Off, camera::PRESET_GLOBE, false, 16u32, SunMode::Sunset),
+            ("arid_globe", 5u32, crate::voxel::CutawayMode::Off, camera::PRESET_GLOBE, false, 16u32, SunMode::Day),
         ];
         for (name, planet, cutaway, dist, auto_solve, ticks, sun_mode) in scenes {
             renderer.sun_mode = sun_mode;

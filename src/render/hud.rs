@@ -71,6 +71,10 @@ fn victory_telemetry(sim: &GameSim, hud: &Hud) -> Vec<String> {
     lines
 }
 
+fn best_stars_text(stars: u8) -> String {
+    if stars == 0 { String::new() } else { format!("BEST {}", "*".repeat(stars.clamp(1, 3) as usize)) }
+}
+
 fn fps_text(fps: f32) -> String {
     if fps > 0.5 { format!("{:.0} FPS", fps.clamp(0.0, 1000.0)) } else { String::new() }
 }
@@ -98,7 +102,6 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             button(ui, format!("[Y] RT:{}", if hud.ray_tracing { "ON" } else { "OFF" }), HudAction::ToggleRayTracing, &mut actions);
             ui.label(format!("S:{}", hud.seed));
             button(ui, "Reroll", HudAction::NextSeed, &mut actions);
-            if hud.best_stars > 0 { ui.label(format!("BEST {}", "*".repeat(hud.best_stars as usize))); }
             ui.label(format!("{} | {:02}:{:02} | SAVED {}/{} | OUT {} | TOT {}", sim.level.world.theme.name(), seconds / 60, seconds % 60, sim.saved, sim.level.quota, out, sim.spawned));
             ui.label(format!("{:.1}x CUT:{}", hud.speed, hud.cutaway));
             for (label, speed) in [("||", 0.0), ("/10", 0.1), ("-", 0.5), ("1x", 1.0), ("+", 2.0), ("x10", 10.0)] {
@@ -120,6 +123,10 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             button(ui, "[X] Cutaway", HudAction::Cutaway, &mut actions);
             button(ui, format!("[M] SFX:{}", if hud.muted { "OFF" } else { "ON" }), HudAction::ToggleMute, &mut actions);
             button(ui, "[H] Hide HUD", HudAction::ToggleHud, &mut actions);
+            let best_stars_label = best_stars_text(hud.best_stars);
+            if !best_stars_label.is_empty() {
+                ui.label(RichText::new(best_stars_label).color(egui::Color32::from_rgb(245, 200, 80)));
+            }
             let fps_label = fps_text(hud.fps);
             if !fps_label.is_empty() {
                 ui.label(RichText::new(fps_label).color(egui::Color32::GRAY));
@@ -188,6 +195,16 @@ mod tests {
         assert!(lines[0].contains("TIME"));
         assert_eq!(lines[1], hud.auto_status);
         assert!(("*".repeat(sim.victory_stars() as usize)).is_ascii());
+    }
+
+    #[test]
+    fn best_stars_badge_is_clamped_and_strictly_ascii() {
+        assert_eq!(best_stars_text(0), "");
+        assert_eq!(best_stars_text(1), "BEST *");
+        assert_eq!(best_stars_text(2), "BEST **");
+        assert_eq!(best_stars_text(3), "BEST ***");
+        assert_eq!(best_stars_text(9), "BEST ***");
+        assert!(include_str!("hud.rs").is_ascii());
     }
 
     #[test]
