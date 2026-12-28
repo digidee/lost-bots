@@ -185,16 +185,37 @@ def rod(name, start, end, radius, mat, vertices=16):
 
 
 def build_blocker():
-    # Broad sentinel: overlapping armor and two forward energy-shield wings.
+    # Broad sentinel: overlapping armor, barrier pylons, and hydraulic outriggers.
     box('Tinted sentinel chassis', (0, 0, 0.40), (0.48, 0.34, 0.29), P['body'], 0.055)
     box('Graphite lower armor', (0, 0.015, 0.25), (0.58, 0.40, 0.16), P['dark'], 0.035)
     box('Titanium brow armor', (0, -0.18, 0.47), (0.42, 0.08, 0.12), P['metal'], 0.025)
     box('Sentinel optic', (0, -0.227, 0.48), (0.24, 0.018, 0.035), P['amber'], 0.005)
+    box('Recessed chest vent cavity', (0, -0.181, 0.34), (0.31, 0.026, 0.13), P['dark'], 0.008)
+    box('Chest vent ion slit', (0, -0.198, 0.34), (0.24, 0.009, 0.095), P['cyan'], 0.003)
+    for z in (0.295, 0.325, 0.355, 0.385):
+        box('Recessed chest vent rib', (0, -0.207, z), (0.27, 0.014, 0.012),
+            P['metal'], 0.003)
     for s in (-1, 1):
         for y in (-0.13, 0.13):
             leg(s, (s * 0.25, y, 0.27), (s * 0.34, y * 1.25, 0.05), 0.052)
+            rod('Outrigger hydraulic piston', (s * 0.24, y, 0.25),
+                (s * 0.37, y * 1.38, 0.065), 0.025, P['metal'], vertices=16)
+            rod('Outrigger graphite sleeve', (s * 0.25, y, 0.24),
+                (s * 0.32, y * 1.22, 0.13), 0.037, P['dark'], vertices=16)
+            box('Heavy deployable foot pad', (s * 0.37, y * 1.38, 0.03),
+                (0.17, 0.18, 0.06), P['dark'], 0.015)
+            box('Foot pad titanium shoe', (s * 0.37, y * 1.38, 0.058),
+                (0.12, 0.13, 0.018), P['metal'], 0.005)
+            box('Foot pad amber marker', (s * 0.405, y * 1.38 - 0.092, 0.035),
+                (0.065, 0.009, 0.018), P['amber'], 0.002)
         box('Shield wing spar', (s * 0.32, -0.15, 0.43), (0.20, 0.10, 0.12),
             P['metal'], 0.018, rot=(0, 0, s * 0.18))
+        box('Armored shoulder shield pylon', (s * 0.29, -0.08, 0.57),
+            (0.16, 0.17, 0.22), P['metal'], 0.025,
+            rot=(0, s * -0.12, s * 0.16))
+        box('Shield pylon dark inset', (s * 0.37, -0.12, 0.59),
+            (0.045, 0.12, 0.15), P['dark'], 0.01,
+            rot=(0, s * -0.12, s * 0.16))
         box('Deployed energy shield', (s * 0.40, -0.25, 0.43), (0.17, 0.065, 0.48),
             P['body'], 0.025, rot=(0, s * -0.12, s * 0.16))
         for z in (0.20, 0.66):
@@ -202,32 +223,72 @@ def build_blocker():
                 P['amber'], 0.003, rot=(0, s * -0.12, s * 0.16))
         box('Shield amber outer edge', (s * 0.475, -0.27, 0.43), (0.018, 0.012, 0.43),
             P['amber'], 0.003, rot=(0, s * -0.12, s * 0.16))
+        emitter_mat = P['amber'] if s < 0 else P['cyan']
+        torus('Barrier emitter housing', (s * 0.40, -0.31, 0.43), 0.061, 0.012,
+              P['dark'], rot=(math.pi / 2, 0, 0))
+        torus('Barrier amber cyan emitter', (s * 0.40, -0.323, 0.43), 0.046, 0.008,
+              emitter_mat, rot=(math.pi / 2, 0, 0))
+        cyl('Barrier emitter lens', (s * 0.40, -0.323, 0.43), 0.032, 0.012,
+            emitter_mat, vertices=24, rot=(math.pi / 2, 0, 0))
+    cyl('Beacon mast armored base', (0, 0.11, 0.565), 0.065, 0.07, P['dark'], vertices=16)
     cyl('Dorsal beacon mast', (0, 0.11, 0.69), 0.028, 0.28, P['metal'], vertices=12)
+    for s in (-1, 1):
+        rod('Beacon mast protective stay', (s * 0.042, 0.11, 0.59),
+            (s * 0.025, 0.11, 0.75), 0.009, P['metal'], vertices=12)
     for z in (0.61, 0.75):
         torus('Beacon amber collar', (0, 0.11, z), 0.038, 0.009, P['amber'])
     sphere('Dorsal beacon', (0, 0.11, 0.85), (0.045, 0.045, 0.065), P['amber'])
 
 
 def build_climber():
-    # Light recon frame with an exceptionally wide visor and paired hook arms.
+    # Light recon frame with wide visor, mag-pad claws, and rear cable winch.
     sphere('Tinted climber chassis', (0, 0, 0.38), (0.18, 0.16, 0.20), P['body'])
     box('Climber titanium belly', (0, 0.015, 0.27), (0.27, 0.25, 0.10), P['metal'], 0.025)
     box('Wide IonCyan recon visor', (0, -0.153, 0.43), (0.34, 0.035, 0.075), P['cyan'], 0.018)
     for s in (-1, 1):
+        cyl('Brow headlamp housing', (s * 0.105, -0.174, 0.487), 0.032, 0.025,
+            P['metal'], vertices=20, rot=(math.pi / 2, 0, 0))
+        cyl('Twin brow headlamp lens', (s * 0.105, -0.189, 0.487), 0.023, 0.009,
+            P['cyan'], vertices=20, rot=(math.pi / 2, 0, 0))
         leg(s, (s * 0.11, 0.025, 0.29), (s * 0.22, 0.09, 0.05), 0.030)
-        rod('Grappling upper arm', (s * 0.16, -0.10, 0.40),
+        rod('Articulated magnetic grapple upper arm', (s * 0.16, -0.10, 0.40),
             (s * 0.27, -0.27, 0.47), 0.032, P['metal'])
-        sphere('Grappling elbow', (s * 0.27, -0.27, 0.47), (0.045,) * 3, P['dark'])
+        sphere('Grappling shoulder bearing', (s * 0.16, -0.10, 0.40), (0.047,) * 3, P['dark'])
+        sphere('Grappling elbow', (s * 0.27, -0.27, 0.47), (0.052,) * 3, P['dark'])
+        cyl('Elbow cyan joint cap', (s * 0.31, -0.27, 0.47), 0.027, 0.012,
+            P['cyan'], vertices=16, rot=(0, math.pi / 2, 0))
         rod('Grappling forearm', (s * 0.27, -0.27, 0.47),
             (s * 0.22, -0.40, 0.35), 0.027, P['metal'])
+        rod('Grappling secondary actuator', (s * 0.18, -0.20, 0.43),
+            (s * 0.23, -0.36, 0.36), 0.014, P['dark'], vertices=12)
         for prong in (-1, 1):
             rod('Grappling hook tine', (s * 0.22, -0.40, 0.35),
                 (s * 0.22 + prong * 0.055, -0.45, 0.30), 0.014, P['metal'], vertices=12)
+        box('Claw mag-pad housing', (s * 0.22, -0.405, 0.35), (0.085, 0.042, 0.055),
+            P['dark'], 0.008, rot=(0.65, 0, 0))
+        box('Glowing cyan magnetic pad', (s * 0.22, -0.43, 0.335), (0.068, 0.018, 0.040),
+            P['cyan'], 0.005, rot=(0.65, 0, 0))
         box('Claw cyan sensor', (s * 0.24, -0.34, 0.40), (0.025, 0.07, 0.018), P['cyan'], 0.003)
+    box('Rear winch backpack harness', (0, 0.19, 0.39), (0.28, 0.13, 0.21), P['dark'], 0.025)
+    cyl('Rear cable-winch drum', (0, 0.275, 0.41), 0.075, 0.22, P['metal'],
+        vertices=24, rot=(0, math.pi / 2, 0))
+    for x in (-0.12, 0.12):
+        cyl('Winch drum end flange', (x, 0.275, 0.41), 0.092, 0.018, P['dark'],
+            vertices=24, rot=(0, math.pi / 2, 0))
+        torus('Winch cyan status ring', (x * 1.09, 0.275, 0.41), 0.065, 0.007,
+              P['cyan'], rot=(0, math.pi / 2, 0))
+    for x in (-0.055, 0, 0.055):
+        torus('Winch cable wrap', (x, 0.275, 0.41), 0.077, 0.008,
+              P['dark'], rot=(0, math.pi / 2, 0))
+    for s in (-1, 1):
+        rod('Winch harness upright', (s * 0.14, 0.14, 0.29),
+            (s * 0.14, 0.23, 0.55), 0.015, P['metal'], vertices=12)
+    rod('Winch harness crown', (-0.14, 0.23, 0.55), (0.14, 0.23, 0.55),
+        0.015, P['metal'], vertices=12)
 
 
 def build_floater():
-    # Ceramic aerial chassis with two open tilt-rotor rings and rear fins.
+    # Ceramic aerial chassis with shrouded fans and compact aero surfaces.
     sphere('Tinted streamlined hull', (0, -0.02, 0.39), (0.23, 0.32, 0.17), P['body'])
     sphere('Ceramic dorsal fairing', (0, 0.03, 0.49), (0.18, 0.25, 0.10), P['light'])
     box('IonCyan flight visor', (0, -0.285, 0.42), (0.24, 0.035, 0.045), P['cyan'], 0.012)
@@ -235,22 +296,42 @@ def build_floater():
         rod('Rotor outrigger', (s * 0.13, 0.07, 0.46),
             (s * 0.31, 0.09, 0.53), 0.035, P['light'])
         torus('Tilt-rotor ceramic ring', (s * 0.34, 0.09, 0.57), 0.16, 0.026, P['light'])
+        torus('Ducted-fan stator outer shroud', (s * 0.34, 0.09, 0.57), 0.151, 0.014, P['dark'])
         torus('IonCyan rotor rim', (s * 0.34, 0.09, 0.57), 0.125, 0.010, P['cyan'])
+        torus('IonCyan ducted intake ring', (s * 0.34, 0.09, 0.546), 0.137, 0.006, P['cyan'])
         cyl('IonCyan thruster core', (s * 0.34, 0.09, 0.57), 0.045, 0.055, P['cyan'], vertices=24)
         for a in (0, math.pi / 2):
             box('Rotor blade', (s * 0.34, 0.09, 0.57), (0.21, 0.025, 0.012),
                 P['metal'], 0.004, rot=(0, 0, a))
+        torus('Side intake dark housing', (s * 0.205, -0.035, 0.38), 0.082, 0.016,
+              P['dark'], rot=(0, math.pi / 2, 0))
+        torus('Side glowing cyan vent ring', (s * 0.222, -0.035, 0.38), 0.063, 0.009,
+              P['cyan'], rot=(0, math.pi / 2, 0))
+        mesh_obj('Angled aero stabilizer winglet', [
+            (s * 0.15, 0.12, 0.38), (s * 0.43, 0.25, 0.34),
+            (s * 0.45, 0.34, 0.32), (s * 0.17, 0.22, 0.34),
+            (s * 0.15, 0.12, 0.40), (s * 0.43, 0.25, 0.36),
+            (s * 0.45, 0.34, 0.34), (s * 0.17, 0.22, 0.36)],
+            [(0, 1, 2, 3), (4, 7, 6, 5), (0, 4, 5, 1),
+             (1, 5, 6, 2), (2, 6, 7, 3), (3, 7, 4, 0)], P['light'], 0.004)
         mesh_obj('Rear stabilizer fin', [(s * 0.08, 0.20, 0.40), (s * 0.28, 0.37, 0.43),
                  (s * 0.26, 0.38, 0.23), (s * 0.08, 0.23, 0.29)],
                  [(0, 1, 2, 3)], P['light'], 0.008)
     for s in (-1, 1):
-        rod('Aerial landing strut', (s * 0.10, 0.02, 0.29),
+        rod('Shock-absorber landing strut', (s * 0.10, 0.02, 0.29),
             (s * 0.17, 0.05, 0.055), 0.022, P['metal'])
-        sphere('Aerial landing shoe', (s * 0.17, 0.05, 0.035), (0.045, 0.065, 0.025), P['dark'])
+        rod('Shock-absorber dark sleeve', (s * 0.11, 0.025, 0.25),
+            (s * 0.15, 0.045, 0.12), 0.032, P['dark'], vertices=16)
+        for z, x, y in ((0.13, 0.147, 0.044), (0.16, 0.142, 0.041), (0.19, 0.136, 0.038)):
+            torus('Landing shock spring coil', (s * x, y, z), 0.030, 0.006, P['metal'])
+        box('Shock-absorber landing skid', (s * 0.17, 0.05, 0.0175),
+            (0.055, 0.21, 0.035), P['dark'], 0.008)
+        box('Skid titanium wear strip', (s * 0.17, 0.05, 0.038),
+            (0.037, 0.15, 0.009), P['metal'], 0.003)
 
 
 def build_bomber():
-    # Heavy demolition crawler with an exposed, rib-caged plasma cylinder.
+    # Heavy demolition crawler with caged plasma and reinforced blast gear.
     box('Tinted demolition chassis', (0, -0.03, 0.38), (0.47, 0.36, 0.29), P['body'], 0.05)
     box('Graphite belly armor', (0, 0.0, 0.24), (0.58, 0.43, 0.15), P['dark'], 0.035)
     box('Bomber face plate', (0, -0.225, 0.41), (0.36, 0.07, 0.16), P['dark'], 0.025)
@@ -258,13 +339,36 @@ def build_bomber():
     for s in (-1, 1):
         for y in (-0.14, 0.13):
             leg(s, (s * 0.25, y, 0.27), (s * 0.34, y * 1.25, 0.05), 0.054)
+            box('Reinforced blast boot', (s * 0.34, y * 1.38, 0.025),
+                (0.18, 0.20, 0.05), P['metal'], 0.012)
+            box('Blast boot graphite sole', (s * 0.34, y * 1.38, 0.012),
+                (0.19, 0.21, 0.024), P['dark'], 0.005)
+            box('Blast boot hazard marker', (s * 0.34, y * 1.38 - 0.104, 0.03),
+                (0.10, 0.009, 0.018), P['amber'], 0.002)
     cyl('Volatile plasma core', (0, 0.30, 0.52), 0.17, 0.46, P['coral'], vertices=32, bevel=0.012)
     for z in (0.31, 0.40, 0.52, 0.64, 0.73):
-        torus('Plasma containment rib', (0, 0.30, z), 0.19, 0.022, P['dark'])
+        torus('Ribbed metallic containment rib', (0, 0.30, z), 0.19, 0.022, P['metal'])
+        torus('Containment rib dark inset', (0, 0.30, z), 0.190, 0.009, P['dark'])
     for a in TAU * 0 / 6, TAU * 1 / 6, TAU * 2 / 6, TAU * 3 / 6, TAU * 4 / 6, TAU * 5 / 6:
         box('Containment cage upright', (0.19 * math.cos(a), 0.30 + 0.19 * math.sin(a), 0.52),
             (0.025, 0.025, 0.48), P['metal'], 0.004, rot=(0, 0, a))
+    for i, a in enumerate((math.pi / 4, 3 * math.pi / 4, 5 * math.pi / 4, 7 * math.pi / 4)):
+        x, y = 0.265 * math.cos(a), 0.30 + 0.265 * math.sin(a)
+        box('Angled hazard warning fin', (x, y, 0.53), (0.16, 0.032, 0.27),
+            P['dark'], 0.006, rot=(0, 0.18 * (-1) ** i, a))
+        tip_mat = P['amber'] if i % 2 == 0 else P['coral']
+        box('Hazard fin warning tip', (0.325 * math.cos(a), 0.30 + 0.325 * math.sin(a), 0.635),
+            (0.065, 0.035, 0.055), tip_mat, 0.005, rot=(0, 0, a))
     sphere('Plasma core crown', (0, 0.30, 0.77), (0.12, 0.12, 0.055), P['coral'])
+    for s in (-1, 1):
+        rod('Rear pressure pipe elbow', (s * 0.12, 0.15, 0.34),
+            (s * 0.12, 0.49, 0.34), 0.032, P['dark'], vertices=16)
+        rod('Rear pressure-relief vent pipe', (s * 0.12, 0.49, 0.34),
+            (s * 0.12, 0.49, 0.47), 0.032, P['metal'], vertices=16)
+        rod('Pressure pipe armored sleeve', (s * 0.12, 0.49, 0.37),
+            (s * 0.12, 0.49, 0.43), 0.043, P['dark'], vertices=16)
+        torus('Pressure vent coral outlet', (s * 0.12, 0.49, 0.475), 0.036, 0.008,
+              P['coral'])
 
 
 def build_hauler():

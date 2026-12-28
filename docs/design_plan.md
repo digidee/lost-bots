@@ -73,7 +73,7 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 
 ---
 
-## Phase 5: Solar, Architectural, Dynamic Lighting & Role Animation Polish (Milestones 12–44, Completed)
+## Phase 5: Solar, Architectural, Dynamic Lighting & Role Animation Polish (Milestones 12–46, Completed)
 
 - Milestones 12–20 add solar terminator lighting modes, architectural hero GLBs and biome landmarks, multi-objective FAST/SAFE/THRIFTY AI with early exits and an underground Digger/Climber solver, linear-Z contact shadows with metallic raytracing, a tilted 3D Cassini ring system with nebula and moon, ocean bathymetry with holographic cutaway views, and seven role-specific procedural bot poses.
 - Milestones 21–22 add volumetric self-shadowed orbital clouds, sedimentary cliff strata with micro-bevel highlights, and live `AutoSolver::replan_from_sim` adaptation when toggling Auto-Solve after player terrain edits.
@@ -100,3 +100,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 43 adds one-step binary refinement for terrain reflection hits and bounded daylight sky, solar glint, and analytic planetary-ring reflections with soft planetary shadows.
 - Milestone 44 upgrades the Energy Gate, Pressure Plate, Hazard Trap, Builder Hauler, and Miner hero GLBs with machined armor, hydraulic/induction hardware, low-profile warning lights, and role-specific construction/excavation silhouettes; the regenerated 20-model library totals 182,821 vertices / 308,468 triangles.
 - Milestone 45 fixes raytracing upsampler depth/color coordinate alignment with a 9-tap spatially weighted bilateral kernel and adds bounded IGN triangular-PDF dithering to prevent 8-bit gradient banding.
+- Milestone 46 upgrades the Blocker, Climber, Floater, and Bomber hero GLBs with hydraulic outriggers, magnetic grapple hardware, ducted-fan aero surfaces, and caged hazard equipment while preserving Floater rotor placement; the regenerated 20-model library totals 218,445 vertices / 370,964 triangles.
