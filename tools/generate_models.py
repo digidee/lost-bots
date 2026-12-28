@@ -632,7 +632,7 @@ def build_ship():
 
 
 def build_ramp():
-    # Single-tile rising ramp with corrugated treads and armored side guards.
+    # Single-tile rising ramp with stepped treads, lit curbs, and corner anchors.
     verts = [(-0.46, -0.45, 0.02), (0.46, -0.45, 0.02), (-0.46, 0.45, 0.02),
              (0.46, 0.45, 0.02), (-0.46, -0.45, 0.18), (0.46, -0.45, 0.18),
              (-0.46, 0.45, 0.40), (0.46, 0.45, 0.40)]
@@ -643,56 +643,94 @@ def build_ramp():
     for s in (-1, 1):
         box('Graphite armored side guard', (s * 0.42, 0.02, 0.29), (0.075, 0.88, 0.13), P['dark'], 0.012,
             rot=(incline, 0, 0))
-        box('IonCyan inclined edge guide', (s * 0.355, 0, 0.335), (0.026, 0.86, 0.018), P['cyan'], 0.004,
+        box('Recessed curb rail housing', (s * 0.355, 0, 0.325), (0.052, 0.86, 0.035), P['dark'], 0.006,
             rot=(incline, 0, 0))
-    for i in range(11):
-        y = -0.38 + i * 0.076
-        z = 0.10 + (y + 0.45) / 0.9 * 0.22
-        box('Titanium corrugated traction tread', (0, y, z + 0.025), (0.66, 0.048, 0.026), P['metal'], 0.004,
+        box('IonCyan inclined curb light', (s * 0.355, 0, 0.347), (0.026, 0.84, 0.014), P['cyan'], 0.003,
             rot=(incline, 0, 0))
+        for y in (-0.39, 0.39):
+            surface = 0.18 + (y + 0.45) / 0.9 * 0.22
+            box('Heavy Graphite corner anchor bracket', (s * 0.40, y, surface + 0.035),
+                (0.12, 0.10, 0.08), P['dark'], 0.012, rot=(incline, 0, 0))
+            box('Titanium anchor bracket bolt cap', (s * 0.40, y, surface + 0.079),
+                (0.055, 0.045, 0.014), P['metal'], 0.003, rot=(incline, 0, 0))
+    for i in range(13):
+        y = -0.39 + i * 0.065
+        surface = 0.18 + (y + 0.45) / 0.9 * 0.22
+        box('Graphite tread bar shadow seat', (0, y, surface + 0.009), (0.66, 0.056, 0.018),
+            P['dark'], 0.003, rot=(incline, 0, 0))
+        box('Titanium stepped anti-slip traction bar', (0, y, surface + 0.027), (0.64, 0.048, 0.026),
+            P['metal'], 0.004, rot=(incline, 0, 0))
     box('Ramp end stop', (0, 0.43, 0.43), (0.76, 0.05, 0.07), P['metal'], 0.012)
 
 
 def build_bridge():
-    # Modular truss causeway with ribbed graphite deck and an open underside.
+    # Modular truss causeway with segmented bracing and chamfered approach lips.
     box('Graphite causeway deck', (0, 0, 0.15), (0.96, 0.96, 0.08), P['dark'], 0.012)
     for i in range(9):
         y = -0.40 + i * 0.10
         box('Graphite deck rib', (0, y, 0.198), (0.80, 0.045, 0.035), P['dark'], 0.005)
     for s in (-1, 1):
-        box('IonCyan deck edge guide', (s * 0.36, 0, 0.205), (0.026, 0.90, 0.018), P['cyan'], 0.004)
+        box('IonCyan deck edge guide', (s * 0.33, 0, 0.205), (0.026, 0.90, 0.018), P['cyan'], 0.004)
+        for y in (-0.36, -0.18, 0, 0.18, 0.36):
+            box('SolarAmber deck-edge marker pip', (s * 0.40, y, 0.205), (0.026, 0.045, 0.018),
+                P['amber'], 0.003)
         box('Titanium truss lower chord', (s * 0.45, 0, 0.28), (0.045, 0.96, 0.045), P['metal'], 0.008)
         box('Titanium truss handrail', (s * 0.45, 0, 0.52), (0.055, 0.96, 0.055), P['metal'], 0.008)
-        for y in (-0.40, 0.40):
+        for y in (-0.40, 0, 0.40):
             box('Titanium truss upright', (s * 0.45, y, 0.40), (0.05, 0.05, 0.27), P['metal'], 0.007)
-        rod('Titanium diagonal truss', (s * 0.45, -0.40, 0.28),
-            (s * 0.45, 0.40, 0.52), 0.022, P['metal'])
-        rod('Titanium diagonal truss', (s * 0.45, -0.40, 0.52),
-            (s * 0.45, 0.40, 0.28), 0.022, P['metal'])
-        for y in (-0.32, 0, 0.32):
-            rod('Underside longitudinal support', (s * 0.39, y, 0.11), (0, y, 0.025), 0.027, P['metal'])
+        for i, y in enumerate((-0.40, -0.20, 0, 0.20)):
+            low = (s * 0.45, y, 0.28)
+            high = (s * 0.45, y + 0.20, 0.52)
+            if i % 2:
+                low, high = high, low
+            rod('Tension-truss diagonal strut', low, high, 0.018, P['metal'], vertices=12)
+        for y in (-0.36, -0.12, 0.12, 0.36):
+            rod('Underside cross-bracing rib', (-0.39, y, 0.035), (0.39, y, 0.105),
+                0.014, P['metal'], vertices=12)
+            rod('Underside crossing brace', (-0.39, y, 0.105), (0.39, y, 0.035),
+                0.014, P['metal'], vertices=12)
+    for s in (-1, 1):
+        box('Chamfered end-approach lip', (0, s * 0.45, 0.115), (0.88, 0.06, 0.035),
+            P['metal'], 0.012, rot=(s * 0.35, 0, 0))
     box('Underside cross support', (0, 0, 0.055), (0.80, 0.10, 0.07), P['metal'], 0.010)
 
 
 def build_arch():
-    # Reinforced mining portal with clear passage and an amber work-light bar.
+    # Reinforced mining portal with exposed conduits and recessed crown work lights.
     for s in (-1, 1):
-        box('Portal graphite foot', (s * 0.40, 0, 0.07), (0.22, 0.48, 0.14), P['dark'], 0.020)
-        box('Portal heavy graphite rib', (s * 0.40, 0, 0.54), (0.19, 0.38, 0.90), P['dark'], 0.025)
-        box('Titanium side buttress', (s * 0.47, 0.11, 0.34), (0.12, 0.18, 0.55), P['metal'], 0.022,
-            rot=(0, s * -0.12, 0))
+        box('Beveled threshold anchor plate', (s * 0.36, 0, 0.025), (0.26, 0.58, 0.05),
+            P['dark'], 0.012)
+        box('Portal graphite foot', (s * 0.36, 0, 0.09), (0.20, 0.48, 0.14), P['dark'], 0.020)
+        box('Portal heavy graphite rib', (s * 0.36, 0, 0.54), (0.18, 0.38, 0.90), P['dark'], 0.025)
+        box('Titanium side buttress', (s * 0.425, 0.11, 0.34), (0.10, 0.18, 0.55), P['metal'], 0.022,
+            rot=(0, s * -0.08, 0))
         for z in (0.24, 0.48, 0.72, 0.94):
-            box('Buttress armored bolt plate', (s * 0.49, -0.015, z), (0.055, 0.24, 0.055), P['metal'], 0.006)
+            box('Buttress armored bolt plate', (s * 0.44, -0.015, z), (0.05, 0.24, 0.055),
+                P['metal'], 0.006)
+        for x in (0.32, 0.40):
+            rod('Twin portal-leg conduit pipe', (s * x, -0.215, 0.13), (s * x, -0.215, 0.83),
+                0.014, P['metal'], vertices=12)
+        for z in (0.25, 0.55, 0.79):
+            box('Conduit clamp saddle', (s * 0.36, -0.215, z), (0.13, 0.035, 0.026),
+                P['dark'], 0.004)
+        rod('Outer bulkhead gusset rib', (s * 0.45, 0.19, 0.52), (s * 0.27, 0.19, 1.13),
+            0.025, P['metal'], vertices=12)
+        rod('Lower bulkhead gusset brace', (s * 0.45, 0.19, 0.18), (s * 0.42, 0.19, 0.67),
+            0.022, P['metal'], vertices=12)
     # Semi-circular crown lies in X/Z plane.
     for i in range(9):
         a = math.pi * i / 8
-        x, z = 0.40 * math.cos(a), 0.96 + 0.25 * math.sin(a)
-        box('Graphite portal crown rib', (x, 0, z), (0.18, 0.40, 0.17), P['dark'], 0.022,
+        x, z = 0.36 * math.cos(a), 0.96 + 0.25 * math.sin(a)
+        box('Graphite portal crown rib', (x, 0, z), (0.17, 0.40, 0.17), P['dark'], 0.022,
             rot=(0, -a + math.pi / 2, 0))
     box('Portal keystone armor', (0, -0.22, 1.23), (0.24, 0.055, 0.15), P['metal'], 0.015)
     box('SolarAmber overhead work light', (0, -0.255, 1.19), (0.48, 0.025, 0.045), P['amber'], 0.006)
     for s in (-1, 1):
         box('Work light mounting bracket', (s * 0.27, -0.22, 1.19), (0.07, 0.08, 0.09), P['metal'], 0.008)
+    box('Recessed crown lamp housing', (0, -0.06, 1.135), (0.40, 0.20, 0.035), P['dark'], 0.008)
+    for s in (-1, 1):
+        box('IonCyan crown work-lamp strip', (s * 0.105, -0.06, 1.113), (0.14, 0.17, 0.012),
+            P['cyan'], 0.003)
 
 
 def build_beacon():
@@ -956,19 +994,35 @@ def build_hazard_trap():
 
 
 def build_holo_arrow():
-    # A grounded chevron pointing Blender -Y (glTF +Z after export).
-    def chevron(name, scale, z, thickness, mat):
-        outline = [(-0.55, 0.25), (0, -0.50), (0.55, 0.25),
-                   (0.55, 0.05), (0, -0.25), (-0.55, 0.05)]
-        verts = [(x * scale, y * scale, z) for z in (z, z + thickness) for x, y in outline]
-        faces = [tuple(reversed(range(6))), tuple(range(6, 12))]
-        faces += [(i, (i + 1) % 6, (i + 1) % 6 + 6, i + 6) for i in range(6)]
-        return mesh_obj(name, verts, faces, mat, 0.012)
+    # Crisp layered chevron pointing Blender -Y (glTF +Z after export).
+    def layered(name, outline, z, thickness, mat, bevel=0.006):
+        verts = [(x, y, level) for level in (z, z + thickness) for x, y in outline]
+        count = len(outline)
+        faces = [tuple(reversed(range(count))), tuple(range(count, count * 2))]
+        faces += [(i, (i + 1) % count, (i + 1) % count + count, i + count) for i in range(count)]
+        return mesh_obj(name, verts, faces, mat, bevel)
 
-    chevron('Beveled Titanium outer chevron frame', 1.0, 0.0, 0.11, P['metal'])
-    chevron('SolarAmber outer energy fin', 0.80, 0.115, 0.025, P['amber'])
-    chevron('BotBody inner energy fin', 0.56, 0.145, 0.018, P['body'])
-    box('Subtle dorsal stabilizer', (0, 0.08, 0.14), (0.055, 0.34, 0.07), P['dark'], 0.018)
+    def chevron(name, scale, z, thickness, mat, bevel=0.006):
+        outline = [(-0.47, 0.23), (0, -0.46), (0.47, 0.23),
+                   (0.47, 0.06), (0, -0.27), (-0.47, 0.06)]
+        return layered(name, [(x * scale, y * scale) for x, y in outline],
+                       z, thickness, mat, bevel)
+
+    chevron('Beveled Titanium outer chevron frame', 1.0, 0.0, 0.10, P['metal'], 0.008)
+    chevron('SolarAmber outer energy layer', 0.83, 0.105, 0.025, P['amber'])
+    chevron('BotBody middle energy layer', 0.60, 0.135, 0.020, P['body'])
+    chevron('Bright IonCyan inner energy core', 0.38, 0.158, 0.018, P['cyan'], 0.004)
+    for s in (-1, 1):
+        layered('Swept Titanium stabilizer fin',
+                [(s * 0.30, 0.20), (s * 0.46, 0.29), (s * 0.42, 0.06), (s * 0.24, -0.06)],
+                0.025, 0.045, P['metal'], 0.004)
+        layered('IonCyan stabilizer fin emitter',
+                [(s * 0.31, 0.19), (s * 0.44, 0.25), (s * 0.415, 0.09), (s * 0.27, 0.005)],
+                0.075, 0.012, P['cyan'], 0.002)
+    cone('Beacon forward dark housing', (0, -0.40, 0.075), 0.055, 0.028, 0.08,
+         P['dark'], vertices=16, rot=(math.pi / 2, 0, 0), bevel=0.003)
+    cone('Pointed IonCyan forward beacon tip', (0, -0.43, 0.075), 0.032, 0.002, 0.09,
+         P['cyan'], vertices=20, rot=(math.pi / 2, 0, 0), bevel=0.002)
 
 
 BUILDERS = {
