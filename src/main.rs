@@ -263,7 +263,8 @@ impl State {
             KeyCode::Space => self.config.speed = if self.config.speed > 0.0 { 0.0 } else { 1.0 },
             KeyCode::KeyG => {
                 self.free_camera = true;
-                self.camera.zoom_preset(render::camera::PRESET_GLOBE);
+                self.camera.toggle_globe_view();
+                self.sound(Sfx::AutoToggle);
             }
             _ => {}
         }

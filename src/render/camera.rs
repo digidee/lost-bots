@@ -29,13 +29,16 @@ pub struct OrbitCamera {
     pub focus_target: Option<Vec3>,
     pub cinematic: bool,
     cinematic_time: f32,
+    target_dist: Option<f32>,
+    saved_surface_dist: f32,
 }
 
 impl Default for OrbitCamera {
     fn default() -> Self {
         Self { focus_dir: Vec3::Y, north: Vec3::NEG_Z, east: Vec3::X,
             yaw: std::f32::consts::FRAC_PI_4, pitch: 50f32.to_radians(),
-            dist: PRESET_SURFACE, focus_target: None, cinematic: false, cinematic_time: 0.0 }
+            dist: PRESET_SURFACE, focus_target: None, cinematic: false, cinematic_time: 0.0,
+            target_dist: None, saved_surface_dist: PRESET_SURFACE }
     }
 }
 
@@ -113,7 +116,17 @@ impl OrbitCamera {
 
     pub fn zoom(&mut self, delta: f32) {
         self.cinematic = false;
+        self.target_dist = None;
         self.dist = (self.dist * (-delta * 0.002).exp()).clamp(DIST_MIN, DIST_MAX);
+    }
+
+    pub fn toggle_globe_view(&mut self) {
+        if self.dist < PRESET_GLOBE * 0.72 {
+            self.saved_surface_dist = self.dist;
+            self.target_dist = Some(PRESET_GLOBE);
+        } else {
+            self.target_dist = Some(self.saved_surface_dist);
+        }
     }
 
     pub fn zoom_preset(&mut self, dist: f32) { self.dist = dist.clamp(DIST_MIN, DIST_MAX); }
@@ -124,6 +137,13 @@ impl OrbitCamera {
             self.yaw += dt * 0.10;
             self.pitch += (33f32.to_radians() - self.pitch) * (1.0 - (-dt * 1.4).exp());
             self.dist += (16.0 - self.dist) * (1.0 - (-dt * 1.2).exp());
+        }
+        if let Some(target) = self.target_dist {
+            self.dist += (target - self.dist) * (1.0 - (-dt * 6.0).exp());
+            if (target - self.dist).abs() <= 0.15 {
+                self.dist = target;
+                self.target_dist = None;
+            }
         }
         let Some(target) = self.focus_target else { return };
         let axis = self.focus_dir.cross(target).normalize_or(Vec3::X);
@@ -151,6 +171,33 @@ mod tests {
         assert!(camera.dist < PRESET_SURFACE);
         camera.orbit(1.0, 0.0);
         assert!(!camera.cinematic);
+    }
+
+    #[test]
+    fn globe_toggle_glides_and_manual_zoom_cancels() {
+        let mut camera = OrbitCamera::default();
+        camera.zoom(50.0);
+        let surface_dist = camera.dist;
+
+        camera.toggle_globe_view();
+        camera.tick(1.0 / 60.0);
+        assert!(camera.dist > surface_dist && camera.dist < PRESET_GLOBE);
+        for _ in 0..120 { camera.tick(1.0 / 60.0); }
+        assert_eq!(camera.dist, PRESET_GLOBE);
+        assert_eq!(camera.target_dist, None);
+
+        camera.toggle_globe_view();
+        camera.tick(1.0 / 60.0);
+        assert!(camera.dist < PRESET_GLOBE && camera.dist > surface_dist);
+        for _ in 0..120 { camera.tick(1.0 / 60.0); }
+        assert_eq!(camera.dist, surface_dist);
+
+        camera.toggle_globe_view();
+        camera.zoom(100.0);
+        let manual_dist = camera.dist;
+        assert_eq!(camera.target_dist, None);
+        camera.tick(1.0 / 60.0);
+        assert_eq!(camera.dist, manual_dist);
     }
 
     #[test]

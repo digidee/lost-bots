@@ -111,3 +111,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 54 resets temporal raytracing history on planet, seed, retry, lighting, and cutaway transitions, and adds a smooth strictly-ASCII EMA FPS readout to the bottom helper bar.
 - Milestone 55 adds a biome-tinted procedural companion moon with crisp crater and mare detail, lowering its initial elevation so both orbital globe QA views keep the entire moon below the top HUD bar.
 - Milestone 56 adds a restrained biome-tinted sunlit lunar exosphere limb, analytic raytraced moon reflections, and a soft moon shadow across the Cassini rings.
+- Milestone 57 adds a smooth `[G]` globe/surface distance glide with saved surface zoom, immediate manual-zoom takeover, HUD hinting, and unit coverage.
