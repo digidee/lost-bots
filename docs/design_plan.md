@@ -117,3 +117,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 60 adds trap-gated `SAFE` policy pruning to `AutoSolver` while retaining `THRIFTY` skill optimization, and the 12th headless visual QA view `dusk_globe` for Planet #2, seed 42, in sunset lighting.
 - Milestone 61 adds a razor-thin silver-amber backlit lunar crescent rim with stronger cool-blue planetshine, plus warmer rose-gold dusk terminator glow on orbital clouds.
 - Milestone 62 adds an atmospheric Rayleigh-refracted Blood-Moon eclipse glow with copper-amber lunar surface and rim lighting, leaving non-eclipsed moons unchanged.
+- Milestone 63 adds conditional `MINIMAL` skill-conservation planning, lowering `--bench 20 5` average skills from 3.71 to 3.66 while preserving 100/100 wins and 100.00% zero-casualty survival: `TOTAL  runs=100 wins=100 saved=4025 lost=0 survival=100.00% avg_time_left=87.01% avg_skills=3.66`.

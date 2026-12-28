@@ -100,11 +100,32 @@ impl AutoSolver {
                     blocker_trap_cost: 120,
                 },
             ),
+            (
+                "MINIMAL",
+                PolicyWeights {
+                    step_cost: 10,
+                    turn_cost: 14,
+                    skill_cost: 80,
+                    trap_cost: 60,
+                    blocker_trap_cost: 160,
+                },
+            ),
         ];
         let mut candidates: Vec<Candidate> = Vec::new();
         let mut prune_safe = false;
         for (policy_name, weights) in policies {
             if policy_name == "SAFE" && prune_safe {
+                continue;
+            }
+            if policy_name == "MINIMAL"
+                && candidates.iter().any(|(_, _, _, (sim, skills))| {
+                    sim.status == crate::sim::GameStatus::Won
+                        && *skills <= 3
+                        && sim.bots.iter().all(|bot| {
+                            !matches!(bot.state, BotState::Splatted | BotState::LostToHazard)
+                        })
+                })
+            {
                 continue;
             }
             let (route, actions) = match plan_with_weights(level, start, weights) {
@@ -1483,13 +1504,18 @@ mod tests {
             },
         );
         let fast = evaluate_candidate(&level, &fast_route.unwrap(), &fast_actions);
-        let thrifty_solver = AutoSolver::new(&level);
-        assert_eq!(thrifty_solver.policy_name, "THRIFTY");
-        let thrifty = evaluate_candidate(
+        let (thrifty_route, thrifty_actions) = plan_with_weights(
             &level,
-            thrifty_solver.route.as_deref().unwrap(),
-            &thrifty_solver.actions,
+            start,
+            PolicyWeights {
+                step_cost: 10,
+                turn_cost: 12,
+                skill_cost: 36,
+                trap_cost: 45,
+                blocker_trap_cost: 120,
+            },
         );
+        let thrifty = evaluate_candidate(&level, &thrifty_route.unwrap(), &thrifty_actions);
 
         for evaluation in [&fast, &thrifty] {
             assert_eq!(evaluation.0.status, crate::sim::GameStatus::Won);
@@ -1647,6 +1673,39 @@ mod tests {
         let report = report.format_ascii();
         assert!(report.contains("avg_skills="));
         assert!(report.is_ascii());
+    }
+
+    #[test]
+    fn minimal_policy_is_ascii_and_never_degrades_benchmark_quality() {
+        let report = run_benchmark(20, 5);
+        assert_eq!(report.runs, 100);
+        assert_eq!(report.wins, 100);
+        assert_eq!(report.total_lost, 0);
+        assert_eq!(report.survival_pct(), 100.0);
+        assert!(report.avg_skills() < 3.71);
+        assert!(report.format_ascii().is_ascii());
+
+        let minimal = report
+            .results
+            .iter()
+            .find(|run| run.policy == "MINIMAL")
+            .expect("MINIMAL must strictly improve at least one candidate");
+        let level = crate::voxel::r#gen::generate_level(minimal.planet, minimal.seed);
+        let time_limit = level.time_limit_ticks;
+        let mut sim = GameSim::new(level);
+        let mut solver = AutoSolver::new(&sim.level);
+        assert_eq!(solver.policy_name, "MINIMAL");
+        while sim.status == crate::sim::GameStatus::Running && sim.tick < time_limit {
+            let status = solver.step(&mut sim).unwrap();
+            assert!(status.starts_with("AUTO[MINIMAL]: "));
+            assert!(status.is_ascii());
+            sim.tick();
+        }
+        assert_eq!(sim.status, crate::sim::GameStatus::Won);
+        assert!(sim.time_left_ticks() * 100 >= time_limit * 70);
+        assert!(sim.bots.iter().all(|bot| {
+            !matches!(bot.state, BotState::Splatted | BotState::LostToHazard)
+        }));
     }
 
     #[test]
