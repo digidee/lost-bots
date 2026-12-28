@@ -1231,6 +1231,20 @@ mod tests {
     }
 
     #[test]
+    fn screen_space_entity_reflections_are_gated_wired_and_compile() {
+        let shader = include_str!("../shaders/raytrace.wgsl");
+        assert!(shader.contains("let ssr_distances = array<f32, 6>(0.45, 0.95, 1.65, 2.60, 3.90, 5.60);"));
+        assert!(shader.contains("if gloss >= 0.30"));
+        assert!(shader.contains("depth_delta > 0.08 && depth_delta < 1.35"));
+        assert!(shader.contains("let ssr_weight = smoothstep(0.015, 0.09, edge) * (1.0 - smoothstep(0.08, 1.35, depth_delta) * 0.45);"));
+        assert!(shader.contains("reflection = mix(reflection, reflected * tint, ssr_weight * 0.78);"));
+        assert!(shader.contains("clamp(reflection, vec3<f32>(0.0), vec3<f32>(0.55))"));
+
+        let gpu = Gpu::headless();
+        let _renderer = Renderer::new(&gpu);
+    }
+
+    #[test]
     fn headless_visual_qa_dump_when_env_set() {
         let Ok(out_dir) = std::env::var("LOST_BOTS_QA_DIR") else { return; };
         let gpu = Gpu::headless();

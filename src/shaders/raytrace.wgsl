@@ -388,6 +388,31 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
         let skylight = sky * daylight * 0.10 + vec3<f32>(0.012) * (1.0 - daylight);
         let sun_glint = vec3<f32>(1.0, 0.88, 0.68) * pow(max(dot(ray, sun), 0.0), 28.0) * daylight * 0.24;
         reflection = (skylight + sun_glint + sample_ring_reflection(origin, ray, sun, ru.temporal.z) + sample_moon_reflection(origin, ray, sun, ru.params.z) + sample_aurora_reflection(n, ray, sun, ru.temporal.z, ru.params.z) + sample_volcanic_sky_glow(n, ray, sun, ru.temporal.z, ru.params.z) + sample_arid_solar_shimmer(n, ray, sun, ru.temporal.z, ru.params.z) + sample_moonlight_glint(origin, n, ray, sun, ru.params.z)) * tint;
+        if gloss >= 0.30 {
+            let ssr_distances = array<f32, 6>(0.45, 0.95, 1.65, 2.60, 3.90, 5.60);
+            for (var si = 0; si < 6; si = si + 1) {
+                let q = origin + ray * ssr_distances[si] * (0.88 + 0.24 * ign);
+                let clip = ru.view_proj * vec4<f32>(q, 1.0);
+                if clip.w > 0.001 {
+                    let ray_d = clip.z / clip.w;
+                    let ray_z = (0.5 * 18000.0) / max(18000.0 - ray_d * (18000.0 - 0.5), 0.001);
+                    let ssr_uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+                    if all(ssr_uv > vec2<f32>(0.015)) && all(ssr_uv < vec2<f32>(0.985)) {
+                        let ssr_pixel = clamp(vec2<i32>(ssr_uv * vec2<f32>(full_size)), vec2<i32>(0), vec2<i32>(full_size) - vec2<i32>(1));
+                        let sample_d = textureLoad(depth_tex, ssr_pixel, 0);
+                        let sample_z = (0.5 * 18000.0) / max(18000.0 - sample_d * (18000.0 - 0.5), 0.001);
+                        let depth_delta = ray_z - sample_z;
+                        if sample_d < 0.9995 && depth_delta > 0.08 && depth_delta < 1.35 {
+                            let edge = min(min(ssr_uv.x, 1.0 - ssr_uv.x), min(ssr_uv.y, 1.0 - ssr_uv.y));
+                            let ssr_weight = smoothstep(0.015, 0.09, edge) * (1.0 - smoothstep(0.08, 1.35, depth_delta) * 0.45);
+                            let reflected = min(textureLoad(hdr_tex, ssr_pixel, 0).rgb, vec3<f32>(2.2));
+                            reflection = mix(reflection, reflected * tint, ssr_weight * 0.78);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
     }
     let fresnel = 0.06 + 0.94 * pow(1.0 - max(dot(n, view_dir), 0.0), 5.0);
     reflection = reflection * gloss * mix(0.20, 0.85, fresnel);
