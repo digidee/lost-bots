@@ -136,19 +136,20 @@ fn fs_composite(i : VSOut) -> @location(0) vec4<f32> {
     hdr = hdr * compute_ssao(i.uv, vec2<i32>(i.uv * vec2<f32>(textureDimensions(depth_tex))));
     if depth < 0.9995 {
         let full_dims = vec2<i32>(textureDimensions(depth_tex));
-        let half_dims = vec2<i32>(textureDimensions(ray_tex));
         let center_z = lin_z(depth, pu.ssao.y, pu.ssao.z);
-        let offsets = array<vec2<i32>, 5>(
+        let offsets = array<vec2<i32>, 9>(
             vec2<i32>(0, 0), vec2<i32>(2, 0), vec2<i32>(-2, 0),
-            vec2<i32>(0, 2), vec2<i32>(0, -2)
+            vec2<i32>(0, 2), vec2<i32>(0, -2),
+            vec2<i32>(2, 2), vec2<i32>(-2, 2), vec2<i32>(2, -2), vec2<i32>(-2, -2)
         );
+        let spatial_weights = array<f32, 9>(1.0, 0.65, 0.65, 0.65, 0.65, 0.40, 0.40, 0.40, 0.40);
         var denoised_sum = vec4<f32>(0.0);
         var weight_sum = 0.0;
-        for (var k = 0; k < 5; k = k + 1) {
+        for (var k = 0; k < 9; k = k + 1) {
             let sample_pixel = clamp(vec2<i32>(i.uv * vec2<f32>(full_dims)) + offsets[k], vec2<i32>(0), full_dims - vec2<i32>(1));
             let sample_z = lin_z(textureLoad(depth_tex, sample_pixel, 0), pu.ssao.y, pu.ssao.z);
-            let weight = exp(-abs(sample_z - center_z) * 1.2);
-            let sample_uv = clamp(i.uv + vec2<f32>(offsets[k]) / vec2<f32>(half_dims), vec2<f32>(0.0), vec2<f32>(1.0));
+            let weight = spatial_weights[k] * exp(-abs(sample_z - center_z) * 1.2);
+            let sample_uv = clamp(i.uv + vec2<f32>(offsets[k]) / vec2<f32>(full_dims), vec2<f32>(0.0), vec2<f32>(1.0));
             denoised_sum = denoised_sum + textureSampleLevel(ray_tex, ray_smp, sample_uv, 0.0) * weight;
             weight_sum = weight_sum + weight;
         }
@@ -170,5 +171,9 @@ fn fs_composite(i : VSOut) -> @location(0) vec4<f32> {
     c = c * vig;
     // Linear -> sRGB-ish gamma for the unorm surface format.
     c = pow(c, vec3<f32>(1.0 / 2.2));
+    let dither_pixel = floor(i.clip.xy);
+    let dither_a = fract(52.9829189 * fract(dot(dither_pixel, vec2<f32>(0.06711056, 0.00583715))));
+    let dither_b = fract(52.9829189 * fract(dot(dither_pixel + vec2<f32>(19.19, 73.73), vec2<f32>(0.06711056, 0.00583715))));
+    c = clamp(c + vec3<f32>((dither_a + dither_b - 1.0) * (0.5 / 255.0)), vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(c, 1.0);
 }

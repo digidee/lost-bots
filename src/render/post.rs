@@ -720,6 +720,29 @@ mod tests {
     }
 
     #[test]
+    fn tonemap_alignment_and_triangular_dither_bounds() {
+        let shader = include_str!("../shaders/tonemap.wgsl");
+        assert!(shader.contains("vec2<f32>(offsets[k]) / vec2<f32>(full_dims)"));
+        assert!(!shader.contains("half_dims"));
+
+        let ign = |p: [f64; 2]| {
+            (52.9829189 * (p[0] * 0.06711056 + p[1] * 0.00583715).rem_euclid(1.0)).rem_euclid(1.0)
+        };
+        for y in 0..256 {
+            for x in 0..256 {
+                let p = [x as f64, y as f64];
+                let a = ign(p);
+                let b = ign([p[0] + 19.19, p[1] + 73.73]);
+                let dither = (a + b - 1.0) * (0.5 / 255.0);
+                assert!(
+                    (-0.5 / 255.0..=0.5 / 255.0).contains(&dither),
+                    "out of bounds at ({x}, {y}): a={a}, b={b}, dither={dither}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn fullscreen_triangle_uvs_never_flip() {
         // Golden-rule formula: uv = (p.x*0.5+0.5, 0.5 - p.y*0.5).
         assert_eq!(fulltri_uv(0), [0.0, 1.0]); // NDC (-1,-1) bottom-left
