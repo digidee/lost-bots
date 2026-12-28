@@ -169,3 +169,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 112 adds a two-octave Coriolis-swirled orbital cloud deck with biome under-lighting and syncs the verified 1,000-planet parallel benchmark documentation.
 - Milestone 113 remasters Tunnel Arch (6,689 vertices / 9,844 triangles) and Ramp Wedge (13,092 vertices / 21,192 triangles) with scoped hero details and CLI benchmark timing.
 - Milestone 114 remasters Bridge Deck and Pressure Plate hero GLBs, syncing 24/24 totals to 393,020 vertices / 659,844 triangles.
+- Milestone 115 adds conditional PARSIMONY skill-minimization planning, lowering --bench 20 5 average skills while preserving 100/100 wins and 100.00% zero-casualty survival.

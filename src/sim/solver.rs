@@ -145,6 +145,16 @@ impl AutoSolver {
                     blocker_trap_cost: 180,
                 },
             ),
+            (
+                "PARSIMONY",
+                PolicyWeights {
+                    step_cost: 10,
+                    turn_cost: 4,
+                    skill_cost: 420,
+                    trap_cost: 75,
+                    blocker_trap_cost: 190,
+                },
+            ),
         ];
         let mut candidates: Vec<Candidate> = Vec::new();
         let mut prune_safe = false;
@@ -152,7 +162,7 @@ impl AutoSolver {
             if policy_name == "SAFE" && prune_safe {
                 continue;
             }
-            if matches!(policy_name, "MINIMAL" | "SURGICAL")
+            if matches!(policy_name, "MINIMAL" | "SURGICAL" | "PARSIMONY")
                 && candidates.iter().any(|(_, _, _, (sim, skills))| {
                     sim.status == crate::sim::GameStatus::Won
                         && *skills <= 3
@@ -640,6 +650,7 @@ impl BenchReport {
             self.results.iter().filter(|run| run.policy == "THRIFTY").count(),
             self.results.iter().filter(|run| run.policy == "MINIMAL").count(),
             self.results.iter().filter(|run| run.policy == "SURGICAL").count(),
+            self.results.iter().filter(|run| run.policy == "PARSIMONY").count(),
         ];
         writeln!(
             output,
@@ -655,8 +666,8 @@ impl BenchReport {
         .unwrap();
         writeln!(
             output,
-            "POLICIES FAST={} SAFE={} THRIFTY={} MINIMAL={} SURGICAL={}",
-            policies[0], policies[1], policies[2], policies[3], policies[4]
+            "POLICIES FAST={} SAFE={} THRIFTY={} MINIMAL={} SURGICAL={} PARSIMONY={}",
+            policies[0], policies[1], policies[2], policies[3], policies[4], policies[5]
         )
         .unwrap();
         output
@@ -1913,6 +1924,20 @@ mod tests {
         assert!(sim.bots.iter().all(|bot| {
             !matches!(bot.state, BotState::Splatted | BotState::LostToHazard)
         }));
+    }
+
+    #[test]
+    fn parsimony_policy_is_ascii_and_preserves_zero_casualty_optimality() {
+        let report = run_benchmark(20, 5);
+        assert_eq!(report.runs, 100);
+        assert_eq!(report.wins, 100);
+        assert_eq!(report.total_lost, 0);
+        assert_eq!(report.survival_pct(), 100.0);
+        assert!(report.avg_skills() <= 3.56);
+
+        let formatted = report.format_ascii();
+        assert!(formatted.is_ascii());
+        assert!(formatted.contains("PARSIMONY="));
     }
 
     #[test]
