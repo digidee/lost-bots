@@ -161,3 +161,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 104 remasters the Starship and Drop-Pod hero GLBs with sculpted mechanical detail: Starship 10,006 vertices / 14,636 triangles; Drop-Pod 20,520 vertices / 33,044 triangles.
 - Milestone 105 remasters the Explorer Bot and Portal Gate hero GLBs: Explorer Bot 14,218 vertices / 24,072 triangles; Portal Gate 15,342 vertices / 25,484 triangles.
 - Milestone 106 adds nine animated space-mode orbital satellite nadir scan beams with per-orbit telemetry colors and descending pulse geometry.
+- Milestone 107 adds eclipse-aware silver-blue and copper-crimson moonlight specular glints to twilight and night reflections on glossy surfaces.

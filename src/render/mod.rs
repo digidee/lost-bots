@@ -898,6 +898,22 @@ mod tests {
     }
 
     #[test]
+    fn moonlight_glint_shader_source_and_headless_pipeline() {
+        let shader = include_str!("../shaders/raytrace.wgsl");
+        assert!(shader.contains("fn sample_moonlight_glint(origin: vec3<f32>, n: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>, time: f32) -> vec3<f32>"));
+        assert!(shader.contains("let moon_above = smoothstep(0.0, 0.14, dot(n, to_moon));"));
+        assert!(shader.contains("let night_weight = 1.0 - smoothstep(-0.08, 0.35, dot(n, sun));"));
+        assert!(shader.contains("let eclipse = select(1.0, smoothstep(61.5, 67.5, axis_dist), b < 0.0);"));
+        assert!(shader.contains("vec3<f32>(0.68, 0.80, 1.0)"));
+        assert!(shader.contains("vec3<f32>(0.88, 0.28, 0.14)"));
+        assert!(shader.contains("+ sample_moonlight_glint(origin, n, ray, sun, ru.params.z)"));
+        assert!(shader.contains("clamp(reflection, vec3<f32>(0.0), vec3<f32>(0.55))"));
+
+        let gpu = Gpu::headless();
+        let _renderer = Renderer::new(&gpu);
+    }
+
+    #[test]
     fn moon_shader_orbit_constants_match_rust_and_render() {
         for shader in [include_str!("../shaders/raytrace.wgsl"), include_str!("../shaders/ring.wgsl")] {
             assert!(shader.contains("time * 0.025 - radians(172.0)"));

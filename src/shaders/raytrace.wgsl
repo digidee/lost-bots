@@ -27,6 +27,19 @@ fn moon_position(time: f32) -> vec3<f32> {
     return vec3<f32>(orbit.x, orbit.y * cos(tilt) - orbit.z * sin(tilt), orbit.y * sin(tilt) + orbit.z * cos(tilt)) * 174.0;
 }
 
+fn sample_moonlight_glint(origin: vec3<f32>, n: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>, time: f32) -> vec3<f32> {
+    let moon_pos = moon_position(time);
+    let to_moon = normalize(moon_pos - origin);
+    let moon_above = smoothstep(0.0, 0.14, dot(n, to_moon));
+    let night_weight = 1.0 - smoothstep(-0.08, 0.35, dot(n, sun));
+    let glint = pow(max(dot(ray, to_moon), 0.0), 36.0);
+    let b = dot(moon_pos, sun);
+    let axis_dist = length(moon_pos - sun * b);
+    let eclipse = select(1.0, smoothstep(61.5, 67.5, axis_dist), b < 0.0);
+    let moon_col = mix(vec3<f32>(0.88, 0.28, 0.14), vec3<f32>(0.68, 0.80, 1.0), eclipse) * mix(0.11, 0.22, eclipse);
+    return moon_col * glint * moon_above * night_weight;
+}
+
 fn atlas_coord(d: vec3<f32>) -> vec2<i32> {
     let nd = normalize(d);
     let ad = abs(nd);
@@ -374,7 +387,7 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
         let sky = mix(biome_sky_horizon(ru.temporal.z), vec3<f32>(0.05, 0.11, 0.24), sky_gradient);
         let skylight = sky * daylight * 0.10 + vec3<f32>(0.012) * (1.0 - daylight);
         let sun_glint = vec3<f32>(1.0, 0.88, 0.68) * pow(max(dot(ray, sun), 0.0), 28.0) * daylight * 0.24;
-        reflection = (skylight + sun_glint + sample_ring_reflection(origin, ray, sun, ru.temporal.z) + sample_moon_reflection(origin, ray, sun, ru.params.z) + sample_aurora_reflection(n, ray, sun, ru.temporal.z, ru.params.z) + sample_volcanic_sky_glow(n, ray, sun, ru.temporal.z, ru.params.z) + sample_arid_solar_shimmer(n, ray, sun, ru.temporal.z, ru.params.z)) * tint;
+        reflection = (skylight + sun_glint + sample_ring_reflection(origin, ray, sun, ru.temporal.z) + sample_moon_reflection(origin, ray, sun, ru.params.z) + sample_aurora_reflection(n, ray, sun, ru.temporal.z, ru.params.z) + sample_volcanic_sky_glow(n, ray, sun, ru.temporal.z, ru.params.z) + sample_arid_solar_shimmer(n, ray, sun, ru.temporal.z, ru.params.z) + sample_moonlight_glint(origin, n, ray, sun, ru.params.z)) * tint;
     }
     let fresnel = 0.06 + 0.94 * pow(1.0 - max(dot(n, view_dir), 0.0), 5.0);
     reflection = reflection * gloss * mix(0.20, 0.85, fresnel);
