@@ -63,7 +63,9 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let t = g.params.z * 0.02; // slow drift
     let p = i.nrm * 3.0 + vec3<f32>(t, t * 0.3, -t * 0.7);
     let sun = normalize(g.sun_dir.xyz);
-    let base_density = cloud_fbm(p, t);
+    let shear = vec3<f32>(i.nrm.y * 1.35, -t * 1.15, i.nrm.x * 0.85);
+    let wisp_density = cloud_fbm(p * 2.15 + shear, -t * 1.3);
+    let base_density = clamp(cloud_fbm(p, t) * 0.72 + wisp_density * 0.42, 0.0, 1.0);
     if base_density <= 0.001 { discard; }
     let theme = g.params.w;
     var density = base_density;
@@ -87,16 +89,19 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     col = mix(col, vec3<f32>(1.0, 0.56, 0.34), twilight * 0.44);
     let cam_d = length(g.cam_pos.xyz - g.center.xyz);
     let cloud_fade = smoothstep(95.0, 145.0, cam_d);
-    var a = density * g.params.x * cloud_fade * mix(0.52, 0.30, night) * mix(0.85, 1.0, powder);
+    var a = density * g.params.x * cloud_fade * mix(0.66, 0.38, night) * mix(0.85, 1.0, powder);
     if theme >= 1.5 && theme < 2.5 {
         col *= vec3<f32>(0.88, 0.96, 1.04);
+        let aurora = mix(vec3<f32>(0.08, 0.98, 0.54), vec3<f32>(0.52, 0.24, 1.0), 0.5 + 0.5 * sin(i.nrm.x * 5.0 + i.nrm.z * 7.0));
+        col += aurora * smoothstep(0.35, 0.78, abs(i.nrm.y)) * (0.25 + 0.75 * local_night) * 0.22;
     } else if theme >= 2.5 && theme < 3.5 {
         col = mix(col, mix(vec3<f32>(0.16, 0.14, 0.13), vec3<f32>(0.48, 0.31, 0.18), direct), 0.72);
+        col += vec3<f32>(1.0, 0.36, 0.08) * (0.35 + 0.65 * local_night) * 0.26;
         a *= 0.65;
     } else if theme > 3.5 {
         col *= vec3<f32>(1.06, 0.96, 0.76);
         a *= 0.55;
     }
-    a = min(a, 0.34);
+    a = min(a, 0.46);
     return vec4<f32>(col, a);
 }

@@ -736,6 +736,22 @@ mod tests {
     }
 
     #[test]
+    fn swirling_coriolis_clouds_include_biome_underglow_and_compile() {
+        let shader = include_str!("../shaders/clouds.wgsl");
+        for expected in [
+            "let shear = vec3<f32>(i.nrm.y * 1.35, -t * 1.15, i.nrm.x * 0.85);",
+            "let wisp_density = cloud_fbm(p * 2.15 + shear, -t * 1.3);",
+            "let base_density = clamp(cloud_fbm(p, t) * 0.72 + wisp_density * 0.42, 0.0, 1.0);",
+            "smoothstep(0.35, 0.78, abs(i.nrm.y)) * (0.25 + 0.75 * local_night) * 0.22",
+            "vec3<f32>(1.0, 0.36, 0.08) * (0.35 + 0.65 * local_night) * 0.26",
+        ] {
+            assert!(shader.contains(expected), "missing cloud shader term: {expected}");
+        }
+        let gpu = Gpu::headless();
+        let _renderer = Renderer::new(&gpu);
+    }
+
+    #[test]
     fn halo_radius_clears_crust_and_mountains() {
         const { assert!(HALO_RADIUS > PLANET_R + 14.0); }
     }

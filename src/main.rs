@@ -636,7 +636,7 @@ mod cli_tests {
         let readme = include_str!("../README.md");
         assert!(readme.is_ascii());
         assert!(readme.contains("24"));
-        assert!(readme.contains("500"));
+        assert!(readme.contains("1000"));
         assert!(readme.contains("SURGICAL"));
     }
 }
