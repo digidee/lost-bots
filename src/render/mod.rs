@@ -27,6 +27,10 @@ use pipelines::ScenePipelines;
 
 pub const HALO_RADIUS: f32 = PLANET_R + 14.5;
 
+pub fn render_time(tick: u32, frame_alpha: f32) -> f32 {
+    (tick as f32 + frame_alpha.clamp(0.0, 1.0)) / 4.0
+}
+
 pub fn encode_rgb_png(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
     assert!(width > 0 && height > 0, "PNG dimensions must be nonzero");
     let row_bytes = width as usize * 3;
@@ -438,13 +442,14 @@ impl Renderer {
         size: [u32; 2],
         egui_jobs: Option<(Vec<egui::epaint::ClippedPrimitive>, egui_wgpu::ScreenDescriptor)>,
     ) {
+        let time = render_time(sim.tick, frame_alpha);
         let discovered: Vec<u8> = (0..6 * FACE_TILES).map(|i| if sim.level.revealed.contains(&TileCoord::new(Face::ALL[i / FACE_TILES], (i % FACE_TILES) as u32 / 64, (i % 64) as u32)) { 255 } else { 0 }).collect();
         self.chunk_cache.sync(&mut sim.level.world);
         let render_scale = std::env::var("LOST_BOTS_SUPERSAMPLE").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(2).clamp(1, 2);
         let render_size = [size[0].saturating_mul(render_scale).max(1), size[1].saturating_mul(render_scale).max(1)];
         self.post.ensure(render_size);
         let aspect = size[0] as f32 / size[1].max(1) as f32;
-        let sun = sun_direction(self.sun_mode, sim.tick as f32 / 4.0);
+        let sun = sun_direction(self.sun_mode, time);
         let eye = cam.eye();
         let night = camera::smoothstepf(-0.16, 0.16, -cam.focus_dir.dot(sun));
         let cutaway = sim.level.world.cutaway_mode.is_active();
@@ -458,7 +463,7 @@ impl Renderer {
         let (lights, light_colors) = collect_dynamic_lights(sim, frame_alpha, sun);
         let uniforms = Uniforms {
             view_proj: cam.view_proj(aspect), light_view_proj: cam.light_view_proj((cam.dist * 1.8).clamp(110.0, 220.0), sun),
-            sun_dir: [sun.x, sun.y, sun.z, 1.0], focus: { let p = cam.look_target(); [p.x, p.y, p.z, 1.0] }, params: [1.0, night, sim.tick as f32 / 4.0, 0.0],
+            sun_dir: [sun.x, sun.y, sun.z, 1.0], focus: { let p = cam.look_target(); [p.x, p.y, p.z, 1.0] }, params: [1.0, night, time, 0.0],
             curve, model_offset: [0.0, 0.0, 0.0, sim.level.world.theme as usize as f32], lights, light_colors,
             cam_pos: { let p = eye; [p.x, p.y, p.z, 1.0] }, era_tint: [1.0, 1.0, 1.0, 0.0],
         };
@@ -529,11 +534,11 @@ impl Renderer {
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
                 timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
             }).forget_lifetime();
-            self.post.draw_sky(&mut pass, cam.view_proj(aspect).inverse(), sim.tick as f32 / 4.0, night, camera::space_alpha(cam.dist), sun, theme);
+            self.post.draw_sky(&mut pass, cam.view_proj(aspect).inverse(), time, night, camera::space_alpha(cam.dist), sun, theme);
             let backing_mode = if cutaway { -2.0 } else { -1.0 };
             let backing_radius = PLANET_R - 0.15;
             let backing = HaloUniforms { view_proj: cam.view_proj(aspect), center: [0.0, 0.0, 0.0, backing_radius],
-                sun_dir: [sun.x, sun.y, sun.z, 1.0], params: [backing_mode, 0.0, sim.tick as f32 / 4.0, theme], cam_pos: [eye.x, eye.y, eye.z, 1.0] };
+                sun_dir: [sun.x, sun.y, sun.z, 1.0], params: [backing_mode, 0.0, time, theme], cam_pos: [eye.x, eye.y, eye.z, 1.0] };
             self.queue.write_buffer(&self.pipes.planet_backing_uniform_buf, 0, cast_slice(&[backing]));
             pass.set_pipeline(if cutaway { &self.pipes.cutaway_interior } else { &self.pipes.fog_shell });
             pass.set_bind_group(0, &self.pipes.planet_backing_bg, &[]);
@@ -595,7 +600,7 @@ impl Renderer {
                     view_proj: cam.view_proj(aspect),
                     center: [0.0, 0.0, 0.0, PLANET_R * 1.09],
                     sun_dir: [sun.x, sun.y, sun.z, 1.0],
-                    params: [cloud_a * 0.6, 0.0, sim.tick as f32 / 4.0, 0.0],
+                    params: [cloud_a * 0.6, 0.0, time, 0.0],
                     cam_pos: [eye.x, eye.y, eye.z, 1.0],
                 };
                 self.queue.write_buffer(&self.pipes.cloud_uniform_buf, 0, cast_slice(&[clouds]));
@@ -606,12 +611,12 @@ impl Renderer {
                 pass.draw_indexed(0..self.globe_icount, 0, 0..1);
             }
             if sim.level.world.cutaway_mode != CutawayMode::CoreXRay {
-                let moon_position = moon_position(sim.tick as f32 / 4.0);
+                let moon_position = moon_position(time);
                 let moon = HaloUniforms {
                     view_proj: cam.view_proj(aspect),
                     center: [moon_position.x, moon_position.y, moon_position.z, 11.5],
                     sun_dir: [sun.x, sun.y, sun.z, 1.0],
-                    params: [1.0, night, sim.tick as f32 / 4.0, theme],
+                    params: [1.0, night, time, theme],
                     cam_pos: [eye.x, eye.y, eye.z, 1.0],
                 };
                 self.queue.write_buffer(&self.pipes.moon_ub, 0, cast_slice(&[moon]));
@@ -626,7 +631,7 @@ impl Renderer {
                     view_proj: cam.view_proj(aspect),
                     center: [0.0; 4],
                     sun_dir: [sun.x, sun.y, sun.z, 1.0],
-                    params: [1.0, night, sim.tick as f32 / 4.0, theme],
+                    params: [1.0, night, time, theme],
                     cam_pos: [eye.x, eye.y, eye.z, 1.0],
                 };
                 self.queue.write_buffer(&self.pipes.ring_uniform_buf, 0, cast_slice(&[rings]));
@@ -641,7 +646,7 @@ impl Renderer {
                     view_proj: cam.view_proj(aspect),
                     center: [0.0, 0.0, 0.0, HALO_RADIUS],
                     sun_dir: [sun.x, sun.y, sun.z, 1.0],
-                    params: [halo_a, night, sim.tick as f32 / 4.0, theme],
+                    params: [halo_a, night, time, theme],
                     cam_pos: [eye.x, eye.y, eye.z, 1.0],
                 };
                 self.queue.write_buffer(&self.pipes.halo_uniform_buf, 0, cast_slice(&[halo]));
@@ -653,7 +658,7 @@ impl Renderer {
             }
         }
         let fog_view = self.fog_tex.create_view(&Default::default());
-        self.post.trace_rays(&mut encoder, &depth_view, &fog_view, cam.view_proj(aspect), cam.view_proj(aspect).inverse(), eye, sun, sim.tick as f32 / 4.0, theme, sim.level.world.cutaway_mode == CutawayMode::Off);
+        self.post.trace_rays(&mut encoder, &depth_view, &fog_view, cam.view_proj(aspect), cam.view_proj(aspect).inverse(), eye, sun, time, theme, sim.level.world.cutaway_mode == CutawayMode::Off);
         let bright = self.post.bloom_a_view().clone();
         let blur_h = self.post.bloom_b_view().clone();
         let blur_v = self.post.bloom_a_view().clone();
@@ -691,6 +696,21 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn render_time_interpolates_monotonically_and_clamps_frame_alpha() {
+        for tick in 0..64 {
+            assert_eq!(render_time(tick, 1.0), render_time(tick + 1, 0.0));
+            let mut previous = render_time(tick, 0.0);
+            for step in 1..=144 {
+                let current = render_time(tick, step as f32 / 144.0);
+                assert!(current > previous);
+                previous = current;
+            }
+        }
+        assert_eq!(render_time(7, -0.5), render_time(7, 0.0));
+        assert_eq!(render_time(7, 1.5), render_time(7, 1.0));
+    }
 
     #[test]
     fn halo_radius_clears_crust_and_mountains() {
