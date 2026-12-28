@@ -107,6 +107,26 @@ pub fn orbital_satellite_beacons(time: f32) -> Vec<EInst> {
         .collect()
 }
 
+pub fn orbital_satellite_scan_beams(time: f32) -> Vec<EInst> {
+    let mut beams = Vec::with_capacity(9);
+    for (idx, orbit) in ORBITAL_SATELLITE_ORBITS.into_iter().enumerate() {
+        let color = if idx % 2 == 0 { [0.16, 0.90, 1.0] } else { [1.0, 0.72, 0.22] };
+        for step in 0..3 {
+            let phase = (time * 0.85 + idx as f32 * 0.37 + step as f32 / 3.0).fract();
+            let y = -1.2 - phase * 4.4;
+            let width = 0.22 + phase * 1.15;
+            let glow = (2.2 * (1.0 - phase * 0.72)).max(0.45);
+            let matrix = orbital_satellite_basis(time, orbit)
+                * Mat4::from_translation(Vec3::new(0.0, y, 0.0))
+                * Mat4::from_scale(Vec3::new(width, 0.08, width));
+            let mut beam = cube(matrix, color, glow);
+            beam.emissive[3] = 1.0;
+            beams.push(beam);
+        }
+    }
+    beams
+}
+
 pub struct SceneInstances {
     pub models: Vec<(ModelId, EInst)>,
     pub cubes: Vec<EInst>,
@@ -890,6 +910,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
         out.models.push((id, instance));
     }
     out.cubes.extend(orbital_satellite_beacons(super::render_time(sim.tick, frame_alpha)));
+    out.cubes.extend(orbital_satellite_scan_beams(super::render_time(sim.tick, frame_alpha)));
     out.cubes.extend(route_preview_markers(world, sim, route_preview));
     out.cubes.extend(skill_preview_markers(world, sim, skill_preview, super::render_time(sim.tick, frame_alpha)));
     out.cubes.extend(ambient_particles(sim, frame_alpha, sun));
@@ -1096,6 +1117,24 @@ mod tests {
             scene.models.iter().any(|(scene_id, instance)| *scene_id == *id && instance.model == *matrix)
         }));
         assert!(first_beacons.iter().all(|beacon| scene.cubes.contains(beacon)));
+    }
+
+    #[test]
+    fn orbital_satellite_scan_beams_descend_in_space_mode_and_animate() {
+        let first = orbital_satellite_scan_beams(0.0);
+        assert_eq!(first.len(), 9);
+        assert!(first.iter().all(|beam| beam.emissive[3] == 1.0
+            && (75.5..88.0).contains(&beam.model.w_axis.truncate().length())));
+
+        let later = orbital_satellite_scan_beams(0.1);
+        assert!(first.iter().zip(&later).all(|(a, b)| {
+            a.model.w_axis.truncate() != b.model.w_axis.truncate()
+                && (75.5..88.0).contains(&b.model.w_axis.truncate().length())
+        }));
+
+        let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.0, Vec3::Y);
+        assert!(first.iter().all(|beam| scene.cubes.contains(beam)));
     }
 
     #[test]

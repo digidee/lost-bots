@@ -1,14 +1,15 @@
 # Lost Bots
 
-Lost Bots is a 3D spherical Lemmings-style puzzle game built in Rust with `wgpu` 30.0.2 and `egui`. It combines a cubed-sphere voxel engine, 23 Blender `.glb` hero models, hybrid screen-space/height-atlas raytracing, procedural CPAL audio, and a deterministic 4-policy optimal AI.
+Lost Bots is a 3D spherical Lemmings-style puzzle game built in Rust with `wgpu` 30.0.2 and `egui`. It combines a cubed-sphere voxel engine, 24 Blender `.glb` hero models, hybrid screen-space/height-atlas raytracing, procedural CPAL audio, and a deterministic 5-policy optimal AI.
 
 ## Highlights
 
 - **Raytracing & Visuals**: Half-res temporally reprojected raytracing (`[Y] RT:ON/OFF`) with 9-tap bilateral upsampling, IGN-jittered entity contact shadows, 6-tap RTAO, 1-bounce sunlit diffuse GI, colored emissive GI, and biome-synchronized sky/ring/3D-moon/wet-shoreline/rippled-ocean reflections. Includes 16 real-time dynamic GPU point lights and ACES filmic tonemapping with anamorphic bloom and anti-banding triangular dither. Five distinct biomes (Terran, Oceanic, Cryo, Volcanic, Arid) feature feathered atmospheres, Cryo polar aurora, volumetric orbital clouds, Keplerian Cassini planetary rings, and a 3D cratered companion moon with Rayleigh-refracted Blood-Moon lunar eclipses. `src/shaders/raytrace.wgsl` provides tailored reflections in all 5 biomes: Cryo polar aurora; Volcanic obsidian gloss, lava heat-convection ripples, and thermal ember sky glow; Arid quartz sheen and grazing solar mirage shimmer; Oceanic dual-frequency turquoise lagoon caustics and wet-shoreline gloss; plus analytic Cassini ring and 3D orbiting Blood-Moon reflections. Starship idle ion-engine wisps, Drop-Pod hatch sparks, and Victory liftoff plasma exhaust with an expanding launchpad shockwave ring complete the VFX.
-- **Hero 3D Models**: 23/23 procedural Blender 5.3.1 `.glb` assets (298,516 vertices / 509,184 triangles) with lossless 16-bit PBR metallic/roughness packing and 7-pose GPU skeletal-style bot animation. All 5 bespoke biome landmarks are unique per biome, animated, and fog-gated with dynamic point lights: Terran `landmark_aether_spire.glb` (`AetherSpire`), Oceanic `landmark_tidal_beacon.glb` (`TidalBeacon`), Cryo `landmark_cryo_prism.glb` (`CryoPrism`), Volcanic `landmark_geothermal.glb` (`GeothermalVent`), and Arid `landmark_solar_obelisk.glb` (`SolarObelisk`).
-- **Optimal AI (`AutoSolver`)**: Deterministic 4-policy Pareto solver (`FAST`, `SAFE`, `THRIFTY`, `MINIMAL`) with live `[O]` Auto-Solve, `[T]` route + gold skill-action beacons, and `replan_from_sim` adaptation after player edits. The verified 500-planet soak (`cargo run --release -- --bench 50 10`) reports:
+- **Hero 3D Models**: 24/24 procedural Blender 5.3.1 `.glb` assets (337,716 vertices / 571,648 triangles) with lossless 16-bit PBR metallic/roughness packing and 7-pose GPU skeletal-style bot animation. This includes `orbital_satellite.glb` and the remastered Starship (`starship_s4.glb`), Drop-Pod (`launchpad.glb`), Explorer Bot (`bot_researcher.glb`), and Portal Gate (`portal_gate.glb`). All 5 bespoke biome landmarks are unique per biome, animated, and fog-gated with dynamic point lights: Terran `landmark_aether_spire.glb` (`AetherSpire`), Oceanic `landmark_tidal_beacon.glb` (`TidalBeacon`), Cryo `landmark_cryo_prism.glb` (`CryoPrism`), Volcanic `landmark_geothermal.glb` (`GeothermalVent`), and Arid `landmark_solar_obelisk.glb` (`SolarObelisk`).
+- **Optimal AI (`AutoSolver`)**: Deterministic 5-policy Pareto solver (`FAST`, `SAFE`, `THRIFTY`, `MINIMAL`, `SURGICAL`) with live `[O]` Auto-Solve, `[T]` route + gold skill-action beacons, and `replan_from_sim` adaptation after player edits. The verified 500-planet soak (`cargo run --release -- --bench 50 10`) reports:
   `TOTAL runs=500 wins=500 saved=24850 lost=0 survival=100.00% avg_time_left=87.58% avg_skills=3.38`
   `POLICIES FAST=423 SAFE=26 THRIFTY=34 MINIMAL=17`
+  The 100-planet bench (`cargo run --release -- --bench 20 5`) reports `100/100 wins, 4,025 saved, 0 lost, 3.56 avg skills`.
   Panic-proof high-planet route feature placement was verified across 600 planet/seed pairs.
 - **Procedural Audio**: Zero-asset CPAL voice bank with distinct skill signatures (`Build`, `Bash`, `Block`, `Climb`, `Float`, `Dig`), `Rescue` chime, 4-note `Win` fanfare, `Shutter`, and `[M]` mute toggle.
 
@@ -47,7 +48,7 @@ The visual QA command writes 14 native lossless PNG views across all 5 biomes. T
 | Key | Action |
 | --- | --- |
 | 1-8 | Select/Assign Skill (Blocker..Miner) |
-| O | Auto-Solve (FAST/SAFE/THRIFTY/MINIMAL) |
+| O | Auto-Solve (FAST/SAFE/THRIFTY/MINIMAL/SURGICAL) |
 | T | Toggle AI Route & Skill Beacons |
 | L | Solar Mode (Day / Dusk / Orbit) |
 | Y | Raytracing ON/OFF \| U: Supersample 2x/1x |
