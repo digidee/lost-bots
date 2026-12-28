@@ -545,39 +545,126 @@ def build_arch():
 
 
 def build_beacon():
-    # Tidal entry gate: asymmetric crescent mast and suspended bright core.
-    cyl('Beacon base', (0, 0, 0.055), 0.50, 0.11, P['dark'], vertices=32)
-    torus('Base tide ring', (0, 0, 0.13), 0.40, 0.025, P['metal'])
-    for i in range(12):
-        a = i * TAU / 12
-        box('Base runway tick', (0.47 * math.cos(a), 0.47 * math.sin(a), 0.12),
-            (0.075, 0.025, 0.025), P['cyan'], 0.003, rot=(0, 0, a))
+    # Coastal telemetry spire: an octagonal seawall, open lattice, and lantern.
+    cyl('Graphite octagonal seawall plinth', (0, 0, 0.09), 0.52, 0.18,
+        P['dark'], vertices=8, bevel=0.018)
+    ring('Titanium seawall cap', (0, 0, 0.185), 0.48, 0.34, 0.035,
+         P['metal'], sides=8)
+    for i in range(4):
+        a = i * TAU / 4 + math.pi / 4
+        radial = Vector((math.cos(a), math.sin(a), 0))
+        foot = radial * 0.43 + Vector((0, 0, 0.035))
+        shoulder = radial * 0.27 + Vector((0, 0, 0.48))
+        rod('Angled Titanium anchor buttress', foot, shoulder, 0.042, P['metal'], vertices=12)
+        box('Titanium anchor foot', foot, (0.20, 0.14, 0.07), P['metal'], 0.012,
+            rot=(0, 0, a))
+        sphere('Buttress upper bearing', shoulder, (0.055,) * 3, P['dark'])
+
+    # Eight tapered chords and crossed braces leave the ion spine exposed.
+    levels = ((0.20, 0.255), (0.55, 0.215), (0.90, 0.175), (1.28, 0.135))
+    for level in range(len(levels) - 1):
+        z0, r0 = levels[level]
+        z1, r1 = levels[level + 1]
+        for i in range(8):
+            a0 = i * TAU / 8
+            a1 = (i + 1) * TAU / 8
+            p0 = (r0 * math.cos(a0), r0 * math.sin(a0), z0)
+            p1 = (r1 * math.cos(a0), r1 * math.sin(a0), z1)
+            q0 = (r0 * math.cos(a1), r0 * math.sin(a1), z0)
+            q1 = (r1 * math.cos(a1), r1 * math.sin(a1), z1)
+            rod('Titanium tapered lattice chord', p0, p1, 0.018, P['metal'], vertices=10)
+            rod('Titanium crossing lattice brace', p0, q1, 0.012, P['metal'], vertices=8)
+    cyl('IonCyan telemetry spine', (0, 0, 0.74), 0.065, 1.08, P['cyan'], vertices=16)
+    for z, radius in ((0.52, 0.235), (0.86, 0.198), (1.18, 0.158)):
+        torus('IonCyan telemetry ring collar', (0, 0, z), radius, 0.014, P['cyan'])
+        ring('Titanium collar bearing', (0, 0, z - 0.022), radius + 0.018,
+             radius - 0.012, 0.025, P['metal'], sides=24)
+
+    cone('Lantern rotating housing base', (0, 0, 1.34), 0.23, 0.17, 0.13,
+         P['dark'], vertices=8, bevel=0.008)
+    sphere('Glowing IonCyan lantern crystal', (0, 0, 1.52), (0.12, 0.12, 0.17), P['cyan'])
+    for i in range(8):
+        a = i * TAU / 8
+        box('Ceramic protective crown fin',
+            (0.185 * math.cos(a), 0.185 * math.sin(a), 1.50),
+            (0.035, 0.085, 0.31), P['light'], 0.008, rot=(0, 0, a))
+    ring('Ceramic lantern crown', (0, 0, 1.68), 0.20, 0.13, 0.055,
+         P['light'], sides=8)
+    cone('Titanium lantern roof', (0, 0, 1.76), 0.15, 0.035, 0.12,
+         P['metal'], vertices=8, bevel=0.005)
     for s in (-1, 1):
-        box('Crescent support', (s * 0.28, 0, 0.79), (0.13, 0.24, 1.20), P['metal'], 0.04,
-            rot=(0, s * -0.12, 0))
-        box('Support inlay', (s * 0.28, -0.13, 0.82), (0.035, 0.02, 0.88), P['cyan'], 0.006)
-    torus('Upper portal halo', (0, 0, 1.40), 0.31, 0.045, P['metal'], rot=(math.pi / 2, 0, 0))
-    sphere('Suspended tidal core', (0, 0, 1.40), (0.14, 0.07, 0.14), P['cyan'])
-    torus('Orbital filament', (0, 0, 1.40), 0.22, 0.012, P['cyan'], rot=(math.pi / 2, 0.45, 0))
+        rod('Twin comms rod', (s * 0.19, 0.055, 1.40),
+            (s * 0.19, 0.055, 1.96), 0.012, P['metal'], vertices=10)
+        sphere('Twin comms rod IonCyan tip', (s * 0.19, 0.055, 1.97),
+               (0.022, 0.022, 0.035), P['cyan'])
 
 
 def build_geothermal():
-    # Vent horn with layered rock-like armor and hot central throat.
-    cyl('Vent foundation', (0, 0, 0.05), 0.54, 0.10, P['dark'], vertices=12, bevel=0.02)
-    cone('Outer vent shell', (0, 0, 0.43), 0.46, 0.29, 0.72, P['dark'], vertices=12, bevel=0.025)
-    cone('Hot inner throat', (0, 0, 0.77), 0.25, 0.19, 0.10, P['coral'], vertices=32)
-    torus('Vent lip', (0, 0, 0.82), 0.25, 0.045, P['metal'])
-    for i in range(8):
-        a = i * TAU / 8
-        r = 0.37
-        box('Thermal armor plate', (r * math.cos(a), r * math.sin(a), 0.30 + (i % 2) * 0.13),
-            (0.17, 0.12, 0.34), P['metal'], 0.025, rot=(0.12 * math.sin(a), 0.12 * math.cos(a), a))
-        box('Vent heat slit', (r * 1.12 * math.cos(a), r * 1.12 * math.sin(a), 0.38),
-            (0.035, 0.025, 0.20), P['coral'], 0.004, rot=(0, 0, a))
-    for i in range(3):
-        a = i * TAU / 3 + 0.3
-        box('Base cooling fin', (0.49 * math.cos(a), 0.49 * math.sin(a), 0.13),
-            (0.17, 0.08, 0.16), P['metal'], 0.012, rot=(0, 0, a))
+    # Basalt-anchored hex harvester with a slotted, incandescent pressure stack.
+    cyl('Heavy hex Graphite basalt foundation', (0, 0, 0.10), 0.54, 0.20,
+        P['dark'], vertices=6, bevel=0.022)
+    ring('Titanium foundation hex rim', (0, 0, 0.215), 0.48, 0.30, 0.055,
+         P['metal'], sides=6)
+    for i in range(6):
+        a = i * TAU / 6
+        box('Graphite basalt anchor',
+            (0.49 * math.cos(a), 0.49 * math.sin(a), 0.075),
+            (0.20, 0.16, 0.15), P['dark'], 0.018, rot=(0, 0, a))
+
+        # Broad fins carry three raised heat-sink ribs on their outer faces.
+        radial = Vector((math.cos(a), math.sin(a), 0))
+        center = radial * 0.39 + Vector((0, 0, 0.43))
+        box('Titanium heat-sink fin', center, (0.25, 0.075, 0.40),
+            P['metal'], 0.012, rot=(0, 0, a))
+        for z in (0.29, 0.43, 0.57):
+            rib = radial * 0.53 + Vector((0, 0, z))
+            box('Titanium heat-sink rib', rib, (0.065, 0.115, 0.035),
+                P['metal'], 0.006, rot=(0, 0, a))
+
+    # A split magma core remains visible through six tall shell slots.
+    cone('SolarAmber lower magma core', (0, 0, 0.49), 0.205, 0.175, 0.56,
+         P['amber'], vertices=32, bevel=0.004)
+    cone('ThermalCoral upper magma core', (0, 0, 0.89), 0.175, 0.135, 0.32,
+         P['coral'], vertices=32, bevel=0.004)
+
+    # Curved sector plates form a pressure shell rather than hiding the core.
+    for i in range(6):
+        a = i * TAU / 6
+        verts = []
+        for z, outer, inner in ((0.25, 0.315, 0.245), (1.08, 0.235, 0.175)):
+            for radius in (outer, inner):
+                for da in (-0.31, 0.31):
+                    verts.append((radius * math.cos(a + da),
+                                  radius * math.sin(a + da), z))
+        faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1),
+                 (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+        mesh_obj('Slotted Graphite pressure chimney shell', verts, faces,
+                 P['dark'], bevel=0.008)
+        for da in (-0.31, 0.31):
+            rod('Titanium chimney slot lip',
+                (0.315 * math.cos(a + da), 0.315 * math.sin(a + da), 0.25),
+                (0.235 * math.cos(a + da), 0.235 * math.sin(a + da), 1.08),
+                0.014, P['metal'], vertices=10)
+
+    for z, radius in ((0.28, 0.31), (0.72, 0.265), (1.09, 0.235)):
+        torus('Titanium pressure stack collar', (0, 0, z), radius, 0.022, P['metal'])
+
+    # Each manifold is a segmented smooth arc with articulated elbow joints.
+    for s in (-1, 1):
+        points = [(s * 0.34, 0.08, 0.30), (s * 0.50, 0.08, 0.38),
+                  (s * 0.55, 0.08, 0.62), (s * 0.48, 0.08, 0.88),
+                  (s * 0.30, 0.08, 1.03)]
+        for start, end in zip(points, points[1:]):
+            rod('Twin curved Titanium exhaust manifold', start, end,
+                0.045, P['metal'], vertices=16)
+        for point in points[1:-1]:
+            sphere('Exhaust manifold elbow joint', point, (0.052,) * 3, P['metal'])
+        cone('ThermalCoral manifold exhaust nozzle', points[-1], 0.065, 0.045, 0.13,
+             P['coral'], vertices=20, rot=(0, s * -0.35, 0))
+
+    torus('Titanium thermal vent crown', (0, 0, 1.13), 0.22, 0.035, P['metal'])
+    torus('Glowing SolarAmber thermal vent collar', (0, 0, 1.17), 0.18, 0.025, P['amber'])
+    cyl('ThermalCoral vent throat', (0, 0, 1.15), 0.135, 0.055, P['coral'], vertices=32)
 
 
 def build_portal_gate():
