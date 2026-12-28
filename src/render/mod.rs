@@ -337,6 +337,7 @@ impl Renderer {
         &mut self,
         sim: &mut GameSim,
         route_preview: &[TileCoord],
+        skill_preview: &[TileCoord],
         cam: &camera::OrbitCamera,
         redirects: &HashMap<u64, Redirect>,
         scanner_until_tick: u32,
@@ -361,6 +362,7 @@ impl Renderer {
         self.render(
             sim,
             route_preview,
+            skill_preview,
             cam,
             redirects,
             scanner_until_tick,
@@ -434,6 +436,7 @@ impl Renderer {
         &mut self,
         sim: &mut GameSim,
         route_preview: &[TileCoord],
+        skill_preview: &[TileCoord],
         cam: &camera::OrbitCamera,
         redirects: &HashMap<u64, Redirect>,
         scanner_until_tick: u32,
@@ -488,7 +491,7 @@ impl Renderer {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(1536), rows_per_image: Some(64) },
             wgpu::Extent3d { width: 384, height: 64, depth_or_array_layers: 1 });
 
-        let scene = entities::build_scene(sim, route_preview, scanner_until_tick, redirects, selected_id, frame_alpha, sun);
+        let scene = entities::build_scene(sim, route_preview, skill_preview, scanner_until_tick, redirects, selected_id, frame_alpha, sun);
         let mut cubes = scene.cubes;
         cubes.truncate(entities::MAX_ENTITIES);
         if !cubes.is_empty() { self.queue.write_buffer(&self.inst_buf, 0, cast_slice(&cubes)); }
@@ -795,6 +798,7 @@ mod tests {
             .capture_png(
                 &mut sim,
                 &[],
+                &[],
                 &camera,
                 &HashMap::new(),
                 0,
@@ -862,7 +866,7 @@ mod tests {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
         });
         let view = target.create_view(&Default::default());
-        renderer.render(&mut sim, &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+        renderer.render(&mut sim, &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
         gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     }
 
@@ -893,7 +897,7 @@ mod tests {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
         });
         let view = target.create_view(&Default::default());
-        renderer.render(&mut sim, &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+        renderer.render(&mut sim, &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
         gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     }
 
@@ -1027,7 +1031,7 @@ mod tests {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
         });
         let view = target.create_view(&Default::default());
-        renderer.render(&mut sim, &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+        renderer.render(&mut sim, &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
         gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     }
 
@@ -1046,7 +1050,7 @@ mod tests {
         });
         let view = target.create_view(&Default::default());
         for _ in 0..2 {
-            renderer.render(&mut sim, &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+            renderer.render(&mut sim, &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
         }
         gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     }
@@ -1065,7 +1069,7 @@ mod tests {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
         });
         let view = target.create_view(&Default::default());
-        renderer.render(&mut sim, &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+        renderer.render(&mut sim, &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
         gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     }
 
@@ -1092,7 +1096,7 @@ mod tests {
         for sun_mode in [SunMode::Day, SunMode::Sunset] {
             renderer.sun_mode = sun_mode;
             for _ in 0..3 {
-                renderer.render(&mut sim, &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+                renderer.render(&mut sim, &[], &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
             }
         }
         gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
@@ -1185,8 +1189,13 @@ mod tests {
             } else {
                 Vec::new()
             };
+            let skill_preview = if auto_solve && hud.show_route {
+                solver.as_ref().map(|solver| solver.pending_skill_tiles()).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             let frame_alpha = if name == "starship" { 0.25 } else { 0.5 };
-            renderer.render(&mut sim, &route_preview, &camera, &blocker_redirects, until, 0, frame_alpha, &view, [w, h],
+            renderer.render(&mut sim, &route_preview, &skill_preview, &camera, &blocker_redirects, until, 0, frame_alpha, &view, [w, h],
                 if name == "starship" { None } else { Some((jobs, desc)) });
             let mut enc = gpu.device.create_command_encoder(&Default::default());
             enc.copy_texture_to_buffer(

@@ -469,6 +469,19 @@ impl AutoSolver {
             .collect()
     }
 
+    pub fn pending_skill_tiles(&self) -> Vec<TileCoord> {
+        let mut seen = HashSet::new();
+        self.actions
+            .iter()
+            .filter(|(state, _)| !self.completed_tiles.contains(state))
+            .filter_map(|(_, action)| match action {
+                SolverAction::Redirect { tile, .. } | SolverAction::Skill { tile, .. } => {
+                    seen.insert(*tile).then_some(*tile)
+                }
+            })
+            .collect()
+    }
+
     #[cfg(test)]
     pub fn skills_assigned(&self) -> u32 {
         self.skills_assigned
@@ -1163,6 +1176,49 @@ mod tests {
             sim.tick();
         }
         assert_eq!(sim.saved, 1);
+    }
+
+    #[test]
+    fn pending_skill_tiles_are_deduplicated_and_clear_completed_states() {
+        let first = TileCoord::new(Face::PosY, 20, 20);
+        let duplicate = TileCoord::new(Face::PosY, 20, 21);
+        let second = TileCoord::new(Face::PosY, 21, 20);
+        let first_state = (first, (1, 0), 0);
+        let duplicate_state = (duplicate, (1, 0), 0);
+        let second_state = (second, (-1, 0), 1);
+        let actions = BTreeMap::from([
+            (
+                first_state,
+                SolverAction::Skill {
+                    tile: first,
+                    skill: SkillKind::Builder,
+                },
+            ),
+            (
+                duplicate_state,
+                SolverAction::Skill {
+                    tile: first,
+                    skill: SkillKind::Digger,
+                },
+            ),
+            (
+                second_state,
+                SolverAction::Redirect {
+                    tile: second,
+                    in_dir: (-1, 0),
+                    redirect: Redirect::Right,
+                },
+            ),
+        ]);
+        let mut solver = AutoSolver::from_plan(Vec::new(), actions, "FAST");
+        assert_eq!(solver.pending_skill_tiles(), vec![first, second]);
+
+        solver.completed_tiles.insert(first_state);
+        assert_eq!(solver.pending_skill_tiles(), vec![first, second]);
+        solver.completed_tiles.insert(duplicate_state);
+        assert_eq!(solver.pending_skill_tiles(), vec![second]);
+        solver.completed_tiles.insert(second_state);
+        assert!(solver.pending_skill_tiles().is_empty());
     }
 
     #[test]

@@ -536,6 +536,28 @@ fn route_preview_markers(world: &World, sim: &GameSim, route_preview: &[TileCoor
         .collect()
 }
 
+fn skill_preview_markers(
+    world: &World,
+    sim: &GameSim,
+    skill_preview: &[TileCoord],
+    time: f32,
+) -> Vec<EInst> {
+    let pulse = 0.5 + 0.5 * (time * 3.2).sin();
+    skill_preview
+        .iter()
+        .filter(|tile| sim.level.revealed.contains(tile))
+        .map(|&tile| {
+            cube(
+                frame(world, tile, (1, 0), 0.18 + pulse * 0.08, 1.0)
+                    * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_4)
+                    * Mat4::from_scale(Vec3::splat(0.22 + pulse * 0.04)),
+                [1.0, 0.72, 0.14],
+                2.8 + pulse * 0.8,
+            )
+        })
+        .collect()
+}
+
 fn biome_landmarks(sim: &GameSim) -> Vec<(ModelId, Mat4, [f32; 3], f32)> {
     let world = &sim.level.world;
     let volcanic = world.theme == PlanetTheme::VolcanicIron;
@@ -577,10 +599,12 @@ fn biome_landmarks(sim: &GameSim) -> Vec<(ModelId, Mat4, [f32; 3], f32)> {
         .collect()
 }
 
-pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], scanner_until_tick: u32, redirects: &HashMap<u64, Redirect>, selected_id: u64, frame_alpha: f32, sun: Vec3) -> SceneInstances {
+#[allow(clippy::too_many_arguments)]
+pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[TileCoord], scanner_until_tick: u32, redirects: &HashMap<u64, Redirect>, selected_id: u64, frame_alpha: f32, sun: Vec3) -> SceneInstances {
     let mut out = SceneInstances { models: Vec::new(), cubes: Vec::new() };
     let world = &sim.level.world;
     out.cubes.extend(route_preview_markers(world, sim, route_preview));
+    out.cubes.extend(skill_preview_markers(world, sim, skill_preview, super::render_time(sim.tick, frame_alpha)));
     out.cubes.extend(ambient_particles(sim, frame_alpha));
     out.cubes.extend(victory_fireworks(world, sim, frame_alpha));
     let revealed = |tile| sim.level.revealed.contains(&tile);
@@ -766,6 +790,22 @@ mod tests {
     }
 
     #[test]
+    fn skill_action_waypoints_emit_gold_beacons_only_on_revealed_tiles() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let revealed = TileCoord::new(Face::PosY, 20, 20);
+        let hidden = TileCoord::new(Face::PosY, 21, 20);
+        sim.level.revealed.insert(revealed);
+        let markers = skill_preview_markers(&sim.level.world, &sim, &[revealed, hidden], 0.25);
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].color[..3], [1.0, 0.72, 0.14]);
+        assert!(skill_preview_markers(&sim.level.world, &sim, &[], 0.25).is_empty());
+        assert!(skill_preview_markers(&sim.level.world, &sim, &[hidden], 0.25).is_empty());
+        let later = skill_preview_markers(&sim.level.world, &sim, &[revealed], 0.75);
+        assert_ne!(markers[0].model, later[0].model);
+        assert_ne!(markers[0].color[3], later[0].color[3]);
+    }
+
+    #[test]
     fn skill_kinds_map_to_distinct_hero_bot_models() {
         let expected = [
             (SkillKind::Bomber, ModelId::BotBomber),
@@ -882,11 +922,11 @@ mod tests {
         sim.level.teleporters = vec![(entry, TileCoord::new(Face::PosY, 21, 20))];
         sim.level.gates = vec![Gate { plate, barrier: TileCoord::new(Face::PosY, 23, 20), open: false }];
         sim.level.world.cutaway_mode = crate::voxel::CutawayMode::CoreXRay;
-        let hidden = build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let hidden = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(hidden.cubes.iter().all(|p| !motes.contains(p) && !closed.contains(p)));
         sim.level.revealed.extend([entry, plate]);
         sim.level.world.cutaway_mode = crate::voxel::CutawayMode::Off;
-        let visible = build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let visible = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(motes.iter().all(|mote| visible.cubes.contains(mote)));
         assert!(closed.iter().all(|ring| visible.cubes.contains(ring)));
     }
@@ -914,13 +954,13 @@ mod tests {
         bot.skills.insert(SkillKind::Builder);
         sim.bots = vec![bot];
         sim.level.revealed.clear();
-        let hidden = build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let hidden = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(hidden.cubes.iter().all(|spark| !builder.contains(spark)));
         sim.level.revealed.insert(tile);
-        let visible = build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let visible = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(builder.iter().all(|spark| visible.cubes.contains(spark)));
         sim.bots[0].state = BotState::Falling;
-        let falling = build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let falling = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(falling.cubes.iter().all(|spark| !builder.contains(spark)));
     }
 
@@ -1039,7 +1079,7 @@ mod tests {
         let radius = |ring: &[EInst]| ring.iter()
             .map(|p| p.model.w_axis.truncate().distance(center)).sum::<f32>() / ring.len() as f32;
         assert!((radius(&early) - (0.42 + phase * 0.48)).abs() < 1e-4);
-        let scene = build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(early.iter().all(|p| scene.cubes.contains(p)));
 
         sim.tick = 2;
@@ -1200,8 +1240,8 @@ mod tests {
         let mut bot = Bot::new(0, tile, (1, 0), 7);
         bot.skills.insert(SkillKind::Blocker);
         sim.bots = vec![bot.clone()];
-        let first = build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
-        let second = build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let first = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let second = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert_eq!(first.cubes, second.cubes);
         let halo: Vec<_> = first.cubes.iter().filter(|p| p.color == [1.0, 0.68, 0.12, 2.6]).collect();
         assert_eq!(halo.len(), 12);
@@ -1237,12 +1277,12 @@ mod tests {
         let barrier = TileCoord::new(Face::PosY, 22, 20);
         sim.level.gates.push(Gate { plate: TileCoord::new(Face::PosY, 21, 20), barrier, open: true });
         sim.level.revealed.insert(barrier);
-        let first = build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
-        let second = build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let first = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        let second = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert_eq!(first.cubes, second.cubes);
         assert_eq!(first.cubes.iter().filter(|p| p.color[..3] == [0.1, 1.0, 0.45]).count(), 6);
         sim.level.gates[0].open = false;
-        assert!(build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y)
+        assert!(build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y)
             .cubes.iter().all(|p| p.color[..3] != [0.1, 1.0, 0.45]));
     }
 }

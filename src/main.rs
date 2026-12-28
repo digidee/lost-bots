@@ -238,8 +238,9 @@ impl State {
                 let size = self.window.inner_size();
                 let blocker_redirects = self.sim.blocker_redirects().clone();
                 let route_preview = if self.auto_solve && self.hud.show_route { self.solver.route_tiles() } else { Vec::new() };
+                let skill_preview = if self.auto_solve && self.hud.show_route { self.solver.pending_skill_tiles() } else { Vec::new() };
                 let frame_alpha = (self.accumulator / TICKS_PER_SECOND as f32).clamp(0.0, 1.0);
-                match self.renderer.capture_png(&mut self.sim, &route_preview, &self.camera, &blocker_redirects, self.scanner_until, self.selected, frame_alpha, [size.width, size.height], std::path::Path::new(&filename)) {
+                match self.renderer.capture_png(&mut self.sim, &route_preview, &skill_preview, &self.camera, &blocker_redirects, self.scanner_until, self.selected, frame_alpha, [size.width, size.height], std::path::Path::new(&filename)) {
                     Ok(()) => {
                         self.sound(Sfx::Shutter);
                         self.hud.scanner_text = format!("SAVED {filename}");
@@ -508,7 +509,12 @@ impl ApplicationHandler for State {
                 } else {
                     Vec::new()
                 };
-                self.renderer.render(&mut self.sim, &route_preview, &self.camera, &blocker_redirects, self.scanner_until, self.selected, frame_alpha, &frame.texture.create_view(&Default::default()), [size.width, size.height], Some((jobs, descriptor)));
+                let skill_preview = if self.auto_solve && self.hud.show_route {
+                    self.solver.pending_skill_tiles()
+                } else {
+                    Vec::new()
+                };
+                self.renderer.render(&mut self.sim, &route_preview, &skill_preview, &self.camera, &blocker_redirects, self.scanner_until, self.selected, frame_alpha, &frame.texture.create_view(&Default::default()), [size.width, size.height], Some((jobs, descriptor)));
                 self.gpu.queue.present(frame);
                 for id in &raw.textures_delta.free {
                     self.renderer.egui_renderer.free_texture(id);
