@@ -288,6 +288,26 @@ fn bomber_warning_ring(world: &World, bot: &Bot, tick: u32, frame_alpha: f32) ->
     }).collect()
 }
 
+pub fn drop_pod_deploy_pulse(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    if sim.status != GameStatus::Running
+        || sim.spawned >= sim.level.drop_count as u64
+        || sim.tick % 8 >= 3
+    {
+        return Vec::new();
+    }
+    let phase = ((sim.tick % 8) as f32 + frame_alpha.clamp(0.0, 1.0)) / 3.0;
+    let radius = 0.42 + phase * 0.48;
+    let glow = 2.6 * (1.0 - phase * 0.5);
+    let base = frame(world, sim.level.pod_tile, (1, 0), 0.05, 1.0);
+    (0..10).map(|i| {
+        let angle = i as f32 / 10.0 * std::f32::consts::TAU;
+        let color = if i % 2 == 0 { [0.15, 0.9, 1.0] } else { [1.0, 0.78, 0.12] };
+        cube(base * Mat4::from_rotation_y(angle)
+            * Mat4::from_translation(Vec3::new(radius, 0.0, 0.0))
+            * Mat4::from_scale(Vec3::new(0.12, 0.025, 0.055)), color, glow)
+    }).collect()
+}
+
 fn boarding_beam(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
     if sim.saved == 0 || !sim.level.revealed.contains(&sim.level.ship_tile) {
         return Vec::new();
@@ -522,6 +542,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], scanner_until_tic
     out.cubes.extend(victory_fireworks(world, sim, frame_alpha));
     let revealed = |tile| sim.level.revealed.contains(&tile);
     out.model_glow(ModelId::DropPod, frame(world, sim.level.pod_tile, sim.level.initial_direction, 0.0, 1.0), [1.0, 0.75, 0.35], 0.6);
+    out.cubes.extend(drop_pod_deploy_pulse(world, sim, frame_alpha));
     if revealed(sim.level.ship_tile) {
         let launch = ship_launch_offset(surface_pos_for(sim.level.ship_tile, world.height(sim.level.ship_tile)),
             sim.status == GameStatus::Won, frame_alpha);
@@ -875,6 +896,41 @@ mod tests {
         assert!(early.iter().zip(late).all(|(a, b)| a.model.w_axis.truncate() != b.model.w_axis.truncate()));
         sim.status = GameStatus::Running;
         assert!(victory_fireworks(&sim.level.world, &sim, 0.5).is_empty());
+    }
+
+    #[test]
+    fn drop_pod_deploy_pulse_emits_during_spawn_window() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        sim.bots.clear();
+        sim.tick = 0;
+        let early = drop_pod_deploy_pulse(&sim.level.world, &sim, 0.25);
+        assert_eq!(early.len(), 10);
+        assert_eq!(early, drop_pod_deploy_pulse(&sim.level.world, &sim, 0.25));
+        assert_eq!(early.iter().filter(|p| p.color[..3] == [0.15, 0.9, 1.0]).count(), 5);
+        assert_eq!(early.iter().filter(|p| p.color[..3] == [1.0, 0.78, 0.12]).count(), 5);
+        let phase = 0.25 / 3.0;
+        let glow = 2.6 * (1.0 - phase * 0.5);
+        assert!(early.iter().all(|p| p.color[3] == glow));
+        let center = frame(&sim.level.world, sim.level.pod_tile, (1, 0), 0.05, 1.0)
+            .w_axis.truncate();
+        let radius = |ring: &[EInst]| ring.iter()
+            .map(|p| p.model.w_axis.truncate().distance(center)).sum::<f32>() / ring.len() as f32;
+        assert!((radius(&early) - (0.42 + phase * 0.48)).abs() < 1e-4);
+        let scene = build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert!(early.iter().all(|p| scene.cubes.contains(p)));
+
+        sim.tick = 2;
+        let late = drop_pod_deploy_pulse(&sim.level.world, &sim, 0.25);
+        assert!(radius(&late) > radius(&early));
+        sim.tick = 3;
+        assert!(drop_pod_deploy_pulse(&sim.level.world, &sim, 0.25).is_empty());
+        sim.tick = 8;
+        assert_eq!(drop_pod_deploy_pulse(&sim.level.world, &sim, 0.25).len(), 10);
+        sim.spawned = sim.level.drop_count as u64;
+        assert!(drop_pod_deploy_pulse(&sim.level.world, &sim, 0.25).is_empty());
+        sim.spawned = 1;
+        sim.status = GameStatus::Won;
+        assert!(drop_pod_deploy_pulse(&sim.level.world, &sim, 0.25).is_empty());
     }
 
     #[test]

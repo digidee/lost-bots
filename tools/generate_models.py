@@ -368,29 +368,68 @@ def build_researcher():
 
 
 def build_pod():
-    # Drop pod with heat-shield petals, a beacon mast, and four landing pads.
-    cyl('Landing foundation', (0, 0, 0.055), 0.50, 0.11, P['dark'], vertices=48, bevel=0.018)
-    ring('Heat shield petals', (0, 0, 0.125), 0.49, 0.29, 0.035, P['metal'], sides=6)
-    for i in range(6):
-        a = i * TAU / 6
-        box('Heat shield overlap', (0.39 * math.cos(a), 0.39 * math.sin(a), 0.155),
-            (0.20, 0.12, 0.035), P['dark'], 0.008, rot=(0, 0, a))
+    # Orbital Drop Pod: articulated heat shields, shock struts, and a forward hatch.
+    ring('Beveled octagonal Graphite base ring', (0, 0, 0.10), 0.50, 0.29, 0.14,
+         P['dark'], sides=8)
+    ring('Titanium base-ring upper bevel', (0, 0, 0.175), 0.47, 0.34, 0.025,
+         P['metal'], sides=8)
     for i in range(4):
         a = i * TAU / 4 + math.pi / 4
-        box('Landing pad', (0.41 * math.cos(a), 0.41 * math.sin(a), 0.055),
-            (0.15, 0.12, 0.035), P['metal'], 0.009, rot=(0, 0, a))
-        box('Landing pad light', (0.43 * math.cos(a), 0.43 * math.sin(a), 0.077),
-            (0.08, 0.018, 0.008), P['amber'], 0.002, rot=(0, 0, a))
-    cyl('Landing titanium ring', (0, 0, 0.17), 0.27, 0.04, P['metal'], vertices=48)
-    torus('Landing guide light', (0, 0, 0.195), 0.24, 0.01, P['amber'])
-    cone('Tinted pressure hull', (0, 0, 0.57), 0.25, 0.18, 0.70, P['body'], vertices=12, bevel=0.018)
-    sphere('Capsule crown', (0, 0, 0.91), (0.18, 0.18, 0.13), P['metal'])
-    cyl('Crown beacon', (0, 0, 1.04), 0.035, 0.24, P['dark'], vertices=12)
-    for z in (1.00, 1.12):
-        torus('Beacon mast glow', (0, 0, z), 0.037, 0.009, P['cyan'])
-    sphere('Beacon tip', (0, 0, 1.19), (0.045, 0.045, 0.065), P['amber'])
-    for z in (0.36, 0.58, 0.77):
-        torus('Hull reinforcement', (0, 0, z), 0.24 - (z - 0.36) * 0.12, 0.014, P['dark'])
+        radial = (math.cos(a), math.sin(a))
+        hip = (0.27 * radial[0], 0.27 * radial[1], 0.30)
+        foot = (0.45 * radial[0], 0.45 * radial[1], 0.055)
+        rod('Angled Titanium landing shock strut', hip, foot, 0.035, P['metal'])
+        sphere('Shock-strut articulation bearing', hip, (0.052,) * 3, P['dark'])
+        box('Titanium landing shock foot pad', foot, (0.16, 0.13, 0.05),
+            P['metal'], 0.009, rot=(0, 0, a))
+        box('SolarAmber foot-pad marker',
+            (0.47 * radial[0], 0.47 * radial[1], 0.083),
+            (0.075, 0.022, 0.008), P['amber'], 0.002, rot=(0, 0, a))
+
+        # Each trapezoidal petal splays outward and carries a ceramic ablative tip.
+        def petal_point(radius, tangent, z):
+            return (radius * radial[0] + tangent * -radial[1],
+                    radius * radial[1] + tangent * radial[0], z)
+        verts = [petal_point(0.23, -0.085, 0.37), petal_point(0.23, 0.085, 0.37),
+                 petal_point(0.48, -0.15, 0.17), petal_point(0.48, 0.15, 0.17),
+                 petal_point(0.23, -0.085, 0.40), petal_point(0.23, 0.085, 0.40),
+                 petal_point(0.48, -0.15, 0.21), petal_point(0.48, 0.15, 0.21)]
+        petal = mesh_obj('Splayed BotBody orbital heat-shield petal', verts,
+            [(0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4),
+             (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)], P['body'], 0.008)
+        petal.data.materials.append(P['light'])
+        petal.data.polygons[3].material_index = 1
+        rod('Ceramic petal outer edge', petal_point(0.48, -0.14, 0.22),
+            petal_point(0.48, 0.14, 0.22), 0.014, P['light'], vertices=12)
+
+    cone('Central pressurized capsule', (0, 0, 0.59), 0.245, 0.17, 0.66,
+         P['body'], vertices=16, bevel=0.016)
+    sphere('Pressurized capsule crown', (0, 0, 0.92), (0.17, 0.17, 0.12), P['metal'])
+    for z, radius in ((0.34, 0.24), (0.68, 0.20), (0.84, 0.17)):
+        torus('Capsule pressure reinforcement', (0, 0, z), radius, 0.012, P['dark'])
+
+    # Blender -Y exports to glTF +Z, facing the bots' march direction.
+    box('Recessed deployment hatch bay', (0, -0.225, 0.46), (0.31, 0.065, 0.25),
+        P['dark'], 0.018)
+    box('Glowing IonCyan deployment hatch', (0, -0.265, 0.46), (0.21, 0.018, 0.14),
+        P['cyan'], 0.008)
+    for z in (0.325, 0.595):
+        box('SolarAmber hatch warning strip', (0, -0.267, z), (0.31, 0.018, 0.025),
+            P['amber'], 0.004)
+    for x in (-0.145, 0.145):
+        box('SolarAmber hatch side warning', (x, -0.267, 0.46), (0.025, 0.018, 0.27),
+            P['amber'], 0.004)
+    for x in (-0.07, 0.07):
+        box('Hatch central cyan rib', (x, -0.278, 0.46), (0.012, 0.008, 0.12),
+            P['cyan'], 0.002)
+
+    for x in (-0.105, 0.105):
+        rod('Slender Titanium telemetry antenna', (x, 0.075, 0.96), (x, 0.075, 1.25),
+            0.011, P['metal'], vertices=12)
+        sphere('Telemetry antenna joint', (x, 0.075, 1.00), (0.022,) * 3, P['dark'])
+    cyl('Apex beacon cap base', (0, 0, 1.015), 0.055, 0.09, P['dark'], vertices=16)
+    cone('Glowing SolarAmber apex beacon cap', (0, 0, 1.10), 0.052, 0.018, 0.12,
+         P['amber'], vertices=16, bevel=0.004)
 
 
 def build_ship():

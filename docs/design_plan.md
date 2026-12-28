@@ -73,7 +73,7 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 
 ---
 
-## Phase 5: Solar, Architectural & Role Animation Polish (Milestones 12–32, Completed)
+## Phase 5: Solar, Architectural & Role Animation Polish (Milestones 12–34, Completed)
 
 - Milestones 12–20 add solar terminator lighting modes, architectural hero GLBs and biome landmarks, multi-objective FAST/SAFE/THRIFTY AI with early exits and an underground Digger/Climber solver, linear-Z contact shadows with metallic raytracing, a tilted 3D Cassini ring system with nebula and moon, ocean bathymetry with holographic cutaway views, and seven role-specific procedural bot poses.
 - Milestones 21–22 add volumetric self-shadowed orbital clouds, sedimentary cliff strata with micro-bevel highlights, and live `AutoSolver::replan_from_sim` adaptation when toggling Auto-Solve after player terrain edits.
@@ -88,3 +88,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 31 adds the deterministic headless `--bench [PLANETS] [SEEDS]` optimal-AI benchmark CLI, per-run and aggregate ASCII telemetry, and pre-window exit codes for automated solvability checks.
 - Milestone 32 adds wind-carved sand-dune micro-ripples and 16 drifting golden dust motes on Arid planets, plus the 11th headless visual QA view covering all five biomes.
 - Milestone 33 adds deterministic biome-tinted bot footstep dust and ion wake puffs, and strengthens `SAFE` trap-avoidance costs.
+- Milestone 34 upgrades the Drop Pod with articulated heat-shield petals and a glowing forward deployment hatch, plus a periodic cyan/amber bot-deploy pulse ring.
