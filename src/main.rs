@@ -598,6 +598,11 @@ impl ApplicationHandler for App {
     }
 }
 
+fn format_bench_timing(runs: u64, elapsed_s: f64) -> String {
+    let planets_per_s = if elapsed_s > 0.0 { runs as f64 / elapsed_s } else { 0.0 };
+    format!("TIMING elapsed_s={elapsed_s:.2} planets_per_s={planets_per_s:.2}")
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
@@ -607,8 +612,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(index) = args.iter().position(|arg| arg == "--bench") {
         let planets = args.get(index + 1).and_then(|value| value.parse().ok()).unwrap_or(10);
         let seeds = args.get(index + 2).and_then(|value| value.parse().ok()).unwrap_or(1);
+        let start = std::time::Instant::now();
         let report = sim::solver::run_benchmark(planets, seeds);
+        let elapsed_s = start.elapsed().as_secs_f64();
         print!("{}", report.format_ascii());
+        println!("{}", format_bench_timing(report.runs, elapsed_s));
         std::process::exit(if report.wins == report.runs { 0 } else { 1 });
     }
     let config = Config::parse();
@@ -620,7 +628,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod cli_tests {
-    use super::cli_help_text;
+    use super::{cli_help_text, format_bench_timing};
 
     #[test]
     fn help_is_nonempty_ascii_and_documents_core_options() {
@@ -629,6 +637,13 @@ mod cli_tests {
         assert!(help.is_ascii());
         assert!(help.contains("--bench"));
         assert!(help.contains("LOST_BOTS_SUPERSAMPLE"));
+    }
+
+    #[test]
+    fn bench_timing_is_ascii_and_zero_time_is_safe() {
+        let timing = format_bench_timing(20, 0.0);
+        assert!(timing.is_ascii());
+        assert_eq!(timing, "TIMING elapsed_s=0.00 planets_per_s=0.00");
     }
 
     #[test]

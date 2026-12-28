@@ -972,7 +972,7 @@ def build_ship():
 
 
 def build_ramp():
-    # Single-tile rising ramp with stepped treads, lit curbs, and corner anchors.
+    # Single-tile rising ramp with machined treads, lit curbs, and corner jacks.
     verts = [(-0.46, -0.45, 0.02), (0.46, -0.45, 0.02), (-0.46, 0.45, 0.02),
              (0.46, 0.45, 0.02), (-0.46, -0.45, 0.18), (0.46, -0.45, 0.18),
              (-0.46, 0.45, 0.40), (0.46, 0.45, 0.40)]
@@ -983,23 +983,33 @@ def build_ramp():
     for s in (-1, 1):
         box('Graphite armored side guard', (s * 0.42, 0.02, 0.29), (0.075, 0.88, 0.13), P['dark'], 0.012,
             rot=(incline, 0, 0))
+        box('Titanium safety curb rail', (s * 0.415, 0, 0.338), (0.05, 0.84, 0.03), P['metal'], 0.006,
+            rot=(incline, 0, 0))
         box('Recessed curb rail housing', (s * 0.355, 0, 0.325), (0.052, 0.86, 0.035), P['dark'], 0.006,
             rot=(incline, 0, 0))
-        box('IonCyan inclined curb light', (s * 0.355, 0, 0.347), (0.026, 0.84, 0.014), P['cyan'], 0.003,
-            rot=(incline, 0, 0))
+        for i in range(9):
+            y = -0.38 + i * 0.095
+            surface = 0.18 + (y + 0.45) / 0.9 * 0.22
+            box('IonCyan recessed step-guide strip', (s * 0.355, y, surface + 0.057),
+                (0.026, 0.058, 0.014), P['cyan'], 0.003, rot=(incline, 0, 0))
         for y in (-0.39, 0.39):
             surface = 0.18 + (y + 0.45) / 0.9 * 0.22
-            box('Heavy Graphite corner anchor bracket', (s * 0.40, y, surface + 0.035),
-                (0.12, 0.10, 0.08), P['dark'], 0.012, rot=(incline, 0, 0))
+            box('Hydraulic leveling jack foot pad', (s * 0.40, y, 0.035),
+                (0.12, 0.11, 0.03), P['dark'], 0.009)
+            cyl('Graphite hydraulic leveling jack', (s * 0.40, y, surface * 0.5 + 0.025),
+                0.031, surface - 0.005, P['dark'], vertices=16, bevel=0.005)
             box('Titanium anchor bracket bolt cap', (s * 0.40, y, surface + 0.079),
                 (0.055, 0.045, 0.014), P['metal'], 0.003, rot=(incline, 0, 0))
-    for i in range(13):
-        y = -0.39 + i * 0.065
+            cone('SolarAmber corner edge-marker bollard', (s * 0.385, y, surface + 0.04),
+                0.023, 0.016, 0.055, P['amber'], vertices=16, bevel=0.003)
+    for i in range(17):
+        y = -0.39 + i * 0.049
         surface = 0.18 + (y + 0.45) / 0.9 * 0.22
-        box('Graphite tread bar shadow seat', (0, y, surface + 0.009), (0.66, 0.056, 0.018),
+        box('Graphite anti-slip tread shadow seat', (0, y, surface + 0.009), (0.64, 0.040, 0.018),
             P['dark'], 0.003, rot=(incline, 0, 0))
-        box('Titanium stepped anti-slip traction bar', (0, y, surface + 0.027), (0.64, 0.048, 0.026),
-            P['metal'], 0.004, rot=(incline, 0, 0))
+        for x in (-0.21, 0, 0.21):
+            box('Titanium sculpted anti-slip deck tread rib', (x, y, surface + 0.027),
+                (0.17, 0.036, 0.026), P['metal'], 0.004, rot=(incline, 0, 0))
     box('Ramp end stop', (0, 0.43, 0.43), (0.76, 0.05, 0.07), P['metal'], 0.012)
 
 
@@ -1063,9 +1073,27 @@ def build_arch():
         x, z = 0.36 * math.cos(a), 0.96 + 0.25 * math.sin(a)
         box('Graphite portal crown rib', (x, 0, z), (0.17, 0.40, 0.17), P['dark'], 0.022,
             rot=(0, -a + math.pi / 2, 0))
+        radial = Vector((math.cos(a), 0, math.sin(a)))
+        plate = Vector((x, 0, z)) + radial * 0.076
+        box('Titanium radial keystone crown plate', plate, (0.135, 0.43, 0.038), P['metal'], 0.005,
+            rot=(0, -a + math.pi / 2, 0))
+    for a in (math.pi / 6, math.pi * 1 / 3, math.pi * 2 / 5,
+              math.pi * 3 / 5, math.pi * 2 / 3, math.pi * 5 / 6):
+        x, z = 0.36 * math.cos(a), 0.96 + 0.25 * math.sin(a)
+        cyl('Beveled titanium hydraulic rock-anchor bolt', (x, -0.224, z), 0.024, 0.035,
+            P['metal'], vertices=12, rot=(math.pi / 2, 0, 0), bevel=0.004)
     box('Portal keystone armor', (0, -0.22, 1.23), (0.24, 0.055, 0.15), P['metal'], 0.015)
     box('SolarAmber overhead work light', (0, -0.255, 1.19), (0.48, 0.025, 0.045), P['amber'], 0.006)
+    for face in (-1, 1):
+        cyl('SolarAmber portal clearance beacon housing', (0, face * 0.247, 1.26), 0.038, 0.018,
+            P['dark'], vertices=16, rot=(math.pi / 2, 0, 0), bevel=0.003)
+        sphere('SolarAmber overhead clearance warning beacon', (0, face * 0.259, 1.26),
+               (0.027, 0.012, 0.027), P['amber'])
     for s in (-1, 1):
+        box('Recessed inner-wall guidance housing', (s * 0.269, 0, 0.14), (0.018, 0.45, 0.04),
+            P['dark'], 0.003)
+        box('Recessed IonCyan interior walkway guidance strip', (s * 0.26, 0, 0.14), (0.009, 0.43, 0.022),
+            P['cyan'], 0.002)
         box('Work light mounting bracket', (s * 0.27, -0.22, 1.19), (0.07, 0.08, 0.09), P['metal'], 0.008)
     box('Recessed crown lamp housing', (0, -0.06, 1.135), (0.40, 0.20, 0.035), P['dark'], 0.008)
     for s in (-1, 1):
