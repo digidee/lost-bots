@@ -198,8 +198,12 @@ impl State {
             HudAction::PrevPlanet => {
                 self.config.planet = self.config.planet.saturating_sub(1).max(1);
                 self.reset(false);
+                self.sound(Sfx::AutoToggle);
             }
-            HudAction::NextPlanet => self.reset(true),
+            HudAction::NextPlanet => {
+                self.reset(true);
+                self.sound(Sfx::AutoToggle);
+            }
             HudAction::NextSeed => {
                 self.config.seed = self.config.seed.wrapping_add(1);
                 self.reset(false);
@@ -273,7 +277,8 @@ impl State {
             KeyCode::KeyM => self.action(HudAction::ToggleMute),
             KeyCode::KeyH => self.action(HudAction::ToggleHud),
             KeyCode::KeyR => self.action(HudAction::Retry),
-            KeyCode::KeyN => self.action(HudAction::NextPlanet),
+            KeyCode::KeyN | KeyCode::BracketRight => self.action(HudAction::NextPlanet),
+            KeyCode::BracketLeft => self.action(HudAction::PrevPlanet),
             KeyCode::Tab => {
                 if let Some(bot) = self.sim.bots.iter().find(|b| b.id > self.selected && b.alive()).or_else(|| self.sim.bots.iter().find(|b| b.alive())) { self.selected = bot.id; }
             }
