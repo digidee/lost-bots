@@ -1138,6 +1138,18 @@ mod tests {
     }
 
     #[test]
+    fn cryo_aurora_reflections_are_gated_wired_and_compile() {
+        let shader = include_str!("../shaders/raytrace.wgsl");
+        assert!(shader.contains("fn sample_aurora_reflection(n: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>, theme: f32, time: f32)"));
+        assert!(shader.contains("theme <= 1.5 || theme >= 2.5"));
+        assert!(shader.contains("sample_aurora_reflection(n, ray, sun, ru.temporal.z, ru.params.z)"));
+        assert!(shader.contains("clamp(reflection, vec3<f32>(0.0), vec3<f32>(0.55))"));
+
+        let gpu = Gpu::headless();
+        let _renderer = Renderer::new(&gpu);
+    }
+
+    #[test]
     fn raytrace_contact_shadows_submit_in_day_and_sunset() {
         let shader = include_str!("../shaders/raytrace.wgsl");
         assert!(shader.contains("diffuse_gi"));

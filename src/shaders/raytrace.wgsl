@@ -139,6 +139,22 @@ fn sample_ring_reflection(origin: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>, the
     return biome_ring_color(theme) * band_alpha * shadow * 0.28;
 }
 
+fn sample_aurora_reflection(n: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>, theme: f32, time: f32) -> vec3<f32> {
+    if theme <= 1.5 || theme >= 2.5 { return vec3<f32>(0.0); }
+    let sky_elev = clamp(dot(ray, n), 0.0, 1.0);
+    let band = smoothstep(0.05, 0.35, sky_elev) * (1.0 - smoothstep(0.72, 0.98, sky_elev));
+    let dir = normalize(ray);
+    let azimuth = atan2(dir.z, dir.x);
+    let wave = sin(azimuth * 7.0 + time * 0.65);
+    let ribbon = pow(0.5 + 0.5 * sin(azimuth * 14.0 + wave * 2.8 + dir.y * 12.0 - time * 1.2), 2.4);
+    let shimmer = 0.65 + 0.35 * sin(azimuth * 31.0 - time * 2.1);
+    let polar = smoothstep(0.32, 0.72, max(abs(n.y), abs(dir.y)));
+    let aurora_col = mix(vec3<f32>(0.08, 0.98, 0.54), vec3<f32>(0.52, 0.24, 1.0), 0.5 + 0.5 * sin(azimuth * 5.0 + time * 0.4));
+    let daylight = smoothstep(-0.12, 0.32, dot(n, sun));
+    let night_boost = mix(0.28, 0.14, daylight);
+    return aurora_col * ribbon * shimmer * polar * band * night_boost;
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let full_size = vec2<u32>(ru.params.xy);
@@ -316,7 +332,7 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
         let sky = mix(biome_sky_horizon(ru.temporal.z), vec3<f32>(0.05, 0.11, 0.24), sky_gradient);
         let skylight = sky * daylight * 0.10 + vec3<f32>(0.012) * (1.0 - daylight);
         let sun_glint = vec3<f32>(1.0, 0.88, 0.68) * pow(max(dot(ray, sun), 0.0), 28.0) * daylight * 0.24;
-        reflection = (skylight + sun_glint + sample_ring_reflection(origin, ray, sun, ru.temporal.z) + sample_moon_reflection(origin, ray, sun, ru.params.z)) * tint;
+        reflection = (skylight + sun_glint + sample_ring_reflection(origin, ray, sun, ru.temporal.z) + sample_moon_reflection(origin, ray, sun, ru.params.z) + sample_aurora_reflection(n, ray, sun, ru.temporal.z, ru.params.z)) * tint;
     }
     let fresnel = 0.06 + 0.94 * pow(1.0 - max(dot(n, view_dir), 0.0), 5.0);
     reflection = reflection * gloss * mix(0.20, 0.85, fresnel);
