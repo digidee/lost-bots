@@ -148,7 +148,15 @@ impl State {
             HudAction::Skill(skill) => {
                 if self.sim.assign_skill(self.selected, skill) {
                     self.hud.selected_skill = skill;
-                    self.sound(if matches!(skill, SkillKind::Blocker) { Sfx::Block } else if matches!(skill, SkillKind::Digger) { Sfx::Dig } else if skill == SkillKind::Builder { Sfx::Build } else if skill == SkillKind::Basher { Sfx::Bash } else { Sfx::Skill });
+                    self.sound(match skill {
+                        SkillKind::Blocker => Sfx::Block,
+                        SkillKind::Builder => Sfx::Build,
+                        SkillKind::Basher => Sfx::Bash,
+                        SkillKind::Digger | SkillKind::Miner => Sfx::Dig,
+                        SkillKind::Climber => Sfx::Climb,
+                        SkillKind::Floater => Sfx::Float,
+                        SkillKind::Bomber => Sfx::Deploy,
+                    });
                 }
             }
             HudAction::Scanner => {

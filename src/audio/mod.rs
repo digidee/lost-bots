@@ -13,6 +13,8 @@ pub enum Sfx {
     Deploy,
     Skill,
     Block,
+    Climb,
+    Float,
     Dig,
     Build,
     Bash,
@@ -111,6 +113,118 @@ fn bomb_detonate() -> Vec<f32> {
         .collect()
 }
 
+fn build() -> Vec<f32> {
+    let count = (0.140 * SAMPLE_RATE).round() as usize;
+    let mut arc_phase = 0.0;
+    let mut ping_phase = 0.0;
+    let mut noise_state = 0xa511_e9b3_u32;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            arc_phase += (1_450.0 + 650.0 * t) * TAU / SAMPLE_RATE;
+            ping_phase += (880.0 + 1_120.0 * t) * TAU / SAMPLE_RATE;
+            noise_state = noise_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let white_noise = (noise_state >> 8) as f32 / 16_777_216.0 - 1.0;
+            let weld_arc = (arc_phase.sin() + 0.35 * (arc_phase * 2.01).sin()) * 0.12
+                + white_noise * 0.08;
+            let ping_t = ((t - 0.055) / 0.085).clamp(0.0, 1.0);
+            let ping = if t < 0.055 {
+                0.0
+            } else {
+                (ping_phase.sin() + 0.32 * (ping_phase * 2.0).sin())
+                    * 0.24
+                    * (std::f32::consts::PI * ping_t).sin().powi(2)
+            };
+            ((weld_arc + ping) * envelope(t)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+fn bash() -> Vec<f32> {
+    let count = (0.130 * SAMPLE_RATE).round() as usize;
+    let mut phase = 0.0;
+    let mut noise_state = 0x6c8e_9cf5_u32;
+    let mut filtered_noise = 0.0;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            phase += (108.0 - 60.0 * t) * TAU / SAMPLE_RATE;
+            noise_state = noise_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let white_noise = (noise_state >> 8) as f32 / 16_777_216.0 - 1.0;
+            filtered_noise += (white_noise - filtered_noise) * 0.35;
+            let rock_transient = filtered_noise * (-14.0 * t).exp() * 0.75
+                + white_noise * (-24.0 * t).exp() * 0.18;
+            ((phase.sin() * 0.58 + rock_transient) * envelope(t)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+fn block() -> Vec<f32> {
+    let count = (0.160 * SAMPLE_RATE).round() as usize;
+    let mut fundamental = 0.0;
+    let mut harmonic = 0.0;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            fundamental += (190.0 + 70.0 * t) * TAU / SAMPLE_RATE;
+            harmonic += (380.0 + 140.0 * t) * TAU / SAMPLE_RATE;
+            let resonance = 0.82 + 0.18 * (t * TAU * 3.0).sin();
+            let shield = (fundamental.sin()
+                + 0.55 * harmonic.sin()
+                + 0.25 * (fundamental * 0.5).sin())
+                * 0.32
+                * resonance;
+            (shield * envelope(t)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+fn climb() -> Vec<f32> {
+    let count = (0.110 * SAMPLE_RATE).round() as usize;
+    let mut noise_state = 0x27d4_eb2f_u32;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / SAMPLE_RATE;
+            noise_state = noise_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let white_noise = (noise_state >> 8) as f32 / 16_777_216.0 - 1.0;
+            let clack = |start: f32, frequency: f32| {
+                let local = (t - start) / 0.022;
+                if !(0.0..1.0).contains(&local) {
+                    return 0.0;
+                }
+                let attack = (local / 0.06).min(1.0);
+                let decay = (-24.0 * local).exp();
+                (white_noise * 0.45 + (frequency * (t - start) * TAU).sin() * 0.55)
+                    * attack
+                    * decay
+            };
+            ((clack(0.0, 2_200.0) + clack(0.043, 1_650.0)) * 0.72 * envelope(t / 0.110))
+                .clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+fn float() -> Vec<f32> {
+    let count = (0.170 * SAMPLE_RATE).round() as usize;
+    let mut rotor = 0.0;
+    let mut shimmer = 0.0;
+    let mut noise_state = 0x9e37_79b9_u32;
+    let mut air = 0.0;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            rotor += (280.0 + 620.0 * t) * TAU / SAMPLE_RATE;
+            shimmer += (420.0 + 930.0 * t) * TAU / SAMPLE_RATE;
+            noise_state = noise_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let white_noise = (noise_state >> 8) as f32 / 16_777_216.0 - 1.0;
+            air += (white_noise - air) * 0.18;
+            let tremolo = 0.75 + 0.25 * (t * TAU * 18.0).sin();
+            let gyro = (rotor.sin() * 0.22 + shimmer.sin() * 0.12 + air * 0.28) * tremolo;
+            (gyro * envelope(t)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
 fn shutter() -> Vec<f32> {
     let count = (0.055 * SAMPLE_RATE).round() as usize;
     let mut noise_state = 0x9e37_79b9_u32;
@@ -184,9 +298,12 @@ impl Sfx {
         match self {
             Self::Deploy => sweep(0.35, 90.0, 330.0, 0.25),
             Self::Skill => sweep(0.12, 520.0, 700.0, 0.18),
-            Self::Block => sweep(0.09, 130.0, 100.0, 0.2),
+            Self::Block => block(),
+            Self::Climb => climb(),
+            Self::Float => float(),
             Self::Dig => sweep(0.16, 75.0, 55.0, 0.2),
-            Self::Build | Self::Bash => sweep(0.12, 180.0, 260.0, 0.2),
+            Self::Build => build(),
+            Self::Bash => bash(),
             Self::Scanner => sweep(0.5, 660.0, 1320.0, 0.18),
             Self::Rescue => arpeggio(0.16, &[880.0, 1_318.51], 0.24),
             Self::BotLost => bot_lost(),
@@ -299,6 +416,8 @@ mod tests {
             Sfx::Deploy,
             Sfx::Skill,
             Sfx::Block,
+            Sfx::Climb,
+            Sfx::Float,
             Sfx::Dig,
             Sfx::Build,
             Sfx::Bash,
@@ -324,6 +443,23 @@ mod tests {
             );
             assert_eq!(samples.first(), Some(&0.0), "{sound:?} attack");
             assert_eq!(samples.last(), Some(&0.0), "{sound:?} release");
+        }
+    }
+
+    #[test]
+    fn skill_signatures_are_pairwise_distinct() {
+        let skills = [
+            Sfx::Build,
+            Sfx::Bash,
+            Sfx::Block,
+            Sfx::Climb,
+            Sfx::Float,
+        ];
+        for (index, sound) in skills.iter().enumerate() {
+            let samples = sound.synthesize();
+            for other in &skills[index + 1..] {
+                assert_ne!(samples, other.synthesize(), "{sound:?} and {other:?}");
+            }
         }
     }
 

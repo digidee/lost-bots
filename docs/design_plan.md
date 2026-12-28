@@ -137,3 +137,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 80 adds fog-safe rotating cyan lighthouse sweeps to revealed tidal beacons and deterministic rising amber-coral exhaust motes to revealed geothermal harvesters, with reveal, count, bounds, and animation unit coverage.
 - Milestone 81 adds fog-gated cyan Tidal Beacon and amber Geothermal Harvester point lights to the remaining dynamic-light budget without displacing gameplay lights.
 - Milestone 82 completes the five-biome ambient particle suite with deterministic Terran sunlit pollen and twilight fireflies, Oceanic rising sea-spray mist, non-water Terran placement, fog gating, and all-biome unit coverage.
+- Milestone 83 adds distinct tactile procedural skill signatures: metallic Build weld arc, noisy Bash rock fracture, twin-harmonic Block shield, dual-clack Climb grapple, and airy Float gyro rotor, with every skill cue mapped and pairwise waveform coverage.
