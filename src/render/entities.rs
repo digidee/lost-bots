@@ -63,35 +63,48 @@ fn cube(model: Mat4, color: [f32; 3], glow: f32) -> EInst {
     EInst { model, color: [color[0], color[1], color[2], glow], emissive: [color[0]*glow, color[1]*glow, color[2]*glow, 0.0], anim: [0.0; 4] }
 }
 
-pub fn orbital_satellites(time: f32) -> Vec<EInst> {
-    let orbits = [
-        (82.5, 0.38, 0.35, 0.18, 0.65),
-        (85.0, -0.58, 2.25, -0.14, 2.40),
-        (87.5, 0.88, 4.10, 0.22, 4.35),
-    ];
-    let mut out = Vec::with_capacity(12);
-    for (idx, &(radius, inclination, ascending_node, speed, phase0)) in orbits.iter().enumerate() {
-        let theta = phase0 + time * speed;
-        let rotation = Mat3::from_rotation_y(ascending_node) * Mat3::from_rotation_x(inclination);
-        let pos = rotation * Vec3::new(theta.cos(), 0.0, theta.sin()) * radius;
-        let vel = rotation * Vec3::new(-theta.sin(), 0.0, theta.cos()) * speed.signum();
-        let up = pos.normalize();
-        let forward = vel.normalize();
-        let right = up.cross(forward).normalize();
-        let basis = Mat4::from_translation(pos) * Mat4::from_mat3(Mat3::from_cols(right, up, forward));
-        let beacon_color = if idx % 2 == 0 { [0.18, 0.95, 1.0] } else { [1.0, 0.72, 0.18] };
-        let beacon_glow = 0.8 + 3.0 * (0.5 + 0.5 * (time * 3.2 + idx as f32 * 2.1).sin()).powi(2);
-        out.extend([
-            cube(basis * Mat4::from_scale(Vec3::new(0.55, 0.40, 0.55)), [0.78, 0.86, 0.94], 0.35),
-            cube(basis * Mat4::from_translation(Vec3::new(-1.15, 0.0, 0.0))
-                * Mat4::from_scale(Vec3::new(1.35, 0.06, 0.45)), [0.18, 0.42, 0.92], 0.25),
-            cube(basis * Mat4::from_translation(Vec3::new(1.15, 0.0, 0.0))
-                * Mat4::from_scale(Vec3::new(1.35, 0.06, 0.45)), [0.18, 0.42, 0.92], 0.25),
-            cube(basis * Mat4::from_translation(Vec3::new(0.0, 0.36, 0.0))
-                * Mat4::from_scale(Vec3::splat(0.16)), beacon_color, beacon_glow),
-        ]);
-    }
-    out
+const ORBITAL_SATELLITE_ORBITS: [(f32, f32, f32, f32, f32); 3] = [
+    (86.0, 0.72, 0.25, 0.18, 0.85),
+    (85.0, -0.58, 2.25, -0.14, 2.40),
+    (87.5, 0.88, 4.10, 0.22, 4.35),
+];
+
+fn orbital_satellite_basis(time: f32, orbit: (f32, f32, f32, f32, f32)) -> Mat4 {
+    let (radius, inclination, ascending_node, speed, phase0) = orbit;
+    let theta = phase0 + time * speed;
+    let rotation = Mat3::from_rotation_y(ascending_node) * Mat3::from_rotation_x(inclination);
+    let pos = rotation * Vec3::new(theta.cos(), 0.0, theta.sin()) * radius;
+    let vel = rotation * Vec3::new(-theta.sin(), 0.0, theta.cos()) * speed.signum();
+    let up = pos.normalize();
+    let forward = vel.normalize();
+    let right = up.cross(forward).normalize();
+    Mat4::from_translation(pos) * Mat4::from_mat3(Mat3::from_cols(right, up, forward))
+}
+
+pub fn orbital_satellite_models(time: f32) -> Vec<(ModelId, Mat4, [f32; 3], f32)> {
+    ORBITAL_SATELLITE_ORBITS
+        .into_iter()
+        .map(|orbit| (ModelId::OrbitalSatellite,
+            orbital_satellite_basis(time, orbit) * Mat4::from_scale(Vec3::splat(3.2)),
+            [1.0; 3], 0.0))
+        .collect()
+}
+
+pub fn orbital_satellite_beacons(time: f32) -> Vec<EInst> {
+    ORBITAL_SATELLITE_ORBITS
+        .into_iter()
+        .enumerate()
+        .map(|(idx, orbit)| {
+            let color = if idx % 2 == 0 { [0.18, 0.95, 1.0] } else { [1.0, 0.72, 0.18] };
+            let glow = 1.6 + 3.2 * (0.5 + 0.5 * (time * 3.2 + idx as f32 * 2.1).sin()).powi(2);
+            let matrix = orbital_satellite_basis(time, orbit)
+                * Mat4::from_translation(Vec3::new(0.0, 1.8, 0.0))
+                * Mat4::from_scale(Vec3::splat(0.32));
+            let mut beacon = cube(matrix, color, glow);
+            beacon.emissive[3] = 1.0;
+            beacon
+        })
+        .collect()
 }
 
 pub struct SceneInstances {
@@ -871,7 +884,12 @@ fn biome_landmark_vfx(sim: &GameSim, time: f32) -> Vec<EInst> {
 pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[TileCoord], scanner_until_tick: u32, redirects: &HashMap<u64, Redirect>, selected_id: u64, frame_alpha: f32, sun: Vec3) -> SceneInstances {
     let mut out = SceneInstances { models: Vec::new(), cubes: Vec::new() };
     let world = &sim.level.world;
-    out.cubes.extend(orbital_satellites(super::render_time(sim.tick, frame_alpha)));
+    for (id, matrix, tint, glow) in orbital_satellite_models(super::render_time(sim.tick, frame_alpha)) {
+        let mut instance = cube(matrix, tint, glow);
+        instance.emissive[3] = 1.0;
+        out.models.push((id, instance));
+    }
+    out.cubes.extend(orbital_satellite_beacons(super::render_time(sim.tick, frame_alpha)));
     out.cubes.extend(route_preview_markers(world, sim, route_preview));
     out.cubes.extend(skill_preview_markers(world, sim, skill_preview, super::render_time(sim.tick, frame_alpha)));
     out.cubes.extend(ambient_particles(sim, frame_alpha, sun));
@@ -1047,25 +1065,37 @@ mod tests {
     use crate::voxel::{Face, FACE_N};
 
     #[test]
-    fn orbital_satellites_orbit_between_halo_and_rings_and_animate() {
-        let first = orbital_satellites(0.0);
-        assert_eq!(first.len(), 12);
-        assert!(first.iter().all(|part| {
-            (80.0..90.5).contains(&part.model.w_axis.truncate().length())
+    fn orbital_satellite_models_and_beacons_orbit_and_animate() {
+        let first = orbital_satellite_models(0.0);
+        let first_beacons = orbital_satellite_beacons(0.0);
+        assert_eq!(first.len(), 3);
+        assert_eq!(first_beacons.len(), 3);
+        assert!(first.iter().all(|(_, matrix, _, _)| {
+            (80.0..90.5).contains(&matrix.w_axis.truncate().length())
+                && (matrix.x_axis.truncate().length() - 3.2).abs() < 0.0001
+        }));
+        assert!(first[0].1.w_axis.truncate().length() > 80.0);
+        assert!(first_beacons.iter().all(|beacon| {
+            (1.6..=4.8).contains(&beacon.color[3])
+                && (beacon.model.x_axis.truncate().length() - 0.32).abs() < 0.0001
         }));
 
-        let later = orbital_satellites(2.5);
+        let later = orbital_satellite_models(2.5);
+        let later_beacons = orbital_satellite_beacons(2.5);
         assert!(first.iter().zip(&later).all(|(a, b)| {
-            a.model.w_axis.truncate() != b.model.w_axis.truncate()
-                && (80.0..90.5).contains(&b.model.w_axis.truncate().length())
+            a.1.w_axis.truncate() != b.1.w_axis.truncate()
+                && (80.0..90.5).contains(&b.1.w_axis.truncate().length())
         }));
-        assert!(first.as_chunks::<4>().0.iter().zip(later.as_chunks::<4>().0.iter()).all(|(a, b)| {
-            a[3].color[3] != b[3].color[3]
+        assert!(first_beacons.iter().zip(&later_beacons).all(|(a, b)| {
+            a.model.w_axis.truncate() != b.model.w_axis.truncate() && a.color[3] != b.color[3]
         }));
 
         let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
         let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.0, Vec3::Y);
-        assert!(first.iter().all(|part| scene.cubes.contains(part)));
+        assert!(first.iter().all(|(id, matrix, _, _)| {
+            scene.models.iter().any(|(scene_id, instance)| *scene_id == *id && instance.model == *matrix)
+        }));
+        assert!(first_beacons.iter().all(|beacon| scene.cubes.contains(beacon)));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-"""Deterministically build the twenty-three Lost Bots GLB assets in Blender.
+"""Deterministically build the twenty-four Lost Bots GLB assets in Blender.
 
 Usage:
     blender -b --python tools/generate_models.py -- --output assets/models
@@ -27,7 +27,7 @@ EXPECTED = {
     "landmark_solar_obelisk.glb", "landmark_aether_spire.glb",
     "landmark_cryo_prism.glb",
     "portal_gate.glb", "energy_gate.glb", "pressure_plate.glb",
-    "hazard_trap.glb", "holo_arrow.glb",
+    "hazard_trap.glb", "holo_arrow.glb", "orbital_satellite.glb",
 }
 
 
@@ -60,6 +60,7 @@ def palette():
         'cyan': material('IonCyan', (0.02, 0.25, 0.32), 0.2, 0.2, (0.02, 0.85, 1.0), 4.0),
         'amber': material('SolarAmber', (0.35, 0.12, 0.015), 0.25, 0.25, (1.0, 0.30, 0.025), 3.5),
         'coral': material('ThermalCoral', (0.35, 0.025, 0.015), 0.2, 0.3, (1.0, 0.07, 0.025), 3.5),
+        'cobalt': material('CobaltSolar', (0.008, 0.025, 0.16), 0.65, 0.18),
     }
 
 
@@ -1227,6 +1228,84 @@ def build_holo_arrow():
          P['cyan'], vertices=20, rot=(math.pi / 2, 0, 0), bevel=0.002)
 
 
+def build_orbital_satellite():
+    # Octagonal thermal bus with machined caps and exposed corner longerons.
+    cyl('SolarAmber thermal-foil satellite bus', (0, 0, 0.35), 0.235, 0.42,
+        P['amber'], vertices=8, bevel=0.008)
+    for z in (0.135, 0.565):
+        cyl('Titanium octagonal bus end cap', (0, 0, z), 0.245, 0.035,
+            P['metal'], vertices=8, bevel=0.005)
+    for i in range(8):
+        a = i * TAU / 8 + math.pi / 8
+        x, y = 0.226 * math.cos(a), 0.226 * math.sin(a)
+        rod('Titanium bus corner strut', (x, y, 0.19), (x, y, 0.51),
+            0.012, P['metal'], vertices=8)
+
+    # Wide three-segment swept arrays, each with a dark frame and cell bus bars.
+    for s in (-1, 1):
+        rod('Titanium solar-array truss boom', (s * 0.20, 0, 0.35),
+            (s * 0.53, 0.025, 0.35), 0.028, P['metal'], vertices=12)
+        rod('Twin boom diagonal truss', (s * 0.28, -0.055, 0.29),
+            (s * 0.49, 0.055, 0.39), 0.014, P['metal'], vertices=10)
+        box('Graphite array root hinge', (s * 0.45, 0.02, 0.35),
+            (0.15, 0.14, 0.07), P['dark'], 0.009)
+        for j in range(3):
+            x = s * (0.56 + j * 0.24)
+            y = 0.02 + j * 0.065
+            box('Graphite swept solar-cell frame', (x, y, 0.35),
+                (0.215, 0.56, 0.026), P['dark'], 0.004)
+            cell_mat = P['cyan'] if j == 1 else P['cobalt']
+            box('Segmented cobalt IonCyan solar panel', (x, y, 0.367),
+                (0.185, 0.515, 0.012), cell_mat, 0.002)
+            for rail in (-0.285, 0.285):
+                box('Graphite longitudinal array rail', (x, y + rail, 0.35),
+                    (0.215, 0.025, 0.038), P['dark'], 0.003)
+            for cell in (-0.17, 0, 0.17):
+                box('Fine Titanium solar-cell divider', (x, y + cell, 0.375),
+                    (0.18, 0.009, 0.006), P['metal'], 0.001)
+        box('Graphite outer array tip rail', (s * 1.15, 0.15, 0.35),
+            (0.025, 0.59, 0.04), P['dark'], 0.003)
+
+    # Dual parabolic ceramic dishes look along the local vertical axis.
+    def dish(name, vertex_z, radius, depth, upward):
+        verts = []
+        rings = 5
+        segments = 48
+        for ring_index in range(rings):
+            r = radius * ring_index / (rings - 1)
+            z = vertex_z + (depth * (r / radius) ** 2 if upward else -depth * (r / radius) ** 2)
+            verts.extend((r * math.cos(TAU * i / segments),
+                          r * math.sin(TAU * i / segments), z) for i in range(segments))
+        faces = []
+        for ring_index in range(rings - 1):
+            for i in range(segments):
+                j = (i + 1) % segments
+                a = ring_index * segments
+                b = (ring_index + 1) * segments
+                faces.append((a + i, a + j, b + j, b + i))
+        return mesh_obj(name, verts, faces, P['light'], 0.002)
+
+    dish('Ceramic nadir parabolic telemetry dish', 0.12, 0.15, 0.11, False)
+    torus('Titanium nadir dish rim', (0, 0, 0.01), 0.15, 0.008, P['metal'])
+    dish('Ceramic zenith high-gain parabolic dish', 0.575, 0.18, 0.075, True)
+    torus('Titanium high-gain dish lip', (0, 0, 0.65), 0.18, 0.009, P['metal'])
+    rod('High-gain dish feed horn rod', (0, 0, 0.61), (0, 0, 0.82),
+        0.012, P['metal'], vertices=12)
+    cone('IonCyan feed horn', (0, 0, 0.835), 0.026, 0.009, 0.05,
+         P['cyan'], vertices=16)
+
+    cyl('Graphite aft ion-thruster housing', (0, 0.26, 0.35), 0.13, 0.12,
+        P['dark'], vertices=24, rot=(math.pi / 2, 0, 0))
+    torus('Glowing IonCyan aft thruster ring', (0, 0.325, 0.35), 0.105, 0.014,
+          P['cyan'], rot=(math.pi / 2, 0, 0))
+    cyl('Recessed aft ion plasma', (0, 0.325, 0.35), 0.075, 0.012,
+        P['cyan'], vertices=24, rot=(math.pi / 2, 0, 0))
+    cyl('Fore telemetry lens housing', (0, -0.255, 0.35), 0.075, 0.08,
+        P['metal'], vertices=24, rot=(math.pi / 2, 0, 0))
+    cyl('Fore IonCyan telemetry sensor lens', (0, -0.30, 0.35), 0.052, 0.015,
+        P['cyan'], vertices=24, rot=(math.pi / 2, 0, 0))
+
+
 BUILDERS = {
     'bot_hauler.glb': build_hauler,
     'bot_miner.glb': build_miner,
@@ -1251,6 +1330,7 @@ BUILDERS = {
     'pressure_plate.glb': build_pressure_plate,
     'hazard_trap.glb': build_hazard_trap,
     'holo_arrow.glb': build_holo_arrow,
+    'orbital_satellite.glb': build_orbital_satellite,
 }
 
 
