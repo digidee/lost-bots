@@ -668,7 +668,7 @@ def build_deep_miner():
         rod('Roll cage front upright', (s * 0.24, -0.15, 0.30),
             (s * 0.24, -0.15, 0.55), 0.025, P['metal'])
     rod('Roll cage crown', (-0.24, -0.15, 0.55), (0.24, -0.15, 0.55), 0.026, P['metal'])
-    rod('Roll cage dorsal spine', (0, -0.15, 0.61), (0, 0.25, 0.65), 0.025, P['metal'])
+    rod('Roll cage dorsal spine', (0, -0.15, 0.61), (0, 0.25, 0.6499), 0.025, P['metal'])
     cyl('Central auger motor', (0, -0.22, 0.24), 0.145, 0.22, P['dark'],
         vertices=32, rot=(math.pi / 2, 0, 0))
     cone('Heavy ventral auger cone', (0, -0.43, 0.24), 0.155, 0.003, 0.34, P['metal'],
@@ -682,6 +682,53 @@ def build_deep_miner():
             rot=(0, a, 0))
     box('Roof instrument', (0, 0.04, 0.56), (0.24, 0.20, 0.07), P['metal'], 0.02)
     box('Roof scanner', (0, -0.04, 0.61), (0.13, 0.07, 0.025), P['cyan'], 0.007)
+
+    # Seismic outriggers stay inside the original leg and tread envelope.
+    for s in (-1, 1):
+        rod('Titanium seismic-dampener outrigger', (s * 0.24, 0.13, 0.27),
+            (s * 0.35, 0.14, 0.085), 0.032, P['metal'], vertices=24)
+        rod('Outrigger hydraulic damper piston', (s * 0.265, 0.105, 0.24),
+            (s * 0.345, 0.115, 0.11), 0.017, P['dark'], vertices=16)
+        box('Outrigger stabilizer foot', (s * 0.35, 0.14, 0.04),
+            (0.07, 0.13, 0.05), P['dark'], 0.010)
+        torus('Outrigger Titanium foot bearing', (s * 0.35, 0.14, 0.055),
+              0.035, 0.008, P['metal'])
+        sphere('Outrigger pivot knuckle', (s * 0.25, 0.13, 0.27), (0.042,) * 3, P['metal'])
+
+    # Compact dorsal sonar array with two sculpted Titanium dish ears.
+    box('Sonar array armored saddle', (0, 0.10, 0.605), (0.19, 0.11, 0.05),
+        P['dark'], 0.012)
+    cyl('IonCyan subterranean sonar core', (0, 0.10, 0.609), 0.025, 0.14,
+        P['cyan'], vertices=32, rot=(0, math.pi / 2, 0), bevel=0.004)
+    for s in (-1, 1):
+        cyl('Sonar core Titanium collar', (s * 0.065, 0.10, 0.609), 0.034, 0.025,
+            P['metal'], vertices=32, rot=(0, math.pi / 2, 0), bevel=0.004)
+        torus('Sonar core signal ring', (s * 0.080, 0.10, 0.609),
+              0.028, 0.005, P['cyan'], rot=(0, math.pi / 2, 0))
+        cone('Titanium sonar dish ear', (s * 0.12, 0.10, 0.587), 0.050, 0.018, 0.04,
+             P['metal'], vertices=32, rot=(0, s * math.pi / 2, 0), bevel=0.004)
+        torus('Sonar dish machined lip', (s * 0.14, 0.10, 0.587),
+              0.043, 0.007, P['metal'], rot=(0, math.pi / 2, 0))
+        cyl('Dish ear IonCyan receiver', (s * 0.142, 0.10, 0.587), 0.022, 0.012,
+            P['cyan'], vertices=24, rot=(0, math.pi / 2, 0), bevel=0.003)
+
+    # Four amber guards bracket, but never alter, the original auger and coils.
+    ring('Auger collar hazard bumper race', (0, -0.275, 0.24), 0.184, 0.158, 0.026,
+         P['amber'], sides=8, rot=(math.pi / 2, 0, 0))
+    torus('Auger collar bumper Titanium race', (0, -0.275, 0.24),
+          0.184, 0.006, P['metal'], rot=(math.pi / 2, 0, 0))
+    for a in (0, math.pi / 2, math.pi, 3 * math.pi / 2):
+        x, z = 0.168 * math.cos(a), 0.24 + 0.168 * math.sin(a)
+        box('Beveled SolarAmber auger hazard guard', (x, -0.275, z),
+            (0.052, 0.042, 0.032), P['amber'], 0.006, rot=(0, a, 0))
+
+    # Recessed side-pod panels and eight individually beveled cooling louvers.
+    for s in (-1, 1):
+        box('Graphite cooling-louver recessed panel', (s * 0.340, 0.07, 0.35),
+            (0.014, 0.20, 0.17), P['dark'], 0.005)
+        for z in (0.295, 0.335, 0.375, 0.415):
+            box('Sculpted Graphite cooling louver', (s * 0.350, 0.07, z),
+                (0.014, 0.16, 0.012), P['dark'], 0.003, rot=(0, s * 0.20, 0))
     common_greebles(0.27, -0.165, 0.43, 5)
 
 
@@ -1530,6 +1577,39 @@ def build_energy_gate():
         for z in (0.25, 0.68):
             sphere('Capacitor node', (x, -0.15, z), (0.044, 0.026, 0.044), P['cyan'])
         cone('Emitter crown', (x, 0, 0.83), 0.10, 0.06, 0.12, P['dark'], vertices=8)
+
+        # Recessed plasma nodes terminate exactly on the original opening faces.
+        for z in (0.30, 0.58):
+            ring('Recessed inner-pylon emitter socket', (x - s * 0.083, 0, z),
+                 0.048, 0.032, 0.014, P['dark'], sides=12,
+                 rot=(0, math.pi / 2, 0))
+            cyl('Recessed IonCyan plasma-field emitter', (x - s * 0.0855, 0, z),
+                0.031, 0.009, P['cyan'], vertices=24,
+                rot=(0, math.pi / 2, 0), bevel=0.002)
+            for a in (0, math.pi / 2, math.pi, 3 * math.pi / 2):
+                cyl('Emitter socket Titanium fastener',
+                    (x - s * 0.086, 0.039 * math.cos(a), z + 0.039 * math.sin(a)),
+                    0.005, 0.006, P['metal'], vertices=8,
+                    rot=(0, math.pi / 2, 0), bevel=0.001)
+
+        # Layered armor fins remain inside the rear-brace width envelope.
+        for z in (0.25, 0.37, 0.49, 0.61):
+            box('Sculpted Titanium transformer fin', (s * 0.385, 0.055, z),
+                (0.026, 0.082, 0.10), P['metal'], 0.005,
+                rot=(0.12 * s, 0, 0))
+            for y in (0.014, 0.096):
+                box('Transformer fin machined edge rail', (s * 0.392, y, z),
+                    (0.018, 0.012, 0.11), P['metal'], 0.003)
+
+        cyl('Pylon crown beacon socket', (x, 0.02, 0.955), 0.040, 0.04,
+            P['metal'], vertices=24, bevel=0.005)
+        torus('Beacon crown Titanium seal', (x, 0.02, 0.98),
+              0.034, 0.006, P['metal'])
+        cyl('SolarAmber overhead status beacon', (x, 0.02, 0.9775), 0.028, 0.045,
+            P['amber'], vertices=24, bevel=0.004)
+        for y in (-0.105, 0.105):
+            cyl('Heavy beveled Graphite floor anchor bolt', (x, y, 0.1775),
+                0.034, 0.035, P['dark'], vertices=6, bevel=0.004)
     box('Upper capacitor bridge', (0, 0.01, 0.91), (0.48, 0.17, 0.12),
         P['metal'], 0.022)
     box('Bridge graphite inset', (0, -0.083, 0.91), (0.30, 0.025, 0.055),
