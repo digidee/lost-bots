@@ -630,6 +630,14 @@ mod cli_tests {
         assert!(help.contains("--bench"));
         assert!(help.contains("LOST_BOTS_SUPERSAMPLE"));
     }
+
+    #[test]
+    fn readme_is_ascii_and_documents_centennial_counts() {
+        let readme = include_str!("../README.md");
+        assert!(readme.is_ascii());
+        assert!(readme.contains("23"));
+        assert!(readme.contains("500"));
+    }
 }
 
 #[cfg(test)]

@@ -154,3 +154,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 97 adds the Cryo Glacial Prism hero landmark with counter-orbiting aurora-ice shards and a fog-gated cryo-violet point light.
 - Milestone 98 adds Volcanic obsidian gloss, animated lava heat-convection reflection ripples, and theme-gated raytraced thermal ember sky glow with unit coverage.
 - Milestone 99 adds Arid quartz sheen and grazing solar mirage shimmer plus animated Oceanic lagoon caustic reflections with unit coverage.
+- Milestone 100 synchronizes and verifies the centennial documentation: 23 hero GLBs (298,516 vertices / 509,184 triangles), all five biome landmarks, complete biome-tailored raytracing and VFX, the verified 500-planet benchmark, and strict-ASCII README coverage.
