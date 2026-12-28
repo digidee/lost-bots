@@ -39,6 +39,13 @@ pub fn sun_direction(mode: SunMode, time_secs: f32) -> Vec3 {
     }
 }
 
+pub fn moon_position(time: f32) -> Vec3 {
+    let angle = time * 0.025 - 172.0f32.to_radians();
+    let orbit = Vec3::new(angle.cos(), 0.0, angle.sin());
+    let tilt = glam::Quat::from_axis_angle(Vec3::X, 10.0f32.to_radians());
+    (tilt * orbit) * 174.0
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct Uniforms {
@@ -454,6 +461,22 @@ impl Renderer {
                 pass.set_index_buffer(self.globe_ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.globe_icount, 0, 0..1);
             }
+            if sim.level.world.cutaway_mode != CutawayMode::CoreXRay {
+                let moon_position = moon_position(sim.tick as f32 / 4.0);
+                let moon = HaloUniforms {
+                    view_proj: cam.view_proj(aspect),
+                    center: [moon_position.x, moon_position.y, moon_position.z, 11.5],
+                    sun_dir: [sun.x, sun.y, sun.z, 1.0],
+                    params: [1.0, night, sim.tick as f32 / 4.0, theme],
+                    cam_pos: [eye.x, eye.y, eye.z, 1.0],
+                };
+                self.queue.write_buffer(&self.pipes.moon_ub, 0, cast_slice(&[moon]));
+                pass.set_pipeline(&self.pipes.moon_pipeline);
+                pass.set_bind_group(0, &self.pipes.moon_bg, &[]);
+                pass.set_vertex_buffer(0, self.globe_vbuf.slice(..));
+                pass.set_index_buffer(self.globe_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.globe_icount, 0, 0..1);
+            }
             if !cutaway {
                 let rings = HaloUniforms {
                     view_proj: cam.view_proj(aspect),
@@ -539,6 +562,29 @@ mod tests {
         let b = sun_direction(SunMode::Orbit, 1.1);
         assert!((a - b).length() < 0.01);
         assert!(a.dot(b) < 0.99999);
+    }
+
+    #[test]
+    fn moon_orbit_is_clear_continuous_and_pipeline_submits() {
+        for time in [0.0, 0.01, 1.0, 25.0, 100.0] {
+            assert!(moon_position(time).length() > 155.0);
+        }
+        assert!((moon_position(1.0) - moon_position(1.01)).length() < 0.05);
+
+        let gpu = Gpu::headless();
+        let mut renderer = Renderer::new(&gpu);
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let mut camera = camera::OrbitCamera::default();
+        camera.dist = camera::PRESET_GLOBE;
+        let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("moon-smoke-target"), dimension: wgpu::TextureDimension::D2,
+            size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, format: wgpu::TextureFormat::Bgra8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        renderer.render(&mut sim, &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     }
 
     #[test]

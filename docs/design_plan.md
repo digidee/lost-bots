@@ -109,3 +109,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 52 adds skill-aware multi-policy Pareto refinement and a conservative FAST early exit, reducing `--bench 12 2` average skills from 4.17 to 4.00 while preserving 24/24 wins, 100.00% zero-casualty survival, and fast solve latency.
 - Milestone 53 adds all five biome-matched distance haze palettes with golden-hour blending and subtle deterministic cyan-white shooting-star streaks restricted to the cosmic night sky.
 - Milestone 54 resets temporal raytracing history on planet, seed, retry, lighting, and cutaway transitions, and adds a smooth strictly-ASCII EMA FPS readout to the bottom helper bar.
+- Milestone 55 adds a biome-tinted procedural companion moon with crisp crater and mare detail, lowering its initial elevation so both orbital globe QA views keep the entire moon below the top HUD bar.

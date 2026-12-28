@@ -33,6 +33,10 @@ pub struct ScenePipelines {
     pub ring: wgpu::RenderPipeline,
     pub ring_bg: wgpu::BindGroup,
     pub ring_uniform_buf: wgpu::Buffer,
+    // ---- Opaque cratered companion moon ----
+    pub moon_pipeline: wgpu::RenderPipeline,
+    pub moon_bg: wgpu::BindGroup,
+    pub moon_ub: wgpu::Buffer,
     // ---- Solid fog backing and cutaway interior ----
     pub fog_shell: wgpu::RenderPipeline,
     pub cutaway_interior: wgpu::RenderPipeline,
@@ -541,6 +545,67 @@ pub fn create(
         cache: None,
     });
 
+    // Opaque companion moon on the same UV sphere as the atmosphere shells.
+    let moon_src = device.create_shader_module(wgpu::include_wgsl!("../shaders/moon.wgsl"));
+    let moon_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("moon-bgl"),
+        entries: &[uniform_entry(0)],
+    });
+    let moon_ub = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("moon-uniforms"),
+        size: std::mem::size_of::<crate::render::HaloUniforms>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let moon_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("moon-bg"),
+        layout: &moon_bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: moon_ub.as_entire_binding(),
+        }],
+    });
+    let moon_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("cratered-companion-moon"),
+        layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&moon_bgl)],
+            immediate_size: 0,
+        })),
+        vertex: wgpu::VertexState {
+            module: &moon_src,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(globe_vertex_layout.clone())],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: Some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: depth_fmt,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &moon_src,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+
     let fog_shell_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("fog-shell-bgl"),
         entries: &[
@@ -697,6 +762,9 @@ pub fn create(
         ring,
         ring_bg,
         ring_uniform_buf,
+        moon_pipeline,
+        moon_bg,
+        moon_ub,
         fog_shell,
         cutaway_interior,
         planet_backing_bg,
