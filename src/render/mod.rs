@@ -1150,6 +1150,22 @@ mod tests {
     }
 
     #[test]
+    fn volcanic_sky_glow_and_glass_reflections_are_gated_wired_and_compile() {
+        let shader = include_str!("../shaders/raytrace.wgsl");
+        assert!(shader.contains("fn sample_volcanic_sky_glow(n: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>, theme: f32, time: f32)"));
+        assert!(shader.contains("theme <= 2.5 || theme >= 3.5"));
+        assert!(shader.contains("sample_volcanic_sky_glow(n, ray, sun, ru.temporal.z, ru.params.z)"));
+        assert!(shader.contains("ru.temporal.z > 2.5 && ru.temporal.z < 3.5 && mat_class <= 0.20 && is_entity < 0.2"));
+        assert!(shader.contains("vec3<f32>(0.78, 0.56, 0.44)"));
+        assert!(shader.contains("mat_class >= 0.85 && is_entity < 0.2"));
+        assert!(shader.contains("(t1 * heat_a + t2 * heat_b) * 0.022"));
+        assert!(shader.contains("clamp(reflection, vec3<f32>(0.0), vec3<f32>(0.55))"));
+
+        let gpu = Gpu::headless();
+        let _renderer = Renderer::new(&gpu);
+    }
+
+    #[test]
     fn raytrace_contact_shadows_submit_in_day_and_sunset() {
         let shader = include_str!("../shaders/raytrace.wgsl");
         assert!(shader.contains("diffuse_gi"));
