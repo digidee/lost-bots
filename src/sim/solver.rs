@@ -102,7 +102,11 @@ impl AutoSolver {
             ),
         ];
         let mut candidates: Vec<Candidate> = Vec::new();
+        let mut prune_safe = false;
         for (policy_name, weights) in policies {
+            if policy_name == "SAFE" && prune_safe {
+                continue;
+            }
             let (route, actions) = match plan_with_weights(level, start, weights) {
                 (Some(route), actions) => (Some(route), actions),
                 _ => plan_underground(level, start, weights),
@@ -120,14 +124,17 @@ impl AutoSolver {
                 let casualties = evaluation.0.bots.iter().filter(|bot| {
                     matches!(bot.state, BotState::Splatted | BotState::LostToHazard)
                 }).count();
-                if evaluation.0.status == crate::sim::GameStatus::Won
-                    && casualties == 0
-                    && evaluation.1 <= 2
-                    && evaluation.0.time_left_ticks() * 100 > level.time_limit_ticks * 75
-                {
-                    let mut solver = Self::from_plan(route, actions, "FAST");
-                    solver.status = "AUTO[FAST]: ROUTE READY".to_string();
-                    return solver;
+                let won_without_casualties = evaluation.0.status == crate::sim::GameStatus::Won
+                    && casualties == 0;
+                if won_without_casualties {
+                    prune_safe = !route.iter().any(|(tile, _, _)| level.traps.contains_key(tile));
+                    if evaluation.1 <= 2
+                        && evaluation.0.time_left_ticks() * 100 > level.time_limit_ticks * 75
+                    {
+                        let mut solver = Self::from_plan(route, actions, "FAST");
+                        solver.status = "AUTO[FAST]: ROUTE READY".to_string();
+                        return solver;
+                    }
                 }
             }
             candidates.push((policy_name, route, actions, evaluation));

@@ -114,3 +114,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 57 adds a smooth `[G]` globe/surface distance glide with saved surface zoom, immediate manual-zoom takeover, HUD hinting, and unit coverage.
 - Milestone 58 adds bounded one-bounce sunlit diffuse global illumination with HDR color bleeding from adjacent terrain into temporal raytracing.
 - Milestone 59 completes the final hero detail pass for the Bridge Deck, Tunnel Arch, Ramp Wedge, and Holo Arrow with tension bracing, portal conduits and crown lamps, stepped traction treads and lit curbs, plus a layered energy-core chevron with swept fins and beacon tip; the regenerated 20-model library totals 226,170 vertices / 382,148 triangles.
+- Milestone 60 adds trap-gated `SAFE` policy pruning to `AutoSolver` while retaining `THRIFTY` skill optimization, and the 12th headless visual QA view `dusk_globe` for Planet #2, seed 42, in sunset lighting.
