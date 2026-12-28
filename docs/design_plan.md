@@ -146,3 +146,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 89 adds IGN-jittered entity contact shadow taps gated by sun-horizon visibility, removing night-hemisphere contact shadows and avoiding unnecessary GPU work.
 - Milestone 90 adds a verified player and developer `README.md` covering the engine, visuals, assets, optimal AI, audio, CLI, visual QA, model regeneration, and exact controls; the 250-run benchmark remains 250/250 wins with zero casualties.
 - Milestone 91 adds two pulsing cyan idle ion-engine wisps to the revealed running Starship and three deterministic amber-cyan sparks around the active Drop Pod hatch, with reveal, deployment-state, animation, and clean liftoff/final-deployment gating.
+- Milestone 92 adds a cyan-to-amber plasma exhaust plume and expanding cyan launchpad shockwave ring to the Starship victory liftoff, with reveal, gating, geometry, and animation unit coverage.

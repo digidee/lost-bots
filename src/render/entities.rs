@@ -214,6 +214,53 @@ fn ship_idle_ion_wisps(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EI
     }).collect()
 }
 
+fn ship_liftoff_plume(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    if sim.status != GameStatus::Won || !sim.level.revealed.contains(&sim.level.ship_tile) {
+        return Vec::new();
+    }
+    let t = frame_alpha.clamp(0.0, 1.0);
+    if t <= 0.01 { return Vec::new(); }
+    let up = sim.level.ship_tile.normal();
+    let base = surface_pos_for(sim.level.ship_tile, world.height(sim.level.ship_tile));
+    let launch_height = 12.0 * t;
+    let tangent_frame = frame_at(base, up, sim.level.ship_tile, (1, 0), 0.0, 1.0);
+    (0..8).map(|i| {
+        let frac = (i as f32 + 0.5) / 8.0;
+        let height = (launch_height * (1.0 - frac * 0.88)).max(0.15);
+        let wobble = i as f32 * 1.9 + t * 14.0;
+        let offset = Vec3::new(wobble.sin() * 0.08 * frac, height, wobble.cos() * 0.08 * frac);
+        let radius = 0.10 + 0.14 * frac;
+        let blend = ((frac - 0.45) / 0.55).clamp(0.0, 1.0);
+        let cyan = [0.45, 0.96, 1.0];
+        let amber = [1.0, 0.68, 0.18];
+        let color = [
+            cyan[0] * (1.0 - blend) + amber[0] * blend,
+            cyan[1] * (1.0 - blend) + amber[1] * blend,
+            cyan[2] * (1.0 - blend) + amber[2] * blend,
+        ];
+        cube(tangent_frame * Mat4::from_translation(offset)
+            * Mat4::from_scale(Vec3::new(radius, 0.22 + 0.12 * t, radius)), color, 3.6 - 1.6 * frac)
+    }).collect()
+}
+
+fn ship_liftoff_shockwave(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    if sim.status != GameStatus::Won || !sim.level.revealed.contains(&sim.level.ship_tile) {
+        return Vec::new();
+    }
+    let t = frame_alpha.clamp(0.0, 1.0);
+    let up = sim.level.ship_tile.normal();
+    let base = surface_pos_for(sim.level.ship_tile, world.height(sim.level.ship_tile));
+    let tangent_frame = frame_at(base, up, sim.level.ship_tile, (1, 0), 0.08, 1.0);
+    let radius = 0.75 + t * 2.4;
+    (0..16).map(|i| {
+        let angle = i as f32 / 16.0 * std::f32::consts::TAU;
+        let matrix = tangent_frame * Mat4::from_rotation_y(angle)
+            * Mat4::from_translation(Vec3::new(radius, 0.0, 0.0))
+            * Mat4::from_scale(Vec3::new(0.20 + 0.12 * t, 0.04, 0.11));
+        cube(matrix, [0.35, 0.92, 1.0], (2.8 * (1.0 - 0.55 * t)).max(0.8))
+    }).collect()
+}
+
 pub fn victory_fireworks(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
     if sim.status != GameStatus::Won || !sim.level.revealed.contains(&sim.level.ship_tile) {
         return Vec::new();
@@ -739,6 +786,8 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
     out.cubes.extend(skill_preview_markers(world, sim, skill_preview, super::render_time(sim.tick, frame_alpha)));
     out.cubes.extend(ambient_particles(sim, frame_alpha, sun));
     out.cubes.extend(victory_fireworks(world, sim, frame_alpha));
+    out.cubes.extend(ship_liftoff_plume(world, sim, frame_alpha));
+    out.cubes.extend(ship_liftoff_shockwave(world, sim, frame_alpha));
     let revealed = |tile| sim.level.revealed.contains(&tile);
     out.model_glow(ModelId::DropPod, frame(world, sim.level.pod_tile, sim.level.initial_direction, 0.0, 1.0), [1.0, 0.75, 0.35], 0.6);
     out.cubes.extend(drop_pod_deploy_pulse(world, sim, frame_alpha));
@@ -1211,6 +1260,54 @@ mod tests {
         assert!(ship_launch_offset(base, true, 0.5).length() > 4.0);
         assert!(ship_launch_offset(base, true, 1.0).length() >= 12.0);
         assert!(ship_launch_offset(base, true, 4.0).length() <= 12.0);
+    }
+
+    #[test]
+    fn victory_liftoff_plume_is_revealed_bounded_and_wired_into_the_scene() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        sim.level.revealed.clear();
+        assert!(ship_liftoff_plume(&sim.level.world, &sim, 0.25).is_empty());
+        sim.level.revealed.insert(sim.level.ship_tile);
+        assert!(ship_liftoff_plume(&sim.level.world, &sim, 0.25).is_empty());
+        sim.status = GameStatus::Won;
+        assert!(ship_liftoff_plume(&sim.level.world, &sim, 0.01).is_empty());
+        let plume = ship_liftoff_plume(&sim.level.world, &sim, 0.25);
+        assert_eq!(plume.len(), 8);
+        let base = surface_pos_for(sim.level.ship_tile, sim.level.world.height(sim.level.ship_tile));
+        let up = sim.level.ship_tile.normal();
+        assert!(plume.iter().all(|node| {
+            let height = (node.model.w_axis.truncate() - base).dot(up);
+            (0.15..3.0).contains(&height)
+        }));
+        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert!(plume.iter().all(|node| scene.cubes.contains(node)));
+        sim.level.revealed.remove(&sim.level.ship_tile);
+        assert!(ship_liftoff_plume(&sim.level.world, &sim, 0.25).is_empty());
+    }
+
+    #[test]
+    fn victory_liftoff_shockwave_expands_and_is_wired_into_the_scene() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        sim.level.revealed.clear();
+        assert!(ship_liftoff_shockwave(&sim.level.world, &sim, 0.25).is_empty());
+        sim.level.revealed.insert(sim.level.ship_tile);
+        assert!(ship_liftoff_shockwave(&sim.level.world, &sim, 0.25).is_empty());
+        sim.status = GameStatus::Won;
+        let early = ship_liftoff_shockwave(&sim.level.world, &sim, 0.25);
+        let late = ship_liftoff_shockwave(&sim.level.world, &sim, 0.75);
+        assert_eq!(early.len(), 16);
+        assert_eq!(late.len(), 16);
+        let base = surface_pos_for(sim.level.ship_tile, sim.level.world.height(sim.level.ship_tile))
+            + sim.level.ship_tile.normal() * 0.08;
+        let radius = |ring: &[EInst]| ring.iter()
+            .map(|segment| (segment.model.w_axis.truncate() - base).length())
+            .sum::<f32>() / ring.len() as f32;
+        assert!((radius(&early) - 1.35).abs() < 1e-4);
+        assert!(radius(&late) > radius(&early));
+        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert!(early.iter().all(|segment| scene.cubes.contains(segment)));
+        sim.level.revealed.remove(&sim.level.ship_tile);
+        assert!(ship_liftoff_shockwave(&sim.level.world, &sim, 0.25).is_empty());
     }
 
     #[test]
