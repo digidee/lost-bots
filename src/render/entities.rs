@@ -233,12 +233,28 @@ fn skill_active_accents(world: &World, bot: &Bot, tick: u32, frame_alpha: f32) -
     let excavator = [SkillKind::Basher, SkillKind::Digger, SkillKind::Miner]
         .into_iter()
         .any(|skill| bot.skills.contains(&skill));
-    if !builder && !excavator {
+    let climber = bot.state == BotState::Marching && bot.skills.contains(&SkillKind::Climber);
+    let floater = bot.state == BotState::Falling && bot.skills.contains(&SkillKind::Floater);
+    if !builder && !excavator && !climber && !floater {
         return Vec::new();
     }
     let position = bot_position(world, bot, frame_alpha);
     let base = frame_at(position, position.normalize(), bot.tile, bot.direction, 0.0, 1.0);
     let time = tick as f32 + frame_alpha;
+    if climber || floater {
+        return (0..2).map(|i| {
+            let seed = bot.id as f32 * 0.618_034 + i as f32 * 0.37;
+            let flicker = 0.5 + 0.5 * (time * 8.0 + seed).sin();
+            let (offset, scale, color, glow) = if climber {
+                (Vec3::new((i as f32 - 0.5) * 0.12, 0.22 + i as f32 * 0.10, 0.34),
+                    Vec3::new(0.028, 0.018, 0.065 + flicker * 0.02), [0.52, 0.78, 1.0], 1.8 + flicker)
+            } else {
+                (Vec3::new((i as f32 - 0.5) * 0.26, -0.16 - i as f32 * 0.08 - flicker * 0.04, 0.0),
+                    Vec3::splat(0.025 + flicker * 0.01), [0.24, 0.94, 1.0], 2.0 + flicker)
+            };
+            cube(base * Mat4::from_translation(offset) * Mat4::from_scale(scale), color, glow)
+        }).collect();
+    }
     let color = if builder { [0.15, 0.85, 1.0] } else { [1.0, 0.62, 0.12] };
     (0..2).map(|i| {
         let seed = bot.id as f32 * 0.618_034 + i as f32 * 0.37;
@@ -487,19 +503,27 @@ pub fn drop_pod_hatch_sparks(world: &World, sim: &GameSim, frame_alpha: f32) -> 
     }).collect()
 }
 
-fn boarding_beam(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
-    if sim.saved == 0 || !sim.level.revealed.contains(&sim.level.ship_tile) {
+fn ship_boarding_beam(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    if sim.status != GameStatus::Running
+        || sim.saved == 0
+        || !sim.level.revealed.contains(&sim.level.ship_tile)
+    {
         return Vec::new();
     }
-    let time = sim.tick as f32 + frame_alpha;
+    let time = super::render_time(sim.tick, frame_alpha);
     let base = frame(world, sim.level.ship_tile, (1, 0), 0.0, 1.0);
-    (0..8).map(|i| {
-        let phase = (i as f32 / 8.0 + time * 0.07).fract();
-        let angle = i as f32 / 8.0 * std::f32::consts::TAU + time * 0.45;
-        let offset = Vec3::new(0.32 * angle.cos(), 0.15 + phase * 1.4, 0.32 * angle.sin());
-        let color = if i % 2 == 0 { [0.15, 0.9, 1.0] } else { [1.0, 0.78, 0.12] };
-        cube(base * Mat4::from_translation(offset) * Mat4::from_scale(Vec3::splat(0.05 + phase * 0.025)),
-            color, 2.2 + 1.2 * (phase * std::f32::consts::PI).sin())
+    (0..3).flat_map(|ring| {
+        let phase = (time * 0.9 + ring as f32 / 3.0).fract();
+        let y = 0.08 + phase * 0.62;
+        let radius = 0.42 - phase * 0.14;
+        let emissive = 2.8 * (1.0 - phase * 0.55);
+        (0..4).map(move |seg| {
+            let angle = seg as f32 * std::f32::consts::FRAC_PI_2 + time * 1.2 + ring as f32 * 0.5;
+            cube(base * Mat4::from_rotation_y(angle)
+                * Mat4::from_translation(Vec3::new(radius, y, 0.0))
+                * Mat4::from_scale(Vec3::new(0.16, 0.024, 0.045)),
+                [0.22, 0.98, 0.62], emissive)
+        })
     }).collect()
 }
 
@@ -926,7 +950,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
             sim.status == GameStatus::Won, frame_alpha);
         out.model(ModelId::Spaceship, Mat4::from_translation(launch)
             * frame(world, sim.level.ship_tile, (1, 0), 0.0, 1.0), [0.8, 0.9, 1.0]);
-        out.cubes.extend(boarding_beam(world, sim, frame_alpha));
+        out.cubes.extend(ship_boarding_beam(world, sim, frame_alpha));
         out.cubes.extend(ship_idle_ion_wisps(world, sim, frame_alpha));
         if sim.status == GameStatus::Won {
             let ship_base = frame(world, sim.level.ship_tile, (1, 0), 0.0, 1.0);
@@ -976,7 +1000,10 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
             let phase = ((sim.tick as f32 + frame_alpha) * 0.75) % 1.0;
             out.cubes.extend(skill_particles(world, bot, frame_alpha, phase));
         }
-        if bot.state == BotState::Marching && revealed(bot.tile) {
+        if revealed(bot.tile)
+            && (bot.state == BotState::Marching
+                || bot.state == BotState::Falling && bot.skills.contains(&SkillKind::Floater))
+        {
             out.cubes.extend(skill_active_accents(world, bot, sim.tick, frame_alpha));
         }
         if bot.id == selected_id {
@@ -1322,6 +1349,86 @@ mod tests {
         sim.bots[0].state = BotState::Falling;
         let falling = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(falling.cubes.iter().all(|spark| !builder.contains(spark)));
+    }
+
+    #[test]
+    fn ship_boarding_beam_is_gated_animated_and_wired_into_scene() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        sim.bots.clear();
+        sim.saved = 1;
+        sim.level.revealed.clear();
+        assert!(ship_boarding_beam(&sim.level.world, &sim, 0.25).is_empty());
+        sim.level.revealed.insert(sim.level.ship_tile);
+        let first = ship_boarding_beam(&sim.level.world, &sim, 0.25);
+        assert_eq!(first.len(), 12);
+        assert_eq!(first, ship_boarding_beam(&sim.level.world, &sim, 0.25));
+        assert!(first.iter().all(|segment| segment.color[..3] == [0.22, 0.98, 0.62]));
+        let time = crate::render::render_time(sim.tick, 0.25);
+        let base = frame(&sim.level.world, sim.level.ship_tile, (1, 0), 0.0, 1.0);
+        for (index, segment) in first.iter().enumerate() {
+            let ring = index / 4;
+            let seg = index % 4;
+            let phase = (time * 0.9 + ring as f32 / 3.0).fract();
+            let angle = seg as f32 * std::f32::consts::FRAC_PI_2 + time * 1.2 + ring as f32 * 0.5;
+            let expected = cube(base * Mat4::from_rotation_y(angle)
+                * Mat4::from_translation(Vec3::new(0.42 - phase * 0.14, 0.08 + phase * 0.62, 0.0))
+                * Mat4::from_scale(Vec3::new(0.16, 0.024, 0.045)),
+                [0.22, 0.98, 0.62], 2.8 * (1.0 - phase * 0.55));
+            assert_eq!(*segment, expected);
+        }
+        assert!(first.iter().zip(ship_boarding_beam(&sim.level.world, &sim, 0.75))
+            .all(|(a, b)| a.model != b.model && a.color[3] != b.color[3]));
+        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert!(first.iter().all(|segment| scene.cubes.contains(segment)));
+        sim.saved = 0;
+        assert!(ship_boarding_beam(&sim.level.world, &sim, 0.25).is_empty());
+        sim.saved = 1;
+        for status in [GameStatus::Won, GameStatus::Lost] {
+            sim.status = status;
+            assert!(ship_boarding_beam(&sim.level.world, &sim, 0.25).is_empty());
+        }
+        sim.status = GameStatus::Running;
+        sim.level.revealed.remove(&sim.level.ship_tile);
+        assert!(ship_boarding_beam(&sim.level.world, &sim, 0.25).is_empty());
+    }
+
+    #[test]
+    fn climber_and_floater_active_accents_match_their_states() {
+        let world = World::new(1);
+        let tile = TileCoord::new(Face::PosY, 20, 20);
+        let mut bot = Bot::new(0, tile, (1, 0), 7);
+        bot.skills.insert(SkillKind::Climber);
+        let sparks = skill_active_accents(&world, &bot, 0, 0.25);
+        assert_eq!(sparks.len(), 2);
+        assert_eq!(sparks, skill_active_accents(&world, &bot, 0, 0.25));
+        assert!(sparks.iter().all(|spark| spark.color[..3] == [0.52, 0.78, 1.0]));
+        let base = frame_at(bot_position(&world, &bot, 0.25), tile.normal(), tile, bot.direction, 0.0, 1.0);
+        for (i, spark) in sparks.iter().enumerate() {
+            let local = (base.inverse() * spark.model).w_axis.truncate();
+            assert!((local.y - (0.22 + i as f32 * 0.10)).abs() < 1e-4);
+            assert!((local.z - 0.34).abs() < 1e-4);
+        }
+        bot.state = BotState::Falling;
+        assert!(skill_active_accents(&world, &bot, 0, 0.25).is_empty());
+
+        bot.skills.clear();
+        bot.skills.insert(SkillKind::Floater);
+        let motes = skill_active_accents(&world, &bot, 0, 0.25);
+        assert_eq!(motes.len(), 2);
+        assert!(motes.iter().all(|mote| mote.color[..3] == [0.24, 0.94, 1.0]));
+        let base = frame_at(bot_position(&world, &bot, 0.25), tile.normal(), tile, bot.direction, 0.0, 1.0);
+        for mote in motes {
+            assert!((base.inverse() * mote.model).w_axis.truncate().y < 0.0);
+        }
+
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        sim.bots = vec![bot];
+        sim.level.revealed.clear();
+        let hidden = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert!(hidden.cubes.iter().all(|cube| cube.color[..3] != [0.24, 0.94, 1.0]));
+        sim.level.revealed.insert(tile);
+        let visible = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert_eq!(visible.cubes.iter().filter(|cube| cube.color[..3] == [0.24, 0.94, 1.0]).count(), 2);
     }
 
     #[test]
