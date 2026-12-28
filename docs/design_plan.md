@@ -178,3 +178,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 121 adds the 27th hero Drop-Pod Orbital Impact Anchor Pad with grounded landing collar, perimeter beacons, and tie-down clamps; the 27-model library totals 434,466 vertices / 725,712 triangles.
 - Milestone 122 adds sun-independent, bounded HDR emissive GI bounce from the existing six-tap hemisphere samples, with shader and headless pipeline coverage.
 - Milestone 123 remasters Deep Miner (32,921 vertices / 58,076 triangles) and Energy Gate (35,497 vertices / 62,860 triangles) hero GLBs, bringing the 27/27 library to 465,756 vertices / 780,400 triangles.
+- Milestone 124 adds nine animated space-mode orbital satellite aft ion-thruster plasma trails with per-orbit cyan and amber-cyan colors.
