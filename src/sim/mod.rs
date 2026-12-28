@@ -1714,20 +1714,20 @@ mod tests {
         expected.sort_by_key(|tile| tile.index());
         assert_eq!(built, expected);
 
-        let mut g = sim();
+        let g = sim();
         assert_eq!(preview_skill_tiles(&g, 0, SkillKind::Basher), {
             let mut tiles = vec![TileCoord::new(Face::PosY, 20, 20)];
             tiles.extend(forward(5));
             tiles
         });
 
-        let mut g = sim();
+        let g = sim();
         assert_eq!(preview_skill_tiles(&g, 0, SkillKind::Digger), vec![TileCoord::new(Face::PosY, 20, 20)]);
 
-        let mut g = sim();
+        let g = sim();
         assert_eq!(preview_skill_tiles(&g, 0, SkillKind::Miner), forward(3));
 
-        let mut g = sim();
+        let g = sim();
         let bomber = preview_skill_tiles(&g, 0, SkillKind::Bomber);
         assert_eq!(bomber.len(), 5);
         assert!(bomber.contains(&TileCoord::new(Face::PosY, 20, 20)));

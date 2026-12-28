@@ -358,11 +358,11 @@ mod tests {
 
         let star_chart: Vec<StarChartEntry> = (1..=12).map(|planet| StarChartEntry {
             planet,
-            theme_name: crate::voxel::PlanetTheme::ALL[((planet - 1) % crate::voxel::PlanetTheme::ALL.len()) as usize].name(),
+            theme_name: crate::voxel::PlanetTheme::ALL[(planet - 1) as usize % crate::voxel::PlanetTheme::ALL.len()].name(),
             difficulty: crate::sim::Level::difficulty(planet),
             stars: ((planet % 4) as u8).min(3),
             zero_casualty: planet % 2 == 0,
-            best_skills: Some(2 + (planet % 5) as u32),
+            best_skills: Some(2 + planet % 5),
             par_skills: crate::sim::planet_par_skills(planet),
         }).collect();
         assert_eq!(star_chart.len(), 12);
@@ -373,7 +373,7 @@ mod tests {
         let ctx = egui::Context::default();
         // Render smoke test: the modal must draw without panicking.
         let _actions = ctx.run_ui(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| draw(ui, &sim, &mut hud))
+            egui::CentralPanel::default().show(ctx, |ui| draw(ui, &sim, &mut hud));
         });
         // Badge formatting is strictly ASCII and bounded by par.
         for entry in &hud.star_chart {

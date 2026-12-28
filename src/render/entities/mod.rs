@@ -145,6 +145,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
     out.cubes.extend(skill_preview_markers(world, sim, skill_preview, super::render_time(sim.tick, frame_alpha)));
     out.cubes.extend(skill_blueprint_markers(world, sim, blueprint, super::render_time(sim.tick, frame_alpha)));
     out.cubes.extend(ambient_particles(sim, frame_alpha, sun));
+    out.cubes.extend(biome_weather_particles(world, sim, frame_alpha));
     out.cubes.extend(voxel_event_vfx(world, sim, frame_alpha));
     out.cubes.extend(victory_fireworks(world, sim, frame_alpha));
     out.cubes.extend(ship_liftoff_plume(world, sim, frame_alpha));
@@ -1098,6 +1099,57 @@ mod tests {
             sim.tick = 4;
             assert!(first.iter().zip(ambient_particles(&sim, 0.25, sun)).any(|(a, b)|
                 a.model.w_axis.truncate().distance(b.model.w_axis.truncate()) > 0.001));
+        }
+    }
+
+    #[test]
+    fn biome_weather_particles_are_deterministic_per_theme_and_cutaway_safe() {
+        let expected = [
+            (PlanetTheme::Terran, 34),
+            (PlanetTheme::Archipelago, 28),
+            (PlanetTheme::FrozenAlpine, 32),
+            (PlanetTheme::VolcanicIron, 30),
+            (PlanetTheme::AetherDesert, 24),
+        ];
+        for (planet, (theme, count)) in (1..=5).zip(expected) {
+            let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(planet, 1));
+            assert_eq!(sim.level.world.theme, theme);
+            let first = biome_weather_particles(&sim.level.world, &sim, 0.25);
+            assert_eq!(first.len(), count, "theme {theme:?} particle budget");
+            assert_eq!(first, biome_weather_particles(&sim.level.world, &sim, 0.25));
+            assert!(first.iter().all(|particle| particle.model.is_finite()));
+            match theme {
+                PlanetTheme::Terran => {
+                    assert_eq!(first.iter().filter(|p| p.color[..3] == [0.86, 0.94, 0.38]).count(), 26);
+                    assert_eq!(first.iter().filter(|p| p.color[..3] == [0.62, 0.80, 0.94]).count(), 8);
+                }
+                PlanetTheme::Archipelago => {
+                    assert!(first.iter().all(|p| p.color[..3] == [0.66, 0.95, 1.0]));
+                }
+                PlanetTheme::FrozenAlpine => {
+                    assert!(first.iter().all(|p| p.color[..3] == [0.88, 0.95, 1.0]));
+                }
+                PlanetTheme::VolcanicIron => {
+                    assert_eq!(first.iter().filter(|p| p.color[..3] == [1.0, 0.42, 0.08]).count(), 10);
+                    assert_eq!(first.iter().filter(|p| p.color[..3] == [0.96, 0.62, 0.20]).count(), 20);
+                }
+                PlanetTheme::AetherDesert => {
+                    assert!(first.iter().all(|p| p.color[..3] == [0.93, 0.73, 0.34]));
+                }
+            }
+            sim.tick = 4;
+            assert!(first.iter().zip(biome_weather_particles(&sim.level.world, &sim, 0.25))
+                .any(|(a, b)| a.model != b.model));
+            sim.tick = 0;
+            let scene = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+            assert!(first.iter().all(|particle| scene.cubes.contains(particle)),
+                "theme {theme:?} weather must be wired into build_scene");
+            sim.level.world.cutaway_mode = crate::voxel::CutawayMode::CoreXRay;
+            assert!(biome_weather_particles(&sim.level.world, &sim, 0.25).is_empty());
+            let xray = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+            assert!(first.iter().all(|particle| !xray.cubes.contains(particle)),
+                "theme {theme:?} weather must stay out of X-Ray cutaway views");
+            sim.level.world.cutaway_mode = crate::voxel::CutawayMode::Off;
         }
     }
 

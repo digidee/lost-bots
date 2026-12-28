@@ -472,6 +472,127 @@ pub fn ambient_particles(sim: &GameSim, frame_alpha: f32, sun: Vec3) -> Vec<EIns
             color, if terran || desert { glow } else { glow * fade })
     }).collect()
 }
+pub fn biome_weather_particles(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    if world.cutaway_mode.is_active() {
+        return Vec::new();
+    }
+    let time = sim.tick as f32 + frame_alpha;
+    let anchor = sim.bots.iter().find(|bot| bot.alive())
+        .map(|bot| bot.tile.normal())
+        .unwrap_or_else(|| sim.level.pod_tile.normal());
+    let mut corridor: Vec<TileCoord> = sim.level.revealed.iter().copied()
+        .filter(|tile| tile.normal().dot(anchor) > 0.995)
+        .collect();
+    if corridor.is_empty() {
+        corridor = sim.level.revealed.iter().copied().collect();
+    }
+    corridor.sort_by_key(|tile| tile.index());
+    if corridor.is_empty() {
+        return Vec::new();
+    }
+    let pick = |mote: usize| corridor[(mote * 11) % corridor.len()];
+    let mut out = Vec::new();
+    match world.theme {
+        PlanetTheme::Terran => {
+            for mote in 0..26 {
+                let tile = pick(mote);
+                let a = particle_hash(tile, mote);
+                let b = particle_hash(tile, mote + 31);
+                let c = particle_hash(tile, mote + 67);
+                let flicker = 0.5 + 0.5 * (time * 2.4 + b * std::f32::consts::TAU).sin();
+                let offset = Vec3::new(
+                    (time * (0.22 + a * 0.18) + b * std::f32::consts::TAU).sin() * 0.34,
+                    0.42 + b * 0.40 + (time * 0.9 + c * 6.0).sin() * 0.10,
+                    (time * (0.17 + c * 0.14) + a * std::f32::consts::TAU).cos() * 0.28,
+                );
+                out.push(cube(frame(world, tile, (1, 0), 0.0, 1.0)
+                    * Mat4::from_translation(offset)
+                    * Mat4::from_scale(Vec3::splat(0.026 + 0.012 * flicker)),
+                    [0.86, 0.94, 0.38], 1.0 + flicker * 0.7));
+            }
+            for streak in 0..8 {
+                let tile = pick(streak + 100);
+                let a = particle_hash(tile, streak + 131);
+                let phase = (time * (0.55 + a * 0.30) + a * 3.0).fract();
+                out.push(cube(frame(world, tile, (1, 0), 0.0, 1.0)
+                    * Mat4::from_translation(Vec3::new((a - 0.5) * 0.5, 0.92 - phase * 0.78, 0.0))
+                    * Mat4::from_scale(Vec3::new(0.013, 0.11, 0.013)),
+                    [0.62, 0.80, 0.94], 1.5));
+            }
+        }
+        PlanetTheme::Archipelago => {
+            let coastal: Vec<TileCoord> = corridor.iter().copied()
+                .filter(|tile| crate::sim::CARDINALS.iter().any(|(du, dv)| {
+                    let (next, _) = crate::voxel::step_tile_with_dir(*tile, *du, *dv);
+                    world.is_water(next)
+                }))
+                .collect();
+            let coastal = if coastal.is_empty() { corridor.clone() } else { coastal };
+            for mote in 0..28 {
+                let tile = coastal[(mote * 7) % coastal.len()];
+                let a = particle_hash(tile, mote);
+                let b = particle_hash(tile, mote + 41);
+                let c = particle_hash(tile, mote + 83);
+                let phase = (time * (0.16 + a * 0.10) + b).fract();
+                let shimmer = 0.5 + 0.5 * (time * 5.0 + c * std::f32::consts::TAU).sin();
+                out.push(cube(frame(world, tile, (1, 0), 0.0, 1.0)
+                    * Mat4::from_translation(Vec3::new((phase - 0.5) * 0.9,
+                        0.16 + b * 0.34 + shimmer * 0.05, (c - 0.5) * 0.5))
+                    * Mat4::from_scale(Vec3::splat(0.024 + shimmer * 0.012)),
+                    [0.66, 0.95, 1.0], 1.4 + shimmer));
+            }
+        }
+        PlanetTheme::FrozenAlpine => {
+            for flake in 0..32 {
+                let tile = pick(flake);
+                let a = particle_hash(tile, flake);
+                let b = particle_hash(tile, flake + 29);
+                let c = particle_hash(tile, flake + 61);
+                let phase = (time * (0.10 + a * 0.08) + b).fract();
+                let swirl = (time * 1.6 + c * std::f32::consts::TAU).sin() * 0.16;
+                let glint = 0.5 + 0.5 * (time * 3.0 + b * std::f32::consts::TAU).sin();
+                out.push(cube(frame(world, tile, (1, 0), 0.0, 1.0)
+                    * Mat4::from_translation(Vec3::new((phase - 0.5) * 0.6 + swirl,
+                        0.88 - phase * 0.80, (c - 0.5) * 0.5 + swirl * 0.5))
+                    * Mat4::from_scale(Vec3::splat(0.026 + glint * 0.010)),
+                    [0.88, 0.95, 1.0], 1.8 + glint));
+            }
+        }
+        PlanetTheme::VolcanicIron => {
+            for mote in 0..30 {
+                let tile = pick(mote);
+                let a = particle_hash(tile, mote);
+                let b = particle_hash(tile, mote + 23);
+                let c = particle_hash(tile, mote + 59);
+                let phase = (time * (0.14 + a * 0.12) + b).fract();
+                let ember = mote % 3 == 0;
+                let wobble = (time * 2.2 + c * std::f32::consts::TAU).sin() * (0.10 + phase * 0.10);
+                let offset = Vec3::new((b - 0.5) * 0.4 + wobble, 0.06 + phase * 1.15,
+                    (c - 0.5) * 0.4 + wobble * 0.6);
+                let color = if ember { [1.0, 0.42, 0.08] } else { [0.96, 0.62, 0.20] };
+                let glow = if ember { 2.6 + phase * 1.2 } else { 1.2 + (1.0 - phase) * 0.6 };
+                let scale = if ember { 0.030 } else { 0.055 - phase * 0.018 };
+                out.push(cube(frame(world, tile, (1, 0), 0.0, 1.0)
+                    * Mat4::from_translation(offset) * Mat4::from_scale(Vec3::splat(scale)),
+                    color, glow));
+            }
+        }
+        PlanetTheme::AetherDesert => {
+            for gust in 0..24 {
+                let tile = pick(gust);
+                let a = particle_hash(tile, gust);
+                let b = particle_hash(tile, gust + 17);
+                let phase = (time * (0.30 + a * 0.22) + b).fract();
+                out.push(cube(frame(world, tile, (1, 0), 0.0, 1.0)
+                    * Mat4::from_translation(Vec3::new((phase - 0.5) * 1.5,
+                        0.05 + b * 0.14, (a - 0.5) * 0.30))
+                    * Mat4::from_scale(Vec3::new(0.20 + a * 0.10, 0.016, 0.030)),
+                    [0.93, 0.73, 0.34], 1.3 + b * 0.5));
+            }
+        }
+    }
+    out
+}
 pub fn bot_footstep_wake(world: &World, bot: &Bot, frame_alpha: f32) -> Option<EInst> {
     if bot.state != BotState::Marching
         || bot.prev_tile == bot.tile

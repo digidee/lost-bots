@@ -474,7 +474,7 @@ impl State {
         }
         let size = self.window.inner_size();
         if size.width == 0 || size.height == 0 { return; }
-        let scale = self.window.scale_factor() as f64;
+        let scale = self.window.scale_factor();
         let px = self.last_cursor_pos.x as f64 * scale;
         let py = self.last_cursor_pos.y as f64 * scale;
         let aspect = size.width as f32 / size.height as f32;
@@ -694,7 +694,7 @@ impl ApplicationHandler for State {
                     // Theme mirrors voxel::gen::generate_level's planet->biome mapping.
                     self.hud.star_chart = (1..=12).map(|planet| {
                         let best = self.progress.best(planet);
-                        StarChartEntry { planet, theme_name: voxel::PlanetTheme::ALL[((planet - 1) % voxel::PlanetTheme::ALL.len()) as usize].name(), difficulty: sim::Level::difficulty(planet), stars: best.stars, zero_casualty: best.zero_casualty, best_skills: best.best_skills, par_skills: planet_par_skills(planet) }
+                        StarChartEntry { planet, theme_name: voxel::PlanetTheme::ALL[(planet - 1) as usize % voxel::PlanetTheme::ALL.len()].name(), difficulty: sim::Level::difficulty(planet), stars: best.stars, zero_casualty: best.zero_casualty, best_skills: best.best_skills, par_skills: planet_par_skills(planet) }
                     }).collect();
                     self.hud.fps_cap = self.fps_cap;
                     let actions = render::hud::draw(ui, &self.sim, &mut self.hud);
