@@ -665,12 +665,17 @@ impl ApplicationHandler for State {
                 }
                 self.update_hover();
             }
-            WindowEvent::MouseWheel {
-                delta: winit::event::MouseScrollDelta::LineDelta(_, y),
-                ..
-            } => {
-                self.free_camera = true;
-                self.camera.zoom(y);
+            WindowEvent::MouseWheel { delta, .. } => {
+                if !self.renderer.egui_ctx.egui_wants_pointer_input() {
+                    let scroll = match delta {
+                        winit::event::MouseScrollDelta::LineDelta(_, y) => y * 75.0,
+                        winit::event::MouseScrollDelta::PixelDelta(pos) => pos.y as f32 * 2.0,
+                    };
+                    if scroll.abs() > 0.0 {
+                        self.free_camera = true;
+                        self.camera.zoom(scroll);
+                    }
+                }
             }
             WindowEvent::RedrawRequested => {
                 let size = self.window.inner_size();
