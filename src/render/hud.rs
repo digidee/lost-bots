@@ -132,7 +132,7 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
         });
         if !hud.scanner_text.is_empty() { ui.label(&hud.scanner_text); }
         if hud.auto_solve && !hud.auto_status.is_empty() { ui.label(&hud.auto_status); }
-        ui.label("LMB drag orbit / click bot  TAB next  F pod  C bot  V ship  G globe  WASD pan  wheel zoom");
+        ui.label("LMB drag orbit / click bot  TAB next  F pod  C bot  V ship  G globe  F12 shot  WASD pan  wheel zoom");
     });
     if sim.status != GameStatus::Running {
         let (title, color) = if sim.status == GameStatus::Won { ("PLANET CLEARED", egui::Color32::GREEN) } else { ("MISSION FAILED", egui::Color32::RED) };

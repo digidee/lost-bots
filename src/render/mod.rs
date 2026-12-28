@@ -1068,6 +1068,7 @@ mod tests {
             ("starship", 2u32, crate::voxel::CutawayMode::Off, 12.0, false, 40u32, SunMode::Day),
             ("arid", 5u32, crate::voxel::CutawayMode::Off, camera::PRESET_SURFACE, false, 16u32, SunMode::Day),
             ("dusk_globe", 2u32, crate::voxel::CutawayMode::Off, camera::PRESET_GLOBE, false, 16u32, SunMode::Sunset),
+            ("cryo_globe", 3u32, crate::voxel::CutawayMode::Off, camera::PRESET_GLOBE, false, 16u32, SunMode::Sunset),
         ];
         for (name, planet, cutaway, dist, auto_solve, ticks, sun_mode) in scenes {
             renderer.sun_mode = sun_mode;
@@ -1142,9 +1143,8 @@ mod tests {
             for px in data.as_chunks::<4>().0 { rgb.extend_from_slice(&[px[2], px[1], px[0]]); }
             drop(data);
             readback.unmap();
-            let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
-            ppm.extend_from_slice(&rgb);
-            std::fs::write(format!("{out_dir}/{name}.ppm"), ppm).unwrap();
+            let png = encode_rgb_png(w, h, &rgb);
+            std::fs::write(format!("{out_dir}/{name}.png"), png).unwrap();
         }
     }
 }
