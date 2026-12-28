@@ -20,6 +20,13 @@ struct RayUniforms {
 
 const PI: f32 = 3.14159265358979;
 
+fn moon_position(time: f32) -> vec3<f32> {
+    let angle = time * 0.025 - radians(172.0);
+    let orbit = vec3<f32>(cos(angle), 0.0, sin(angle));
+    let tilt = radians(10.0);
+    return vec3<f32>(orbit.x, orbit.y * cos(tilt) - orbit.z * sin(tilt), orbit.y * sin(tilt) + orbit.z * cos(tilt)) * 174.0;
+}
+
 fn atlas_coord(d: vec3<f32>) -> vec2<i32> {
     let nd = normalize(d);
     let ad = abs(nd);
@@ -74,6 +81,20 @@ fn atlas_uv(d: vec3<f32>) -> vec2<f32> {
 
 fn terrain_radius(d: vec3<f32>) -> f32 {
     return 64.0 + textureLoad(height_tex, atlas_coord(d), 0).g * 255.0 * 0.85;
+}
+
+fn sample_moon_reflection(origin: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>, time: f32) -> vec3<f32> {
+    let center = moon_position(time);
+    let oc = origin - center;
+    let b = dot(oc, ray);
+    let c = dot(oc, oc) - 11.5 * 11.5;
+    let discriminant = b * b - c;
+    if discriminant < 0.0 { return vec3<f32>(0.0); }
+    let t = -b - sqrt(discriminant);
+    if t <= 0.0 { return vec3<f32>(0.0); }
+    let hit_n = normalize(origin + ray * t - center);
+    let ndl = max(dot(hit_n, sun), 0.0);
+    return vec3<f32>(0.82, 0.86, 0.94) * (0.04 + 0.34 * ndl);
 }
 
 fn sample_ring_reflection(origin: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
@@ -234,7 +255,7 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
         let sky = mix(vec3<f32>(0.18, 0.34, 0.58), vec3<f32>(0.05, 0.11, 0.24), sky_gradient);
         let skylight = sky * daylight * 0.10 + vec3<f32>(0.012) * (1.0 - daylight);
         let sun_glint = vec3<f32>(1.0, 0.88, 0.68) * pow(max(dot(ray, sun), 0.0), 28.0) * daylight * 0.24;
-        reflection = (skylight + sun_glint + sample_ring_reflection(origin, ray, sun)) * tint;
+        reflection = (skylight + sun_glint + sample_ring_reflection(origin, ray, sun) + sample_moon_reflection(origin, ray, sun, ru.params.z)) * tint;
     }
     let fresnel = 0.06 + 0.94 * pow(1.0 - max(dot(n, view_dir), 0.0), 5.0);
     reflection = reflection * gloss * mix(0.20, 0.85, fresnel);

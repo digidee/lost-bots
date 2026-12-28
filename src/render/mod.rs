@@ -588,6 +588,37 @@ mod tests {
     }
 
     #[test]
+    fn moon_shader_orbit_constants_match_rust_and_render() {
+        for shader in [include_str!("../shaders/raytrace.wgsl"), include_str!("../shaders/ring.wgsl")] {
+            assert!(shader.contains("time * 0.025 - radians(172.0)"));
+            assert!(shader.contains("radians(10.0)"));
+            assert!(shader.contains("* 174.0;"));
+        }
+        for time in [0.0, 1.0, 25.0, 100.0] {
+            let angle = time * 0.025 - 172.0f32.to_radians();
+            let tilt = 10.0f32.to_radians();
+            let expected = Vec3::new(angle.cos() * 174.0, -angle.sin() * tilt.sin() * 174.0, angle.sin() * tilt.cos() * 174.0);
+            assert!((moon_position(time) - expected).length() < 1e-4);
+        }
+
+        let gpu = Gpu::headless();
+        let mut renderer = Renderer::new(&gpu);
+        renderer.set_ray_tracing(true);
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let mut camera = camera::OrbitCamera::default();
+        camera.dist = camera::PRESET_GLOBE;
+        let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("moon-consistency-target"), dimension: wgpu::TextureDimension::D2,
+            size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, format: wgpu::TextureFormat::Bgra8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        renderer.render(&mut sim, &[], &camera, &HashMap::new(), 16, 0, 0.5, &view, [64, 64], None);
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    }
+
+    #[test]
     fn material_emissive_atlas_packing() {
         let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
         let tile = |u| TileCoord::new(Face::PosY, u, 1);

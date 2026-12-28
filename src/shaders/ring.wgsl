@@ -29,6 +29,13 @@ fn ring_hash(x : f32) -> f32 {
     return fract(sin(x * 127.1 + 311.7) * 43758.5453);
 }
 
+fn moon_position(time: f32) -> vec3<f32> {
+    let angle = time * 0.025 - radians(172.0);
+    let orbit = vec3<f32>(cos(angle), 0.0, sin(angle));
+    let tilt = radians(10.0);
+    return vec3<f32>(orbit.x, orbit.y * cos(tilt) - orbit.z * sin(tilt), orbit.y * sin(tilt) + orbit.z * cos(tilt)) * 174.0;
+}
+
 @fragment
 fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let r = i.uv.x;
@@ -45,7 +52,15 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let sun = normalize(g.sun_dir.xyz);
     let b = dot(i.wpos, sun);
     let axis_dist = length(i.wpos - sun * b);
-    let shadow = select(1.0, mix(0.10, 1.0, smoothstep(63.2, 66.8, axis_dist)), b < 0.0);
+    var shadow = select(1.0, mix(0.10, 1.0, smoothstep(63.2, 66.8, axis_dist)), b < 0.0);
+    let to_moon = moon_position(t) - i.wpos;
+    let proj = dot(to_moon, sun);
+    var moon_shadow = 1.0;
+    if proj > 0.0 {
+        let perp = length(to_moon - sun * proj);
+        moon_shadow = mix(0.28, 1.0, smoothstep(10.2, 12.8, perp));
+    }
+    shadow = shadow * moon_shadow;
 
     var palette = vec3<f32>(0.68, 0.78, 0.94);
     var sheen = vec3<f32>(0.82, 0.90, 1.0);

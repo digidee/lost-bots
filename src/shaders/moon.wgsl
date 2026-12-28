@@ -1,5 +1,4 @@
-// Milestone 55: deterministic 3D regolith, multi-scale impact craters and
-// planetary eclipse on the shared unit-sphere mesh.
+// Milestone 56: biome-tinted sunlit exosphere limb over M55 regolith.
 
 struct HaloUniforms {
     view_proj: mat4x4<f32>,
@@ -136,6 +135,9 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     }
     let planet_dir = normalize(-i.wpos);
     let planetshine = max(dot(bumped_n, planet_dir), 0.0) * (1.0 - smoothstep(-0.08, 0.24, dot(n, sun)));
-    let color = surface * (direct * shadow + vec3<f32>(0.055, 0.085, 0.14) * planetshine);
+    let view_dir = normalize(g.cam_pos.xyz - i.wpos);
+    let eclipse = shadow;
+    let limb = pow(1.0 - max(dot(n, view_dir), 0.0), 3.4) * smoothstep(-0.08, 0.35, dot(n, sun)) * eclipse * 0.22;
+    let color = surface * (direct * shadow + vec3<f32>(0.055, 0.085, 0.14) * planetshine) + regolith * limb;
     return vec4<f32>(color, 1.0);
 }
