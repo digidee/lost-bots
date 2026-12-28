@@ -650,10 +650,11 @@ mod cli_tests {
     fn readme_is_ascii_and_documents_centennial_counts() {
         let readme = include_str!("../README.md");
         assert!(readme.is_ascii());
-        assert!(readme.contains("27/27"));
-        assert!(readme.contains("465,756"));
-        assert!(readme.contains("780,400"));
-        assert!(readme.contains("1000"));
+        assert!(readme.contains("28/28"));
+        assert!(readme.contains("476,886"));
+        assert!(readme.contains("798,020"));
+        assert!(readme.contains("2000"));
+        assert!(readme.contains("108850"));
         assert!(readme.contains("SURGICAL"));
     }
 }

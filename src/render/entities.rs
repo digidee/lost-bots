@@ -90,6 +90,14 @@ pub fn orbital_satellite_models(time: f32) -> Vec<(ModelId, Mat4, [f32; 3], f32)
         .collect()
 }
 
+pub fn orbital_rescue_station(time: f32) -> (ModelId, Mat4, [f32; 3], f32) {
+    let orbit = (96.0, 0.62, 0.95, 0.035, 1.15);
+    let matrix = orbital_satellite_basis(time, orbit)
+        * Mat4::from_rotation_y(time * 0.45)
+        * Mat4::from_scale(Vec3::splat(3.8));
+    (ModelId::OrbitalStation, matrix, [1.0; 3], 0.0)
+}
+
 pub fn cassini_shepherd_asteroids(time: f32, theme: PlanetTheme) -> Vec<(ModelId, Mat4, [f32; 3], f32)> {
     let ring_n = Vec3::new(-0.371572, 0.834565, 0.406737).normalize();
     let ring_u = ring_n.cross(Vec3::Y).normalize();
@@ -980,6 +988,10 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
         instance.emissive[3] = 1.0;
         out.models.push((id, instance));
     }
+    let (id, matrix, tint, glow) = orbital_rescue_station(super::render_time(sim.tick, frame_alpha));
+    let mut instance = cube(matrix, tint, glow);
+    instance.emissive[3] = 1.0;
+    out.models.push((id, instance));
     for (id, matrix, tint, glow) in cassini_shepherd_asteroids(
         super::render_time(sim.tick, frame_alpha), world.theme)
     {
@@ -1241,6 +1253,29 @@ mod tests {
         let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
         let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.0, Vec3::Y);
         assert_eq!(first.iter().filter(|mote| scene.cubes.contains(mote)).count(), 9);
+    }
+
+    #[test]
+    fn orbital_rescue_station_orbits_rotates_and_ignores_surface_fog() {
+        let (id, first, tint, glow) = orbital_rescue_station(0.0);
+        assert_eq!(id, ModelId::OrbitalStation);
+        assert!((95.5..96.5).contains(&first.w_axis.truncate().length()));
+        assert!((first.x_axis.length() - 3.8).abs() < 0.0001);
+        assert_eq!(tint, [1.0; 3]);
+        assert_eq!(glow, 0.0);
+
+        let (_, later, _, _) = orbital_rescue_station(2.5);
+        assert!((95.5..96.5).contains(&later.w_axis.truncate().length()));
+        assert_ne!(first.w_axis.truncate(), later.w_axis.truncate());
+        assert_ne!(first.x_axis, later.x_axis);
+
+        let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.0, Vec3::Y);
+        let (_, instance) = scene.models.iter()
+            .find(|(scene_id, _)| *scene_id == ModelId::OrbitalStation)
+            .expect("rescue station must be in the scene");
+        assert_eq!(instance.emissive[3], 1.0);
+        assert_eq!(instance.model, first);
     }
 
     #[test]

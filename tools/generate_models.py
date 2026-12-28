@@ -1,4 +1,4 @@
-"""Deterministically build the twenty-seven Lost Bots GLB assets in Blender.
+"""Deterministically build the twenty-eight Lost Bots GLB assets in Blender.
 
 Usage:
     blender -b --python tools/generate_models.py -- --output assets/models
@@ -29,6 +29,7 @@ EXPECTED = {
     "portal_gate.glb", "energy_gate.glb", "pressure_plate.glb",
     "hazard_trap.glb", "holo_arrow.glb", "orbital_satellite.glb",
     "starship_pad.glb", "asteroid_rock.glb", "drop_pod_pad.glb",
+    "orbital_station.glb",
 }
 
 
@@ -2022,6 +2023,57 @@ def build_shepherd_asteroid():
         polygon.use_smooth = False
 
 
+def build_orbital_station():
+    # Rescue centrifuge: a grounded spindle, wide habitation ring and truss wings.
+    cyl('Graphite ventral docking keel', (0, 0, 0.035), 0.19, 0.07,
+        P['dark'], vertices=32, bevel=0.008)
+    cyl('Sculpted Titanium central docking spindle', (0, 0, 0.48), 0.115, 0.86,
+        P['metal'], vertices=32, bevel=0.008)
+    for z, radius in ((0.12, 0.16), (0.30, 0.14), (0.70, 0.14), (0.88, 0.13)):
+        cyl('Graphite spindle armored collar', (0, 0, z), radius, 0.075,
+            P['dark'], vertices=24, bevel=0.006)
+    torus('SolarAmber ventral docking bay ring', (0, 0, 0.10), 0.19, 0.018, P['amber'])
+    cyl('Recessed SolarAmber docking bay throat', (0, 0, 0.075), 0.105, 0.018,
+        P['amber'], vertices=32, bevel=0.003)
+    cyl('Zenith Graphite comms antenna base', (0, 0, 0.94), 0.085, 0.10,
+        P['dark'], vertices=24, bevel=0.005)
+    rod('Zenith IonCyan comms antenna spire', (0, 0, 0.96), (0, 0, 1.02),
+        0.012, P['cyan'], vertices=12)
+    sphere('IonCyan antenna zenith beacon', (0, 0, 1.025), (0.022,) * 3, P['cyan'])
+
+    torus('Wide Ceramic centrifuge habitation torus', (0, 0, 0.50), 0.78, 0.11, P['light'])
+    torus('Titanium centrifuge dorsal armor rail', (0, 0, 0.535), 0.80, 0.035, P['metal'])
+    for i in range(12):
+        a = i * TAU / 12
+        x, y = 0.887 * math.cos(a), 0.887 * math.sin(a)
+        box('Titanium viewport window recess', (x, y, 0.50),
+            (0.030, 0.095, 0.135), P['dark'], 0.004, rot=(0, 0, a))
+        box('IonCyan habitation viewport strip', (x * 1.008, y * 1.008, 0.50),
+            (0.018, 0.067, 0.105), P['cyan'], 0.003, rot=(0, 0, a))
+    for i in range(4):
+        a = i * TAU / 4 + math.pi / 4
+        x, y = 0.37 * math.cos(a), 0.37 * math.sin(a)
+        box('Heavy Titanium radial spoke tunnel', (x, y, 0.50),
+            (0.58, 0.105, 0.105), P['metal'], 0.012, rot=(0, 0, a))
+        rod('Graphite spoke tunnel lower conduit',
+            (0.15 * math.cos(a), 0.15 * math.sin(a), 0.44),
+            (0.67 * math.cos(a), 0.67 * math.sin(a), 0.44),
+            0.018, P['dark'], vertices=12)
+
+    # Opposed radiator wings reach a 2.1-unit overall diameter at two heights.
+    for side, z in ((1, 0.25), (-1, 0.75)):
+        box('Graphite solar radiator truss spine', (side * 0.58, 0, z),
+            (0.84, 0.12, 0.045), P['dark'], 0.006)
+        for y in (-0.072, 0.072):
+            rod('Titanium radiator truss longeron', (side * 0.16, y, z),
+                (side * 1.02, y, z), 0.014, P['metal'], vertices=12)
+        for x in (0.28, 0.46, 0.64, 0.82, 0.98):
+            rod('Titanium radiator truss brace', (side * x, -0.072, z),
+                (side * (x + 0.10), 0.072, z), 0.009, P['metal'], vertices=8)
+        box('IonCyan solar radiator face', (side * 0.60, 0, z + 0.027),
+            (0.66, 0.105, 0.012), P['cyan'], 0.002)
+
+
 BUILDERS = {
     'bot_hauler.glb': build_hauler,
     'bot_miner.glb': build_miner,
@@ -2050,6 +2102,7 @@ BUILDERS = {
     'starship_pad.glb': build_starship_pad,
     'asteroid_rock.glb': build_shepherd_asteroid,
     'drop_pod_pad.glb': build_drop_pod_pad,
+    'orbital_station.glb': build_orbital_station,
 }
 
 

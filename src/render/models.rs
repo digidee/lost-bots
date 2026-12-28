@@ -1,6 +1,6 @@
 //! Pure-Rust glTF 2.0 Binary (`.glb`) loader & instanced GPU model library.
 //!
-//! Loads the 27 Blender-authored low-poly 3D assets from `assets/models/*.glb`
+//! Loads the 28 Blender-authored low-poly 3D assets from `assets/models/*.glb`
 //! (zero extra Cargo crates — uses `serde_json` + standard binary parsing)
 //! into ONE merged vertex buffer (`MeshVertex`) + ONE merged index buffer so
 //! every building, bot, starship stage, road, and bridge draws in a single
@@ -56,10 +56,11 @@ pub enum ModelId {
     OrbitalSatellite,
     StarshipPad,
     ShepherdAsteroid,
+    OrbitalStation,
 }
 
 impl ModelId {
-    pub const ALL: [ModelId; 27] = [
+    pub const ALL: [ModelId; 28] = [
         Self::BotHauler, Self::BotMiner, Self::BotDeepMiner, Self::BotResearcher,
         Self::BotBlocker, Self::BotClimber, Self::BotFloater, Self::BotBomber,
         Self::DropPod, Self::DropPodPad, Self::Spaceship, Self::RampWedge, Self::BridgeDeck,
@@ -67,6 +68,7 @@ impl ModelId {
         Self::PortalGate, Self::EnergyGate, Self::PressurePlate, Self::HazardTrap,
         Self::HoloArrow, Self::SolarObelisk, Self::AetherSpire, Self::CryoPrism,
         Self::OrbitalSatellite, Self::StarshipPad, Self::ShepherdAsteroid,
+        Self::OrbitalStation,
     ];
 
     pub fn filename(self) -> &'static str {
@@ -93,6 +95,7 @@ impl ModelId {
             Self::AetherSpire => "landmark_aether_spire.glb",
             Self::CryoPrism => "landmark_cryo_prism.glb",
             Self::OrbitalSatellite => "orbital_satellite.glb",
+            Self::OrbitalStation => "orbital_station.glb",
             Self::PortalGate => "portal_gate.glb",
             Self::EnergyGate => "energy_gate.glb",
             Self::PressurePlate => "pressure_plate.glb",
@@ -405,7 +408,7 @@ pub struct ModelLibrary {
     pub vbuf: wgpu::Buffer,
     pub ibuf: wgpu::Buffer,
     pub inst_buf: wgpu::Buffer,
-    pub slices: [Option<ModelSlice>; 27],
+    pub slices: [Option<ModelSlice>; 28],
 }
 
 impl ModelLibrary {
@@ -415,7 +418,7 @@ impl ModelLibrary {
         let dir = resolve_models_dir()?;
         let mut all_verts: Vec<MeshVertex> = Vec::new();
         let mut all_indices: Vec<u32> = Vec::new();
-        let mut slices: [Option<ModelSlice>; 27] = [None; 27];
+        let mut slices: [Option<ModelSlice>; 28] = [None; 28];
         let mut loaded_count = 0usize;
 
         for id in ModelId::ALL {
@@ -505,7 +508,7 @@ mod tests {
 
     #[test]
     fn drop_pod_pad_has_grounded_nonzero_geometry() {
-        assert_eq!(ModelId::ALL.len(), 27);
+        assert_eq!(ModelId::ALL.len(), 28);
         let path = resolve_models_dir().expect("assets/models directory must exist")
             .join(ModelId::DropPodPad.filename());
         let bytes = std::fs::read(path).expect("drop_pod_pad.glb must exist");
@@ -516,7 +519,7 @@ mod tests {
 
     #[test]
     fn starship_pad_has_grounded_nonzero_geometry() {
-        assert_eq!(ModelId::ALL.len(), 27);
+        assert_eq!(ModelId::ALL.len(), 28);
         let path = resolve_models_dir().expect("assets/models directory must exist")
             .join(ModelId::StarshipPad.filename());
         let bytes = std::fs::read(path).expect("starship_pad.glb must exist");
@@ -527,7 +530,7 @@ mod tests {
 
     #[test]
     fn shepherd_asteroid_loads_cleanly() {
-        assert_eq!(ModelId::ALL.len(), 27);
+        assert_eq!(ModelId::ALL.len(), 28);
         let path = resolve_models_dir().expect("assets/models directory must exist")
             .join(ModelId::ShepherdAsteroid.filename());
         let bytes = std::fs::read(path).expect("asteroid_rock.glb must exist");
@@ -537,8 +540,20 @@ mod tests {
     }
 
     #[test]
+    fn orbital_station_loads_cleanly_with_grounded_centrifuge_geometry() {
+        assert_eq!(ModelId::ALL.len(), 28);
+        assert_eq!(ModelId::OrbitalStation.filename(), "orbital_station.glb");
+        let path = resolve_models_dir().expect("assets/models directory must exist")
+            .join(ModelId::OrbitalStation.filename());
+        let bytes = std::fs::read(path).expect("orbital_station.glb must exist");
+        let (verts, indices) = parse_glb(&bytes).expect("orbital_station.glb must parse");
+        assert!(!verts.is_empty() && !indices.is_empty());
+        assert!(verts.iter().any(|v| v.pos[1].abs() < 0.0001));
+    }
+
+    #[test]
     fn all_blender_glb_models_parse_cleanly_with_valid_geometry() {
-        assert_eq!(ModelId::ALL.len(), 27);
+        assert_eq!(ModelId::ALL.len(), 28);
         let dir = resolve_models_dir().expect("assets/models directory must exist");
         for id in ModelId::ALL {
             let path = dir.join(id.filename());

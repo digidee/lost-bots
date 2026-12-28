@@ -179,3 +179,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 122 adds sun-independent, bounded HDR emissive GI bounce from the existing six-tap hemisphere samples, with shader and headless pipeline coverage.
 - Milestone 123 remasters Deep Miner (32,921 vertices / 58,076 triangles) and Energy Gate (35,497 vertices / 62,860 triangles) hero GLBs, bringing the 27/27 library to 465,756 vertices / 780,400 triangles.
 - Milestone 124 adds nine animated space-mode orbital satellite aft ion-thruster plasma trails with per-orbit cyan and amber-cyan colors.
+- Milestone 125 adds the 28th hero Rotating Centrifuge Orbital Rescue Mothership (`orbital_station.glb`, 11,130 vertices / 17,620 triangles; 28/28 library totals 476,886 vertices / 798,020 triangles) in space mode and syncs the verified 2,000-planet / 108,850-bot zero-casualty soak.
