@@ -24,6 +24,8 @@ Lost Bots is a 3D spherical Lemmings-style puzzle game built in Rust with `wgpu`
 
 - **HUD & Progression**: Cursor-raycast hover inspector with a strict-ASCII Tile & Trap tooltip for revealed tiles, live 3D skill blueprint preview when playing manually or paused, `[Z]` undo over a 10-deep pre-assignment snapshot stack, and the `[N]` Galactic Star-Chart roster (planets 1-12) with star ratings, PAR badges, and 0-loss medals.
 
+- **Async Planet Warp (M141)**: Planet, difficulty-tier and seed switches run terrain generation plus the six-policy solver evaluation on a background thread while the winit thread keeps rendering smoothly behind an animated strictly-ASCII warp overlay (`WARPING TO PLANET #N (DIFF) [X.Xs]` with a bouncing progress bar); the newest click cleanly supersedes any in-flight load. `AutoSolver` evaluates all six Pareto policies concurrently via `std::thread::scope` while replaying the legacy policy order, pruning rules and tie-breaks sequentially, so benchmark and unit-test results remain byte-identical and fully deterministic.
+
 ## Quick Start & CLI
 
 ```sh

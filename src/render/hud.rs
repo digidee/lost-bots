@@ -69,11 +69,15 @@ pub struct Hud {
     pub show_star_chart: bool,
     /// M139: per-planet rows for the star chart, refreshed each frame.
     pub star_chart: Vec<StarChartEntry>,
+    /// M141: non-empty while a background planet warp is in flight.
+    pub loading_text: String,
+    /// M141: seconds elapsed in the current warp; drives the ASCII bar animation.
+    pub loading_elapsed: f32,
 }
 
 impl Default for Hud {
     fn default() -> Self {
-        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, hidden: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, show_help: false, auto_status: String::new(), difficulty: "EASY", fps: 0.0, fps_cap: 60, hover_text: String::new(), can_undo: false, show_star_chart: false, star_chart: Vec::new() }
+        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, hidden: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, show_help: false, auto_status: String::new(), difficulty: "EASY", fps: 0.0, fps_cap: 60, hover_text: String::new(), can_undo: false, show_star_chart: false, star_chart: Vec::new(), loading_text: String::new(), loading_elapsed: 0.0 }
     }
 }
 
@@ -122,6 +126,28 @@ fn fps_text(fps: f32) -> String {
     } else {
         String::new()
     }
+}
+
+/// M141: bouncing strictly-ASCII warp bar head, e.g. `[====>     ]`.
+/// The head sweeps right then reflects back left at roughly 10 cells/second,
+/// so the overlay visibly animates while terrain generation runs.
+fn warp_bar_text(elapsed: f32) -> String {
+    const WIDTH: usize = 10;
+    let span = WIDTH as f32 * 2.0;
+    let phase = if elapsed.is_finite() && elapsed > 0.0 {
+        (elapsed * 10.0).rem_euclid(span)
+    } else {
+        0.0
+    };
+    let head = if phase <= WIDTH as f32 { phase as usize } else { span as usize - phase as usize };
+    let head = head.min(WIDTH);
+    let mut bar = String::with_capacity(WIDTH + 2);
+    bar.push('[');
+    for index in 0..WIDTH {
+        bar.push(if index < head { '=' } else if index == head { '>' } else { ' ' });
+    }
+    bar.push(']');
+    bar
 }
 
 fn button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, action: HudAction, actions: &mut Vec<HudAction>) {
@@ -370,6 +396,31 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
                 });
             });
     }
+    // M141: animated warp overlay while a planet generates + solves in the
+    // background. Dark glass, cyan border, strictly ASCII contents.
+    if !hud.loading_text.is_empty() && !hud.hidden {
+        let frame = egui::Frame::window(&ui.ctx().global_style())
+            .fill(egui::Color32::from_rgba_unmultiplied(8, 14, 22, 242))
+            .stroke(egui::Stroke::new(1.5, egui::Color32::from_rgb(72, 215, 245)))
+            .corner_radius(10.0)
+            .inner_margin(egui::Margin::symmetric(24, 18));
+        egui::Window::new("WARP")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .frame(frame)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ui.ctx(), |ui| {
+                ui.set_min_width(400.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new(&hud.loading_text).monospace().strong().color(egui::Color32::from_rgb(130, 235, 245)));
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(warp_bar_text(hud.loading_elapsed)).monospace().size(18.0).strong().color(egui::Color32::from_rgb(72, 215, 245)));
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Generating terrain & computing optimal route...").monospace().size(11.0).color(egui::Color32::from_rgb(150, 175, 200)));
+                });
+            });
+    }
     if hud.show_help && !hud.hidden {
         egui::Window::new("CONTROLS [F1]")
             .collapsible(false)
@@ -552,6 +603,30 @@ mod tests {
         let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 assert!(draw(ui, &sim, &mut hud).is_empty());
+            });
+        });
+        assert!(include_str!("hud.rs").is_ascii());
+    }
+
+    #[test]
+    fn warp_bar_is_strictly_ascii_and_animates_over_time() {
+        assert_eq!(warp_bar_text(0.0), "[>         ]");
+        assert_eq!(warp_bar_text(0.45), "[====>     ]");
+        assert_ne!(warp_bar_text(0.0), warp_bar_text(0.35));
+        let samples: Vec<String> = (0..40).map(|index| warp_bar_text(index as f32 * 0.13)).collect();
+        assert!(samples.iter().all(|bar| bar.is_ascii() && bar.len() == 12 && bar.starts_with('[') && bar.ends_with(']')));
+        assert!(samples.windows(2).any(|pair| pair[0] != pair[1]), "bar must animate over time");
+        for elapsed in [-1.0, 0.0, f32::NAN, f32::INFINITY, 123.456] {
+            let bar = warp_bar_text(elapsed);
+            assert!(bar.is_ascii() && bar.len() == 12);
+        }
+        let mut hud = Hud { loading_text: "WARPING TO PLANET #3 (MEDIUM)  [1.2s]".to_string(), loading_elapsed: 1.2, ..Hud::default() };
+        let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let ctx = egui::Context::default();
+        // Render smoke test: the warp overlay must draw without panicking.
+        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = draw(ui, &sim, &mut hud);
             });
         });
         assert!(include_str!("hud.rs").is_ascii());

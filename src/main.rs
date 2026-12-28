@@ -66,6 +66,16 @@ struct Config {
     speed: f32,
 }
 
+/// M141: an in-flight background planet load. The newest warp click simply
+/// replaces `State::pending_load`, dropping the stale receiver so superseded
+/// workers complete in the background without ever touching game state.
+struct PendingLoad {
+    planet: u32,
+    seed: u64,
+    started: Instant,
+    rx: std::sync::mpsc::Receiver<(sim::Level, sim::solver::AutoSolver)>,
+}
+
 impl Config {
     fn parse() -> Self {
         let mut config = Self { planet: 1, seed: 1, speed: 1.0 };
@@ -145,6 +155,8 @@ struct State {
     prev_trap_states: std::collections::HashMap<voxel::TileCoord, TrapState>,
     fps_cap: u32,
     next_frame: Instant,
+    /// M141: background terrain generation + solver evaluation, polled per frame.
+    pending_load: Option<PendingLoad>,
 }
 
 impl State {
@@ -175,22 +187,28 @@ impl State {
             redirects: Default::default(), selected: 0, scanner_until: 0, accumulator: 0.0, previous: Instant::now(), egui_input: Default::default(),
             last_cursor_pos: egui::Pos2::ZERO, drag: None, lmb_press: None, lmb_dragged: false, keys: Default::default(), status_sounded: false, last_saved: 0, last_spawned: 1, last_dead: 0,
             last_open_gates, last_traps, last_bombs, last_teleports, fps_cap: 60, next_frame: Instant::now(),
-            last_voxel_sfx_tick: 0, prev_trap_states: Default::default() }
+            last_voxel_sfx_tick: 0, prev_trap_states: Default::default(), pending_load: None }
     }
 
     fn reset(&mut self, next: bool) {
+        if next { self.config.planet = self.config.planet.saturating_add(1).max(1); }
+        self.begin_warp(self.config.planet, self.config.seed);
+    }
+
+    /// M141: spawn the background generate+solve worker and flip on the warp
+    /// overlay. The winit thread never blocks on terrain generation or the
+    /// six-policy solver evaluation; a newer click simply replaces the pending
+    /// load, cleanly superseding whatever is still in flight.
+    fn begin_warp(&mut self, planet: u32, seed: u64) {
         self.renderer.reset_temporal_history();
         self.camera.set_cinematic(false);
         self.camera.auto_orbit = false;
-        if next { self.config.planet = self.config.planet.saturating_add(1).max(1); }
-        let level = generate_level(self.config.planet, self.config.seed);
-        self.camera.set_focus_dir(voxel::tile_normal(level.pod_tile));
-        self.sim = GameSim::new(level);
-        self.solver = sim::solver::AutoSolver::new(&self.sim.level);
         self.undo_stack.clear();
         self.free_camera = false;
         self.hud.auto_status.clear();
-        self.hud.seed = self.config.seed;
+        self.hud.seed = seed;
+        self.hud.loading_text.clear();
+        self.hud.loading_elapsed = 0.0;
         self.redirects.clear();
         self.selected = 0;
         self.scanner_until = 0;
@@ -201,12 +219,45 @@ impl State {
         self.last_saved = 0;
         self.last_spawned = 1;
         self.last_dead = 0;
+        self.last_voxel_sfx_tick = 0;
+        self.prev_trap_states.clear();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let level = generate_level(planet, seed);
+            let solver = sim::solver::AutoSolver::new(&level);
+            let _ = tx.send((level, solver));
+        });
+        self.pending_load = Some(PendingLoad { planet, seed, started: Instant::now(), rx });
+    }
+
+    /// M141: apply a freshly generated level and solver on the winit thread.
+    fn apply_loaded(&mut self, level: sim::Level, solver: sim::solver::AutoSolver) {
+        self.camera.set_focus_dir(voxel::tile_normal(level.pod_tile));
+        self.sim = GameSim::new(level);
+        self.solver = solver;
         self.last_open_gates = self.sim.level.gates.iter().filter(|gate| gate.open).count();
         self.last_traps = self.sim.level.traps.len();
         self.last_bombs = self.sim.bots.iter().filter(|bot| bot.bomb_ticks.is_some()).count();
         self.last_teleports = self.sim.teleports_used;
-        self.last_voxel_sfx_tick = 0;
-        self.prev_trap_states.clear();
+        self.hud.loading_text.clear();
+        self.hud.loading_elapsed = 0.0;
+        self.pending_load = None;
+    }
+
+    /// M141: non-blocking poll of the background warp worker at frame start.
+    fn poll_pending_load(&mut self) {
+        let Some(load) = self.pending_load.take() else { return; };
+        match load.rx.try_recv() {
+            Ok((level, solver)) => self.apply_loaded(level, solver),
+            Err(std::sync::mpsc::TryRecvError::Empty) => self.pending_load = Some(load),
+            // Worker died (panic): fall back to a synchronous load so the game
+            // never stalls on an empty receiver.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                let level = generate_level(load.planet, load.seed);
+                let solver = sim::solver::AutoSolver::new(&level);
+                self.apply_loaded(level, solver);
+            }
+        }
     }
 
     fn action(&mut self, action: HudAction) {
@@ -500,6 +551,14 @@ impl State {
         self.previous = now;
         let fps_dt = dt.clamp(0.001, 0.5);
         self.hud.fps += 0.12 * (1.0 / fps_dt - self.hud.fps);
+        // M141: pick up any finished background warp before simulating, then
+        // refresh the animated overlay while a load is still in flight.
+        self.poll_pending_load();
+        if let Some(load) = &self.pending_load {
+            let elapsed = load.started.elapsed().as_secs_f32();
+            self.hud.loading_text = format!("WARPING TO PLANET #{} ({})  [{:.1}s]", load.planet, sim::Level::difficulty(load.planet), elapsed);
+            self.hud.loading_elapsed = elapsed;
+        }
         self.camera.tick(dt);
         let pan = ((self.keys.contains(&KeyCode::KeyD)) as i32 - (self.keys.contains(&KeyCode::KeyA)) as i32,
             (self.keys.contains(&KeyCode::KeyW)) as i32 - (self.keys.contains(&KeyCode::KeyS)) as i32);
@@ -514,72 +573,77 @@ impl State {
                 self.camera.cinematic_glide_to_dir(lead.tile.normal());
             }
         }
-        self.accumulator += dt * self.config.speed * TICKS_PER_SECOND as f32;
-        while self.accumulator >= 1.0 {
-            self.accumulator -= 1.0;
-            if self.auto_solve && self.sim.status == GameStatus::Running
-                && let Some(msg) = self.solver.step(&mut self.sim)
-            {
-                self.hud.auto_status = msg;
-                self.sound(Sfx::Skill);
+        // M141: freeze simulation ticks and event sounds while warping so the
+        // old planet stays perfectly still under the overlay; camera orbit and
+        // pan keep gliding above for smooth 60 FPS rendering.
+        if self.pending_load.is_none() {
+            self.accumulator += dt * self.config.speed * TICKS_PER_SECOND as f32;
+            while self.accumulator >= 1.0 {
+                self.accumulator -= 1.0;
+                if self.auto_solve && self.sim.status == GameStatus::Running
+                    && let Some(msg) = self.solver.step(&mut self.sim)
+                {
+                    self.hud.auto_status = msg;
+                    self.sound(Sfx::Skill);
+                }
+                self.sim.tick();
             }
-            self.sim.tick();
-        }
-        let open_gates = self.sim.level.gates.iter().filter(|gate| gate.open).count();
-        if open_gates > self.last_open_gates {
-            self.sound(Sfx::GateOpen);
-        }
-        self.last_open_gates = open_gates;
-        let traps = self.sim.level.traps.len();
-        let bombs = self.sim.bots.iter().filter(|bot| bot.bomb_ticks.is_some()).count();
-        if traps < self.last_traps || bombs < self.last_bombs {
-            self.sound(Sfx::BombDetonate);
-        }
-        self.last_traps = traps;
-        self.last_bombs = bombs;
-        if self.sim.teleports_used > self.last_teleports {
-            self.sound(Sfx::Teleport);
-        }
-        self.last_teleports = self.sim.teleports_used;
-        // M138: voxel engineering SFX, deduplicated by simulation tick so each
-        // retained event only sounds once across frames.
-        for event in &self.sim.level.voxel_events {
-            if event.tick < self.last_voxel_sfx_tick {
-                continue;
+            let open_gates = self.sim.level.gates.iter().filter(|gate| gate.open).count();
+            if open_gates > self.last_open_gates {
+                self.sound(Sfx::GateOpen);
             }
-            self.sound(voxel_event_sound(event.kind));
-        }
-        self.last_voxel_sfx_tick = self.sim.tick.saturating_add(1);
-        // M138: trap activation SFX on Safe/Warning -> Active transitions,
-        // throttled to at most one trap sound per simulation tick.
-        let mut trap_sounded = false;
-        for (&tile, trap) in &self.sim.level.traps {
-            if !self.sim.level.revealed.contains(&tile) {
-                continue;
+            self.last_open_gates = open_gates;
+            let traps = self.sim.level.traps.len();
+            let bombs = self.sim.bots.iter().filter(|bot| bot.bomb_ticks.is_some()).count();
+            if traps < self.last_traps || bombs < self.last_bombs {
+                self.sound(Sfx::BombDetonate);
             }
-            let state = trap.state(self.sim.tick);
-            let previous = self.prev_trap_states.insert(tile, state);
-            if state != TrapState::Active || previous == Some(TrapState::Active) || trap_sounded {
-                continue;
+            self.last_traps = traps;
+            self.last_bombs = bombs;
+            if self.sim.teleports_used > self.last_teleports {
+                self.sound(Sfx::Teleport);
             }
-            if let Some(sound) = trap_activation_sound(trap.hazard) {
-                self.sound(sound);
-                trap_sounded = true;
+            self.last_teleports = self.sim.teleports_used;
+            // M138: voxel engineering SFX, deduplicated by simulation tick so each
+            // retained event only sounds once across frames.
+            for event in &self.sim.level.voxel_events {
+                if event.tick < self.last_voxel_sfx_tick {
+                    continue;
+                }
+                self.sound(voxel_event_sound(event.kind));
             }
-        }
-        self.prev_trap_states.retain(|tile, _| self.sim.level.traps.contains_key(tile));
-        if self.sim.spawned > self.last_spawned { self.sound(Sfx::Deploy); self.last_spawned = self.sim.spawned; }
-        if self.sim.saved > self.last_saved { self.sound(Sfx::Rescue); self.last_saved = self.sim.saved; }
-        let dead = self.sim.bots.iter().filter(|b| !b.alive()).count();
-        if dead > self.last_dead { self.sound(Sfx::BotLost); self.last_dead = dead; }
-        if !self.status_sounded && self.sim.status != GameStatus::Running {
-            if self.sim.status == GameStatus::Won {
-                // M139 medals: 0-loss clear and fewest distinct skills used.
-                let lost = self.sim.bots.iter().filter(|b| matches!(b.state, crate::sim::BotState::Splatted | crate::sim::BotState::LostToHazard)).count();
-                self.progress.record_win(self.config.planet, self.sim.victory_stars(), self.sim.saved, lost == 0, self.sim.skills_used());
+            self.last_voxel_sfx_tick = self.sim.tick.saturating_add(1);
+            // M138: trap activation SFX on Safe/Warning -> Active transitions,
+            // throttled to at most one trap sound per simulation tick.
+            let mut trap_sounded = false;
+            for (&tile, trap) in &self.sim.level.traps {
+                if !self.sim.level.revealed.contains(&tile) {
+                    continue;
+                }
+                let state = trap.state(self.sim.tick);
+                let previous = self.prev_trap_states.insert(tile, state);
+                if state != TrapState::Active || previous == Some(TrapState::Active) || trap_sounded {
+                    continue;
+                }
+                if let Some(sound) = trap_activation_sound(trap.hazard) {
+                    self.sound(sound);
+                    trap_sounded = true;
+                }
             }
-            self.sound(if self.sim.status == GameStatus::Won { Sfx::Win } else { Sfx::Loss });
-            self.status_sounded = true;
+            self.prev_trap_states.retain(|tile, _| self.sim.level.traps.contains_key(tile));
+            if self.sim.spawned > self.last_spawned { self.sound(Sfx::Deploy); self.last_spawned = self.sim.spawned; }
+            if self.sim.saved > self.last_saved { self.sound(Sfx::Rescue); self.last_saved = self.sim.saved; }
+            let dead = self.sim.bots.iter().filter(|b| !b.alive()).count();
+            if dead > self.last_dead { self.sound(Sfx::BotLost); self.last_dead = dead; }
+            if !self.status_sounded && self.sim.status != GameStatus::Running {
+                if self.sim.status == GameStatus::Won {
+                    // M139 medals: 0-loss clear and fewest distinct skills used.
+                    let lost = self.sim.bots.iter().filter(|b| matches!(b.state, crate::sim::BotState::Splatted | crate::sim::BotState::LostToHazard)).count();
+                    self.progress.record_win(self.config.planet, self.sim.victory_stars(), self.sim.saved, lost == 0, self.sim.skills_used());
+                }
+                self.sound(if self.sim.status == GameStatus::Won { Sfx::Win } else { Sfx::Loss });
+                self.status_sounded = true;
+            }
         }
         self.window.request_redraw();
     }

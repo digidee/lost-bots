@@ -61,6 +61,27 @@ type Candidate = (
     (GameSim, u32),
 );
 
+/// M141: one policy's surface plan plus its full-simulation evaluation,
+/// computed concurrently by the scoped worker threads in `from_start`.
+struct PolicyPlan {
+    route: Option<Vec<State>>,
+    actions: BTreeMap<State, SolverAction>,
+    evaluation: Option<(GameSim, u32)>,
+}
+
+/// M141: pure plan+evaluate pipeline for a single policy; identical work to
+/// the legacy sequential loop body, safe to run on any scoped thread.
+fn plan_and_evaluate(level: &Level, start: State, weights: PolicyWeights) -> PolicyPlan {
+    let (route, actions) = match plan_with_weights(level, start, weights) {
+        (Some(route), actions) => (Some(route), actions),
+        _ => plan_underground(level, start, weights),
+    };
+    let evaluation = route
+        .as_ref()
+        .map(|route| evaluate_candidate(level, route, &actions));
+    PolicyPlan { route, actions, evaluation }
+}
+
 /// An action attached to the planned state at `tile`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SolverAction {
@@ -162,12 +183,37 @@ impl AutoSolver {
                 },
             ),
         ];
+        // M141: evaluate all six Pareto policies concurrently. Each thread runs
+        // the identical pure plan+evaluate pipeline, so results are bit-equal to
+        // the legacy sequential loop; the filtering pass below then replays the
+        // original policy order, pruning rules and tie-breaks deterministically.
+        let mut plans: Vec<Option<PolicyPlan>> = (0..policies.len()).map(|_| None).collect();
+        {
+            let mut slots = plans.iter_mut();
+            std::thread::scope(|scope| {
+                for &(_, weights) in &policies {
+                    let slot = slots.next().expect("one slot per policy");
+                    scope.spawn(move || {
+                        *slot = Some(plan_and_evaluate(level, start, weights));
+                    });
+                }
+            });
+        }
         let mut candidates: Vec<Candidate> = Vec::new();
         let mut prune_safe = false;
-        for (policy_name, weights) in policies {
+        for ((policy_name, _weights), plan) in policies.into_iter().zip(plans) {
+            let Some(PolicyPlan { route, actions, evaluation }) = plan else {
+                continue;
+            };
             if policy_name == "SAFE" && prune_safe {
                 continue;
             }
+            let Some(route) = route else {
+                continue;
+            };
+            let Some(evaluation) = evaluation else {
+                continue;
+            };
             if matches!(policy_name, "MINIMAL" | "SURGICAL" | "PARSIMONY")
                 && candidates.iter().any(|(_, _, _, (sim, skills))| {
                     sim.status == crate::sim::GameStatus::Won
@@ -179,19 +225,11 @@ impl AutoSolver {
             {
                 continue;
             }
-            let (route, actions) = match plan_with_weights(level, start, weights) {
-                (Some(route), actions) => (Some(route), actions),
-                _ => plan_underground(level, start, weights),
-            };
-            let Some(route) = route else {
-                continue;
-            };
             if candidates.iter().any(|(_, other_route, other_actions, _)| {
                 *other_route == route && *other_actions == actions
             }) {
                 continue;
             }
-            let evaluation = evaluate_candidate(level, &route, &actions);
             if policy_name == "FAST" {
                 let casualties = evaluation.0.bots.iter().filter(|bot| {
                     matches!(bot.state, BotState::Splatted | BotState::LostToHazard)
