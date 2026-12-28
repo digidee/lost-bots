@@ -446,31 +446,44 @@ fn particle_hash(tile: TileCoord, mote: usize) -> f32 {
     ((n as f32 * 0.0001 + 0.37).sin() * 0.5 + 0.5).clamp(0.0, 1.0)
 }
 
-fn ambient_particles(sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+fn ambient_particles(sim: &GameSim, frame_alpha: f32, sun: Vec3) -> Vec<EInst> {
     let world = &sim.level.world;
+    let terran = world.theme == PlanetTheme::Terran;
+    let oceanic = world.theme == PlanetTheme::Archipelago;
     let volcanic = world.theme == PlanetTheme::VolcanicIron;
     let cryo = world.theme == PlanetTheme::FrozenAlpine;
     let desert = world.theme == PlanetTheme::AetherDesert;
-    if !volcanic && !cryo && !desert {
+    if !terran && !oceanic && !volcanic && !cryo && !desert {
         return Vec::new();
     }
     let pod_up = sim.level.pod_tile.normal();
     let mut corridor: Vec<TileCoord> = sim.level.revealed.iter().copied()
-        .filter(|tile| tile.normal().dot(pod_up) > 0.998)
+        .filter(|tile| tile.normal().dot(pod_up) > 0.998 && (!terran || !world.is_water(*tile)))
         .collect();
     corridor.sort_by_key(|tile| tile.index());
     if corridor.is_empty() {
         return Vec::new();
     }
     let time = sim.tick as f32 + frame_alpha;
-    (0..16).map(|mote| {
+    let count = if terran || oceanic { 12 } else { 16 };
+    (0..count).map(|mote| {
         let tile = corridor[(mote * 11) % corridor.len()];
         let a = particle_hash(tile, mote);
         let b = particle_hash(tile, mote + 31);
         let c = particle_hash(tile, mote + 67);
         let phase = (time * (0.10 + a * 0.08) + b).fract();
         let base = frame(world, tile, (1, 0), 0.0, 1.0);
-        let (offset, color, glow) = if volcanic {
+        let (offset, color, glow) = if terran {
+            let y = 0.75 + (time * (0.55 + a * 0.35) + b * std::f32::consts::TAU).sin() * 0.40;
+            let glow = if tile.normal().dot(sun) < 0.15 {
+                2.2 + (time * 3.0 + b * std::f32::consts::TAU).sin() * 0.8
+            } else {
+                0.9
+            };
+            (Vec3::new((phase - 0.5) * 0.7, y, (c - 0.5) * 0.55), [0.82, 0.98, 0.42], glow)
+        } else if oceanic {
+            (Vec3::new((b - 0.5) * 0.35, 0.25 + phase * 0.70, (c - 0.5) * 0.35), [0.62, 0.94, 1.0], 1.8)
+        } else if volcanic {
             (Vec3::new((b - 0.5) * 0.45, 0.12 + phase * 1.25, (c - 0.5) * 0.45), [1.0, 0.32, 0.06], 2.8)
         } else if desert {
             (Vec3::new((phase - 0.5) * 1.4, 0.08 + a * 0.18 + (time + b).sin() * 0.04, (c - 0.5) * 0.35), [1.0, 0.78, 0.36], 1.6)
@@ -479,7 +492,7 @@ fn ambient_particles(sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
         };
         let fade = (phase * std::f32::consts::PI).sin().max(0.15);
         cube(base * Mat4::from_translation(offset) * Mat4::from_scale(Vec3::splat(0.025 + 0.018 * (1.0 - phase))),
-            color, if desert { glow } else { glow * fade })
+            color, if terran || desert { glow } else { glow * fade })
     }).collect()
 }
 
@@ -683,7 +696,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
     let world = &sim.level.world;
     out.cubes.extend(route_preview_markers(world, sim, route_preview));
     out.cubes.extend(skill_preview_markers(world, sim, skill_preview, super::render_time(sim.tick, frame_alpha)));
-    out.cubes.extend(ambient_particles(sim, frame_alpha));
+    out.cubes.extend(ambient_particles(sim, frame_alpha, sun));
     out.cubes.extend(victory_fireworks(world, sim, frame_alpha));
     let revealed = |tile| sim.level.revealed.contains(&tile);
     out.model_glow(ModelId::DropPod, frame(world, sim.level.pod_tile, sim.level.initial_direction, 0.0, 1.0), [1.0, 0.75, 0.35], 0.6);
@@ -1195,23 +1208,34 @@ mod tests {
 
     #[test]
     fn biome_particles_are_bounded_deterministic_and_animated() {
-        for planet in [3, 4, 5] {
+        for planet in [1, 2, 3, 4, 5] {
             let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(planet, 1));
-            if planet == 5 {
-                assert_eq!(sim.level.world.theme, PlanetTheme::AetherDesert);
+            let sun = sim.level.pod_tile.normal();
+            let first = ambient_particles(&sim, 0.25, sun);
+            assert_eq!(first.len(), if planet <= 2 { 12 } else { 16 });
+            match sim.level.world.theme {
+                PlanetTheme::Terran => {
+                    assert!(first.iter().all(|mote| mote.color[..3] == [0.82, 0.98, 0.42]));
+                    let night = ambient_particles(&sim, 0.25, -sun);
+                    assert!(first.iter().zip(night).all(|(day, night)| night.color[3] > day.color[3]));
+                }
+                PlanetTheme::Archipelago => {
+                    assert!(first.iter().all(|mote| mote.color[..3] == [0.62, 0.94, 1.0]));
+                }
+                PlanetTheme::AetherDesert => {
+                    assert!(first.iter().all(|mote| mote.color == [1.0, 0.78, 0.36, 1.6]));
+                }
+                _ => {}
             }
-            let first = ambient_particles(&sim, 0.25);
-            assert_eq!(first.len(), 16);
-            if planet == 5 {
-                assert!(first.iter().all(|mote| mote.color == [1.0, 0.78, 0.36, 1.6]));
-            }
-            assert_eq!(first, ambient_particles(&sim, 0.25));
+            assert_eq!(first, ambient_particles(&sim, 0.25, sun));
+            let revealed = sim.level.revealed.clone();
+            sim.level.revealed.clear();
+            assert!(ambient_particles(&sim, 0.25, sun).is_empty());
+            sim.level.revealed = revealed;
             sim.tick = 4;
-            assert!(first.iter().zip(ambient_particles(&sim, 0.25)).any(|(a, b)|
+            assert!(first.iter().zip(ambient_particles(&sim, 0.25, sun)).any(|(a, b)|
                 a.model.w_axis.truncate().distance(b.model.w_axis.truncate()) > 0.001));
         }
-        let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
-        assert!(ambient_particles(&sim, 0.25).is_empty());
     }
 
     #[test]
