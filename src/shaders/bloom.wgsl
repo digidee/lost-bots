@@ -41,17 +41,27 @@ fn fs_bright(i : VSOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_blur(i : VSOut) -> @location(0) vec4<f32> {
-    // Separable 9-tap gaussian (classic sigma-2 weights).
+    // Separable Gaussian blur with energy-conserving horizontal anamorphic streaks.
     let d = pu.params.xy;
+    let horizontal = abs(d.x) > abs(d.y);
     let c0 = textureSample(src_tex, src_smp, i.uv).rgb;
     let o1 = d * 1.0;
     let o2 = d * 2.0;
     let o3 = d * 3.0;
     let o4 = d * 4.0;
-    var sum = c0 * 0.227027;
-    sum = sum + (textureSample(src_tex, src_smp, i.uv + o1).rgb + textureSample(src_tex, src_smp, i.uv - o1).rgb) * 0.1945946;
-    sum = sum + (textureSample(src_tex, src_smp, i.uv + o2).rgb + textureSample(src_tex, src_smp, i.uv - o2).rgb) * 0.1216216;
-    sum = sum + (textureSample(src_tex, src_smp, i.uv + o3).rgb + textureSample(src_tex, src_smp, i.uv - o3).rgb) * 0.054054;
-    sum = sum + (textureSample(src_tex, src_smp, i.uv + o4).rgb + textureSample(src_tex, src_smp, i.uv - o4).rgb) * 0.016216;
+    let gaussian_energy = 0.227027 + 2.0 * (0.1945946 + 0.1216216 + 0.054054 + 0.016216);
+    let energy = gaussian_energy + select(0.0, 2.0 * (0.055 + 0.025), horizontal);
+    let scale = 1.0 / energy;
+    var sum = c0 * 0.227027 * scale;
+    sum = sum + (textureSample(src_tex, src_smp, i.uv + o1).rgb + textureSample(src_tex, src_smp, i.uv - o1).rgb) * 0.1945946 * scale;
+    sum = sum + (textureSample(src_tex, src_smp, i.uv + o2).rgb + textureSample(src_tex, src_smp, i.uv - o2).rgb) * 0.1216216 * scale;
+    sum = sum + (textureSample(src_tex, src_smp, i.uv + o3).rgb + textureSample(src_tex, src_smp, i.uv - o3).rgb) * 0.054054 * scale;
+    sum = sum + (textureSample(src_tex, src_smp, i.uv + o4).rgb + textureSample(src_tex, src_smp, i.uv - o4).rgb) * 0.016216 * scale;
+    if (horizontal) {
+        let o5 = d * 6.5;
+        let o6 = d * 10.5;
+        sum = sum + (textureSample(src_tex, src_smp, i.uv + o5).rgb + textureSample(src_tex, src_smp, i.uv - o5).rgb) * 0.055 * scale;
+        sum = sum + (textureSample(src_tex, src_smp, i.uv + o6).rgb + textureSample(src_tex, src_smp, i.uv - o6).rgb) * 0.025 * scale;
+    }
     return vec4<f32>(sum, 1.0);
 }

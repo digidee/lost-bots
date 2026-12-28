@@ -56,6 +56,26 @@ pub fn bright_weight(lum: f32) -> f32 {
     k * k * (3.0 - 2.0 * k)
 }
 
+/// Normalized separable bloom kernel (Rust mirror for tests).
+#[cfg(test)]
+pub fn bloom_kernel_weights(horizontal: bool) -> Vec<f32> {
+    let gaussian = [
+        0.227027,
+        0.1945946, 0.1945946,
+        0.1216216, 0.1216216,
+        0.054054, 0.054054,
+        0.016216, 0.016216,
+    ];
+    let anamorphic = [0.055, 0.055, 0.025, 0.025];
+    let extra_energy = if horizontal { anamorphic.iter().sum() } else { 0.0 };
+    let scale = 1.0 / (gaussian.iter().sum::<f32>() + extra_energy);
+    let mut weights = gaussian.to_vec();
+    if horizontal {
+        weights.extend(anamorphic);
+    }
+    weights.into_iter().map(|weight| weight * scale).collect()
+}
+
 /// Fullscreen-triangle UV (WGSL golden rule) — Rust mirror for tests.
 #[cfg(test)]
 pub fn fulltri_uv(vi: u32) -> [f32; 2] {
@@ -687,6 +707,16 @@ mod tests {
         assert_eq!(lightning_pulse(0.0), lightning_pulse(0.0));
         assert!(lightning_pulse(0.08) < lightning_pulse(0.0));
         assert_eq!(lightning_pulse(2.0), 0.0);
+    }
+
+    #[test]
+    fn bloom_kernel_weights_stay_bounded_and_energy_conserving() {
+        for horizontal in [false, true] {
+            let weights = bloom_kernel_weights(horizontal);
+            let energy: f32 = weights.iter().sum();
+            assert!((energy - 1.0).abs() <= 1e-4, "kernel energy: {energy}");
+            assert!(weights.iter().all(|weight| *weight > 0.0));
+        }
     }
 
     #[test]
