@@ -248,6 +248,28 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     gloss = mix(gloss, 0.78, is_entity);
     tint = mix(tint, vec3<f32>(0.85, 0.90, 0.96), is_entity);
 
+    if mat_class <= 0.20 && is_entity < 0.2
+        && (ru.temporal.z < 2.5 || ru.temporal.z > 3.5) {
+        let elev = (length(p) - 68.25) / 0.85;
+        if elev >= -0.1 && elev < 1.15 {
+            let coord = atlas_coord(p);
+            let face_min = i32(coord.x / 64) * 64;
+            let offsets = array<vec2<i32>, 4>(
+                vec2<i32>(1, 0), vec2<i32>(-1, 0),
+                vec2<i32>(0, 1), vec2<i32>(0, -1)
+            );
+            var adjacent_water = 0.0;
+            for (var ni = 0; ni < 4; ni = ni + 1) {
+                let neighbor_coord = clamp(coord + offsets[ni], vec2<i32>(face_min, 0), vec2<i32>(face_min + 63, 63));
+                let neighbor = textureLoad(height_tex, neighbor_coord, 0);
+                adjacent_water = max(adjacent_water, select(0.0, 1.0, neighbor.r >= 0.5 && neighbor.g <= 5.0 / 255.0));
+            }
+            let wet_shore = (1.0 - smoothstep(0.0, 1.15, max(elev, 0.0))) * adjacent_water;
+            gloss = mix(gloss, 0.58, wet_shore);
+            tint = mix(tint, vec3<f32>(0.68, 0.80, 0.88), wet_shore * 0.5);
+        }
+    }
+
     var refl_n = n;
     if mat_class > 0.20 && mat_class < 0.50 && is_entity < 0.2 {
         let wave_a = sin(dot(p, vec3<f32>(1.15, 0.45, 0.85)) - ru.params.z * 1.6);
