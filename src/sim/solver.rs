@@ -110,6 +110,16 @@ impl AutoSolver {
                     blocker_trap_cost: 160,
                 },
             ),
+            (
+                "SURGICAL",
+                PolicyWeights {
+                    step_cost: 10,
+                    turn_cost: 6,
+                    skill_cost: 220,
+                    trap_cost: 70,
+                    blocker_trap_cost: 180,
+                },
+            ),
         ];
         let mut candidates: Vec<Candidate> = Vec::new();
         let mut prune_safe = false;
@@ -117,7 +127,7 @@ impl AutoSolver {
             if policy_name == "SAFE" && prune_safe {
                 continue;
             }
-            if policy_name == "MINIMAL"
+            if matches!(policy_name, "MINIMAL" | "SURGICAL")
                 && candidates.iter().any(|(_, _, _, (sim, skills))| {
                     sim.status == crate::sim::GameStatus::Won
                         && *skills <= 3
@@ -604,6 +614,7 @@ impl BenchReport {
             self.results.iter().filter(|run| run.policy == "SAFE").count(),
             self.results.iter().filter(|run| run.policy == "THRIFTY").count(),
             self.results.iter().filter(|run| run.policy == "MINIMAL").count(),
+            self.results.iter().filter(|run| run.policy == "SURGICAL").count(),
         ];
         writeln!(
             output,
@@ -619,8 +630,8 @@ impl BenchReport {
         .unwrap();
         writeln!(
             output,
-            "POLICIES FAST={} SAFE={} THRIFTY={} MINIMAL={}",
-            policies[0], policies[1], policies[2], policies[3]
+            "POLICIES FAST={} SAFE={} THRIFTY={} MINIMAL={} SURGICAL={}",
+            policies[0], policies[1], policies[2], policies[3], policies[4]
         )
         .unwrap();
         output
@@ -1777,6 +1788,42 @@ mod tests {
         while sim.status == crate::sim::GameStatus::Running && sim.tick < time_limit {
             let status = solver.step(&mut sim).unwrap();
             assert!(status.starts_with("AUTO[MINIMAL]: "));
+            assert!(status.is_ascii());
+            sim.tick();
+        }
+        assert_eq!(sim.status, crate::sim::GameStatus::Won);
+        assert!(sim.time_left_ticks() * 100 >= time_limit * 70);
+        assert!(sim.bots.iter().all(|bot| {
+            !matches!(bot.state, BotState::Splatted | BotState::LostToHazard)
+        }));
+    }
+
+    #[test]
+    fn surgical_policy_is_ascii_and_never_degrades_benchmark_quality() {
+        let report = run_benchmark(20, 5);
+        assert_eq!(report.runs, 100);
+        assert_eq!(report.wins, 100);
+        assert_eq!(report.total_lost, 0);
+        assert_eq!(report.survival_pct(), 100.0);
+        assert!(report.avg_skills() < 3.71);
+        let formatted = report.format_ascii();
+        assert!(formatted.is_ascii());
+        assert!(formatted.contains("MINIMAL="));
+        assert!(formatted.contains("SURGICAL="));
+
+        let surgical = report
+            .results
+            .iter()
+            .find(|run| run.policy == "SURGICAL")
+            .expect("SURGICAL must strictly improve at least one candidate");
+        let level = crate::voxel::r#gen::generate_level(surgical.planet, surgical.seed);
+        let time_limit = level.time_limit_ticks;
+        let mut sim = GameSim::new(level);
+        let mut solver = AutoSolver::new(&sim.level);
+        assert_eq!(solver.policy_name, "SURGICAL");
+        while sim.status == crate::sim::GameStatus::Running && sim.tick < time_limit {
+            let status = solver.step(&mut sim).unwrap();
+            assert!(status.starts_with("AUTO[SURGICAL]: "));
             assert!(status.is_ascii());
             sim.tick();
         }
