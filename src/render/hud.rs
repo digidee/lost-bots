@@ -78,7 +78,14 @@ fn best_stars_text(stars: u8) -> String {
 }
 
 fn fps_text(fps: f32) -> String {
-    if fps > 0.5 { format!("{:.0} FPS", fps.clamp(0.0, 1000.0)) } else { String::new() }
+    if fps == f32::INFINITY {
+        "1000 FPS | 1.0 ms".to_string()
+    } else if fps > 0.5 && fps.is_finite() {
+        let clamped = fps.clamp(0.5, 1000.0);
+        format!("{:.0} FPS | {:.1} ms", clamped, 1000.0 / clamped)
+    } else {
+        String::new()
+    }
 }
 
 fn button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, action: HudAction, actions: &mut Vec<HudAction>) {
@@ -256,11 +263,12 @@ mod tests {
 
     #[test]
     fn fps_label_is_strictly_ascii_bounded_and_hidden_at_threshold() {
-        assert_eq!(fps_text(59.6), "60 FPS");
-        assert_eq!(fps_text(f32::INFINITY), "1000 FPS");
+        assert_eq!(fps_text(60.0), "60 FPS | 16.7 ms");
+        assert_eq!(fps_text(f32::INFINITY), "1000 FPS | 1.0 ms");
         assert_eq!(fps_text(f32::NAN), "");
         assert_eq!(fps_text(0.5), "");
-        assert!(fps_text(1000.0).len() <= 9);
+        assert!(fps_text(1000.0).len() <= 20);
+        assert!([fps_text(60.0), fps_text(f32::INFINITY)].iter().all(|text| text.is_ascii()));
         assert!(include_str!("hud.rs").is_ascii());
     }
 

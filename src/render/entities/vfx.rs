@@ -1,0 +1,454 @@
+use glam::{Mat3, Mat4, Vec3};
+
+use crate::sim::{Bot, BotState, GameSim, GameStatus, SkillKind};
+use crate::voxel::{surface_pos_for, sphere_to_tile, PlanetTheme, TileCoord, World};
+use crate::render::models::ModelId;
+use super::bots::{bot_frame, bot_position};
+use super::{cube, frame, frame_at, EInst, SCANNER_DURATION_TICKS, SCANNER_RADIUS_TILES};
+
+pub fn skill_particles(world: &World, bot: &Bot, frame_alpha: f32, phase: f32) -> Vec<EInst> {
+    let position = bot_position(world, bot, frame_alpha);
+    let up = position.normalize();
+    let base = bot_frame(position, up, bot, frame_alpha, 0.0, 1.0);
+    let digger = bot.skills.contains(&SkillKind::Digger);
+    let color = if digger { [1.0, 0.62, 0.12] }
+        else if bot.skills.contains(&SkillKind::Builder) { [0.15, 0.85, 1.0] }
+        else { [1.0, 0.25, 0.06] };
+    (0..6).map(|i| {
+        let side = (i as f32 - 2.5) * 0.09;
+        let travel = phase * 0.42;
+        let offset = if digger {
+            Vec3::new(side, -0.08 - travel, (i % 2) as f32 * 0.08 - 0.04)
+        } else {
+            Vec3::new(side, 0.10 + phase * 0.18, 0.25 + travel)
+        };
+        cube(base * Mat4::from_translation(offset)
+            * Mat4::from_scale(Vec3::splat(0.045 + 0.025 * (1.0 - phase))), color, 3.2)
+    }).collect()
+}
+
+pub fn skill_active_accents(world: &World, bot: &Bot, tick: u32, frame_alpha: f32) -> Vec<EInst> {
+    let builder = bot.skills.contains(&SkillKind::Builder);
+    let excavator = [SkillKind::Basher, SkillKind::Digger, SkillKind::Miner]
+        .into_iter()
+        .any(|skill| bot.skills.contains(&skill));
+    let climber = bot.state == BotState::Marching && bot.skills.contains(&SkillKind::Climber);
+    let floater = bot.state == BotState::Falling && bot.skills.contains(&SkillKind::Floater);
+    if !builder && !excavator && !climber && !floater {
+        return Vec::new();
+    }
+    let position = bot_position(world, bot, frame_alpha);
+    let base = bot_frame(position, position.normalize(), bot, frame_alpha, 0.0, 1.0);
+    let time = tick as f32 + frame_alpha;
+    if climber || floater {
+        return (0..2).map(|i| {
+            let seed = bot.id as f32 * 0.618_034 + i as f32 * 0.37;
+            let flicker = 0.5 + 0.5 * (time * 8.0 + seed).sin();
+            let (offset, scale, color, glow) = if climber {
+                (Vec3::new((i as f32 - 0.5) * 0.12, 0.22 + i as f32 * 0.10, 0.34),
+                    Vec3::new(0.028, 0.018, 0.065 + flicker * 0.02), [0.52, 0.78, 1.0], 1.8 + flicker)
+            } else {
+                (Vec3::new((i as f32 - 0.5) * 0.26, -0.16 - i as f32 * 0.08 - flicker * 0.04, 0.0),
+                    Vec3::splat(0.025 + flicker * 0.01), [0.24, 0.94, 1.0], 2.0 + flicker)
+            };
+            cube(base * Mat4::from_translation(offset) * Mat4::from_scale(scale), color, glow)
+        }).collect();
+    }
+    let color = if builder { [0.15, 0.85, 1.0] } else { [1.0, 0.62, 0.12] };
+    (0..2).map(|i| {
+        let seed = bot.id as f32 * 0.618_034 + i as f32 * 0.37;
+        let flicker = 0.5 + 0.5 * (time * 8.0 + seed).sin();
+        let offset = if builder {
+            Vec3::new((i as f32 - 0.5) * 0.07, 0.16 + i as f32 * 0.05,
+                0.38 + 0.06 * flicker)
+        } else {
+            Vec3::new((i as f32 - 0.5) * 0.08, -0.10 - i as f32 * 0.06,
+                0.24 + 0.05 * flicker)
+        };
+        cube(base * Mat4::from_translation(offset) * Mat4::from_scale(Vec3::splat(0.025 + 0.01 * flicker)),
+            color, 1.8 + flicker)
+    }).collect()
+}
+pub fn ship_launch_offset(position: Vec3, won: bool, frame_alpha: f32) -> Vec3 {
+    if !won { return Vec3::ZERO; }
+    let t = frame_alpha.clamp(0.0, 1.0);
+    position.normalize() * (12.0 * t)
+}
+
+pub fn ship_idle_ion_wisps(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    if sim.status != GameStatus::Running
+        || !sim.level.revealed.contains(&sim.level.ship_tile)
+    {
+        return Vec::new();
+    }
+    let time = sim.tick as f32 + frame_alpha;
+    let pulse = 0.5 + 0.5 * (time * 4.0).sin();
+    let base = frame(world, sim.level.ship_tile, (1, 0), 0.0, 1.0);
+    (0..2).map(|i| {
+        let offset = Vec3::new((i as f32 - 0.5) * 0.23, 0.27, -0.59 - pulse * 0.025);
+        cube(base * Mat4::from_translation(offset)
+            * Mat4::from_scale(Vec3::new(0.038 + pulse * 0.008, 0.038 + pulse * 0.008, 0.10 + pulse * 0.035)),
+            [0.18, 0.90, 1.0], 1.4 + pulse * 0.8)
+    }).collect()
+}
+
+pub fn ship_liftoff_plume(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    if sim.status != GameStatus::Won || !sim.level.revealed.contains(&sim.level.ship_tile) {
+        return Vec::new();
+    }
+    let t = frame_alpha.clamp(0.0, 1.0);
+    if t <= 0.01 { return Vec::new(); }
+    let up = sim.level.ship_tile.normal();
+    let base = surface_pos_for(sim.level.ship_tile, world.height(sim.level.ship_tile));
+    let launch_height = 12.0 * t;
+    let tangent_frame = frame_at(base, up, sim.level.ship_tile, (1, 0), 0.0, 1.0);
+    (0..8).map(|i| {
+        let frac = (i as f32 + 0.5) / 8.0;
+        let height = (launch_height * (1.0 - frac * 0.88)).max(0.15);
+        let wobble = i as f32 * 1.9 + t * 14.0;
+        let offset = Vec3::new(wobble.sin() * 0.08 * frac, height, wobble.cos() * 0.08 * frac);
+        let radius = 0.10 + 0.14 * frac;
+        let blend = ((frac - 0.45) / 0.55).clamp(0.0, 1.0);
+        let cyan = [0.45, 0.96, 1.0];
+        let amber = [1.0, 0.68, 0.18];
+        let color = [
+            cyan[0] * (1.0 - blend) + amber[0] * blend,
+            cyan[1] * (1.0 - blend) + amber[1] * blend,
+            cyan[2] * (1.0 - blend) + amber[2] * blend,
+        ];
+        cube(tangent_frame * Mat4::from_translation(offset)
+            * Mat4::from_scale(Vec3::new(radius, 0.22 + 0.12 * t, radius)), color, 3.6 - 1.6 * frac)
+    }).collect()
+}
+
+pub fn ship_liftoff_shockwave(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    if sim.status != GameStatus::Won || !sim.level.revealed.contains(&sim.level.ship_tile) {
+        return Vec::new();
+    }
+    let t = frame_alpha.clamp(0.0, 1.0);
+    let up = sim.level.ship_tile.normal();
+    let base = surface_pos_for(sim.level.ship_tile, world.height(sim.level.ship_tile));
+    let tangent_frame = frame_at(base, up, sim.level.ship_tile, (1, 0), 0.08, 1.0);
+    let radius = 0.75 + t * 2.4;
+    (0..16).map(|i| {
+        let angle = i as f32 / 16.0 * std::f32::consts::TAU;
+        let matrix = tangent_frame * Mat4::from_rotation_y(angle)
+            * Mat4::from_translation(Vec3::new(radius, 0.0, 0.0))
+            * Mat4::from_scale(Vec3::new(0.20 + 0.12 * t, 0.04, 0.11));
+        cube(matrix, [0.35, 0.92, 1.0], (2.8 * (1.0 - 0.55 * t)).max(0.8))
+    }).collect()
+}
+
+pub fn victory_fireworks(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    if sim.status != GameStatus::Won || !sim.level.revealed.contains(&sim.level.ship_tile) {
+        return Vec::new();
+    }
+    let t = frame_alpha.clamp(0.0, 1.0);
+    let up = sim.level.ship_tile.normal();
+    let tangent = up.cross(Vec3::Y).normalize_or(up.cross(Vec3::X).normalize());
+    let bitangent = up.cross(tangent).normalize();
+    let base = surface_pos_for(sim.level.ship_tile, world.height(sim.level.ship_tile));
+    let center = base + ship_launch_offset(base, true, t);
+    let colors = [[0.15, 0.92, 1.0], [1.0, 0.80, 0.14], [0.18, 1.0, 0.45]];
+    (0..18).map(|i| {
+        let ring = i / 6;
+        let angle = (i % 6) as f32 / 6.0 * std::f32::consts::TAU + ring as f32 * 0.35;
+        let radius = 0.35 + t * (1.2 + ring as f32 * 0.45);
+        let offset = (tangent * angle.cos() + bitangent * angle.sin()) * radius + up * ring as f32 * 0.18;
+        cube(Mat4::from_translation(center + offset) * Mat4::from_scale(Vec3::splat(0.09)), colors[i % 3], 3.8)
+    }).collect()
+}
+pub fn scanner_pulse(world: &World, sim: &GameSim, scanner_until_tick: u32) -> Vec<EInst> {
+    if sim.tick > scanner_until_tick || scanner_until_tick == 0 {
+        return Vec::new();
+    }
+    let start = scanner_until_tick.saturating_sub(SCANNER_DURATION_TICKS);
+    let elapsed = sim.tick.saturating_sub(start);
+    let progress = elapsed as f32 / SCANNER_DURATION_TICKS as f32;
+    let origin = sim.bots.iter().find(|bot| bot.alive()).map(|bot| bot.tile).unwrap_or(sim.level.pod_tile);
+    let up = origin.normal();
+    let tangent = up.cross(Vec3::Y).normalize_or(up.cross(Vec3::X).normalize());
+    let bitangent = up.cross(tangent).normalize();
+    let radius = SCANNER_RADIUS_TILES * progress;
+    let ping = sim.scanner_ping();
+    let color = if ping.warm { [1.0, 0.38, 0.08] } else { [0.12, 0.48, 1.0] };
+    (0..20).map(|i| {
+        let angle = i as f32 / 20.0 * std::f32::consts::TAU;
+        let direction = tangent * angle.cos() + bitangent * angle.sin();
+        let tile = sphere_to_tile(up + direction * radius);
+        let lift = 0.28 + (1.0 - progress) * 0.35;
+        cube(frame(world, tile, (1, 0), lift, 0.16 + 0.12 * (1.0 - progress)), color, 2.2)
+    }).collect()
+}
+pub fn drop_pod_deploy_pulse(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    if sim.status != GameStatus::Running
+        || sim.spawned >= sim.level.drop_count as u64
+        || sim.tick % 8 >= 3
+    {
+        return Vec::new();
+    }
+    let phase = ((sim.tick % 8) as f32 + frame_alpha.clamp(0.0, 1.0)) / 3.0;
+    let radius = 0.42 + phase * 0.48;
+    let glow = 2.6 * (1.0 - phase * 0.5);
+    let base = frame(world, sim.level.pod_tile, (1, 0), 0.05, 1.0);
+    (0..10).map(|i| {
+        let angle = i as f32 / 10.0 * std::f32::consts::TAU;
+        let color = if i % 2 == 0 { [0.15, 0.9, 1.0] } else { [1.0, 0.78, 0.12] };
+        cube(base * Mat4::from_rotation_y(angle)
+            * Mat4::from_translation(Vec3::new(radius, 0.0, 0.0))
+            * Mat4::from_scale(Vec3::new(0.12, 0.025, 0.055)), color, glow)
+    }).collect()
+}
+
+pub fn drop_pod_hatch_sparks(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    if sim.status != GameStatus::Running
+        || sim.spawned >= sim.level.drop_count as u64
+        || !sim.level.revealed.contains(&sim.level.pod_tile)
+    {
+        return Vec::new();
+    }
+    let time = sim.tick as f32 + frame_alpha;
+    let base = frame(world, sim.level.pod_tile, sim.level.initial_direction, 0.0, 1.0);
+    (0..3).map(|i| {
+        let phase = (time * 0.65 + i as f32 / 3.0).fract();
+        let angle = i as f32 / 3.0 * std::f32::consts::TAU;
+        let radial = 0.08 + phase * 0.20;
+        let offset = Vec3::new(
+            angle.cos() * radial,
+            0.34 + phase * 0.38,
+            0.30 + angle.sin() * radial,
+        );
+        cube(base * Mat4::from_translation(offset)
+            * Mat4::from_scale(Vec3::splat(0.032 * (1.0 - phase * 0.5))),
+            [1.0, 0.78, 0.24], 2.0 + (1.0 - phase) * 1.2)
+    }).collect()
+}
+
+pub fn ship_boarding_beam(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    if sim.status != GameStatus::Running
+        || sim.saved == 0
+        || !sim.level.revealed.contains(&sim.level.ship_tile)
+    {
+        return Vec::new();
+    }
+    let time = crate::render::render_time(sim.tick, frame_alpha);
+    let base = frame(world, sim.level.ship_tile, (1, 0), 0.0, 1.0);
+    (0..3).flat_map(|ring| {
+        let phase = (time * 0.9 + ring as f32 / 3.0).fract();
+        let y = 0.08 + phase * 0.62;
+        let radius = 0.42 - phase * 0.14;
+        let emissive = 2.8 * (1.0 - phase * 0.55);
+        (0..4).map(move |seg| {
+            let angle = seg as f32 * std::f32::consts::FRAC_PI_2 + time * 1.2 + ring as f32 * 0.5;
+            cube(base * Mat4::from_rotation_y(angle)
+                * Mat4::from_translation(Vec3::new(radius, y, 0.0))
+                * Mat4::from_scale(Vec3::new(0.16, 0.024, 0.045)),
+                [0.22, 0.98, 0.62], emissive)
+        })
+    }).collect()
+}
+
+pub fn gate_open_halo(world: &World, tile: TileCoord, tick: u32, frame_alpha: f32) -> Vec<EInst> {
+    let time = tick as f32 + frame_alpha;
+    let base = frame(world, tile, (1, 0), 0.0, 1.0);
+    let glow = 2.2 + 0.8 * (time * 3.0).sin();
+    (0..6).map(|i| {
+        let t = i as f32 / 5.0;
+        let offset = Vec3::new((t - 0.5) * 0.72, 0.25 + (t * std::f32::consts::PI).sin() * 0.85, 0.0);
+        cube(base * Mat4::from_translation(offset) * Mat4::from_scale(Vec3::splat(0.07)),
+            [0.1, 1.0, 0.45], glow)
+    }).collect()
+}
+
+pub fn gate_closed_curtain(world: &World, tile: TileCoord, tick: u32, frame_alpha: f32) -> Vec<EInst> {
+    let time = tick as f32 + frame_alpha;
+    (0..3).map(|segment| {
+        let shimmer = 0.5 + 0.5 * (time * 4.0 + segment as f32 * 0.8).sin();
+        let color = if segment % 2 == 0 { [0.12, 0.90, 1.0] } else { [1.0, 0.34, 0.22] };
+        let barrier = frame(world, tile, (1, 0), 0.35 + segment as f32 * 0.42, 1.0)
+            * Mat4::from_scale(Vec3::new(0.65, 0.020 + shimmer * 0.010, 0.065));
+        cube(barrier, color, 2.4 + shimmer * 1.2)
+    }).collect()
+}
+
+pub fn trap_active_flare(world: &World, tile: TileCoord, frame_alpha: f32) -> Vec<EInst> {
+    let pulse = 0.5 + 0.5 * (frame_alpha.clamp(0.0, 1.0) * std::f32::consts::PI).sin();
+    vec![
+        cube(frame(world, tile, (1, 0), 0.34, 1.0)
+            * Mat4::from_scale(Vec3::new(0.13 + pulse * 0.02, 0.055 + pulse * 0.015, 0.13)),
+            [1.0, 0.24, 0.08], 3.2 + pulse * 1.4),
+        cube(frame(world, tile, (1, 0), 0.39, 1.0)
+            * Mat4::from_scale(Vec3::splat(0.065 + pulse * 0.015)),
+            [1.0, 0.68, 0.12], 4.0 + pulse * 1.6),
+    ]
+}
+
+pub fn pressure_plate_state_ring(world: &World, tile: TileCoord, open: bool, tick: u32, frame_alpha: f32) -> Vec<EInst> {
+    let time = tick as f32 + frame_alpha;
+    let pulse = 0.5 + 0.5 * (time * 2.5).sin();
+    let color = if open { [0.10, 1.0, 0.65] } else { [1.0, 0.55, 0.08] };
+    let glow = if open { 2.8 } else { 1.8 + pulse * 1.2 };
+    let base = frame(world, tile, (1, 0), 0.045, 1.0);
+    (0..16).map(|i| {
+        let angle = i as f32 / 16.0 * std::f32::consts::TAU;
+        let scale = if open { 1.0 } else { 0.85 + pulse * 0.3 };
+        let matrix = base * Mat4::from_rotation_y(angle)
+            * Mat4::from_translation(Vec3::new(0.48, 0.0, 0.0))
+            * Mat4::from_scale(Vec3::new(0.10, 0.018, 0.045) * scale);
+        cube(matrix, color, glow)
+    }).collect()
+}
+
+pub fn scanner_beacon(world: &World, sim: &GameSim, scanner_until_tick: u32) -> Vec<(ModelId, EInst)> {
+    if sim.tick > scanner_until_tick || scanner_until_tick == 0 {
+        return Vec::new();
+    }
+    let origin = sim.bots.iter().find(|bot| bot.alive()).map(|bot| bot.tile).unwrap_or(sim.level.pod_tile);
+    let up = origin.normal();
+    let forward = (sim.level.ship_tile.normal() - up * sim.level.ship_tile.normal().dot(up))
+        .normalize_or(up.cross(Vec3::X).normalize());
+    let right = up.cross(forward).normalize();
+    let base = Mat4::from_translation(frame(world, origin, (1, 0), 2.2, 0.55).w_axis.truncate())
+        * Mat4::from_mat3(Mat3::from_cols(right, up, forward))
+        * Mat4::from_scale(Vec3::splat(0.55));
+    let color = if sim.scanner_ping().warm { [1.0, 0.72, 0.08] } else { [0.15, 0.72, 1.0] };
+    vec![(ModelId::HoloArrow, cube(base, color, 3.0))]
+}
+
+pub fn portal_ring(world: &World, tile: TileCoord, color: [f32; 3], phase: f32) -> Vec<EInst> {
+    let radius = 0.18 + 0.38 * phase;
+    let lift = 0.08 + 0.28 * (1.0 - phase);
+    (0..16).map(|i| {
+        let angle = i as f32 / 16.0 * std::f32::consts::TAU + phase * 0.8;
+        let offset = frame(world, tile, (1, 0), lift, 0.055).w_axis.truncate();
+        let center = offset + (tile.face.u_axis() * angle.cos() + tile.face.v_axis() * angle.sin()) * radius;
+        cube(Mat4::from_translation(center) * frame(world, tile, (1, 0), 0.0, 1.0)
+            * Mat4::from_scale(Vec3::splat(0.07)), color, 3.5)
+    }).collect()
+}
+
+pub fn portal_sparks(world: &World, tile: TileCoord, color: [f32; 3], phase: f32) -> Vec<EInst> {
+    let phase = phase.fract();
+    let base = frame(world, tile, (1, 0), 0.0, 1.0);
+    (0..4).map(|i| {
+        let angle = i as f32 / 4.0 * std::f32::consts::TAU + phase * std::f32::consts::TAU;
+        let radius = 0.20 - 0.06 * phase;
+        let offset = Vec3::new(angle.cos() * radius, 0.08 + phase * 0.62, angle.sin() * radius);
+        cube(base * Mat4::from_translation(offset) * Mat4::from_scale(Vec3::splat(0.035)), color, 2.4)
+    }).collect()
+}
+
+pub fn particle_hash(tile: TileCoord, mote: usize) -> f32 {
+    let n = (tile.index() as u32).wrapping_mul(17) ^ (mote as u32 + 1).wrapping_mul(101);
+    ((n as f32 * 0.0001 + 0.37).sin() * 0.5 + 0.5).clamp(0.0, 1.0)
+}
+
+pub fn ambient_particles(sim: &GameSim, frame_alpha: f32, sun: Vec3) -> Vec<EInst> {
+    let world = &sim.level.world;
+    let terran = world.theme == PlanetTheme::Terran;
+    let oceanic = world.theme == PlanetTheme::Archipelago;
+    let volcanic = world.theme == PlanetTheme::VolcanicIron;
+    let cryo = world.theme == PlanetTheme::FrozenAlpine;
+    let desert = world.theme == PlanetTheme::AetherDesert;
+    if !terran && !oceanic && !volcanic && !cryo && !desert {
+        return Vec::new();
+    }
+    let pod_up = sim.level.pod_tile.normal();
+    let mut corridor: Vec<TileCoord> = sim.level.revealed.iter().copied()
+        .filter(|tile| tile.normal().dot(pod_up) > 0.998 && (!terran || !world.is_water(*tile)))
+        .collect();
+    corridor.sort_by_key(|tile| tile.index());
+    if corridor.is_empty() {
+        return Vec::new();
+    }
+    let time = sim.tick as f32 + frame_alpha;
+    let count = if terran || oceanic { 12 } else { 16 };
+    (0..count).map(|mote| {
+        let tile = corridor[(mote * 11) % corridor.len()];
+        let a = particle_hash(tile, mote);
+        let b = particle_hash(tile, mote + 31);
+        let c = particle_hash(tile, mote + 67);
+        let phase = (time * (0.10 + a * 0.08) + b).fract();
+        let base = frame(world, tile, (1, 0), 0.0, 1.0);
+        let (offset, color, glow) = if terran {
+            let y = 0.75 + (time * (0.55 + a * 0.35) + b * std::f32::consts::TAU).sin() * 0.40;
+            let glow = if tile.normal().dot(sun) < 0.15 {
+                2.2 + (time * 3.0 + b * std::f32::consts::TAU).sin() * 0.8
+            } else {
+                0.9
+            };
+            (Vec3::new((phase - 0.5) * 0.7, y, (c - 0.5) * 0.55), [0.82, 0.98, 0.42], glow)
+        } else if oceanic {
+            (Vec3::new((b - 0.5) * 0.35, 0.25 + phase * 0.70, (c - 0.5) * 0.35), [0.62, 0.94, 1.0], 1.8)
+        } else if volcanic {
+            (Vec3::new((b - 0.5) * 0.45, 0.12 + phase * 1.25, (c - 0.5) * 0.45), [1.0, 0.32, 0.06], 2.8)
+        } else if desert {
+            (Vec3::new((phase - 0.5) * 1.4, 0.08 + a * 0.18 + (time + b).sin() * 0.04, (c - 0.5) * 0.35), [1.0, 0.78, 0.36], 1.6)
+        } else {
+            (Vec3::new((phase - 0.5) * 1.4, 0.18 + a * 0.75 + (time + b).sin() * 0.10, (c - 0.5) * 0.7), [0.55, 0.85, 1.0], 2.8)
+        };
+        let fade = (phase * std::f32::consts::PI).sin().max(0.15);
+        cube(base * Mat4::from_translation(offset) * Mat4::from_scale(Vec3::splat(0.025 + 0.018 * (1.0 - phase))),
+            color, if terran || desert { glow } else { glow * fade })
+    }).collect()
+}
+pub fn bot_footstep_wake(world: &World, bot: &Bot, frame_alpha: f32) -> Option<EInst> {
+    if bot.state != BotState::Marching
+        || bot.prev_tile == bot.tile
+        || bot.skills.contains(&SkillKind::Blocker)
+        || bot.depth != 0
+    {
+        return None;
+    }
+    let (color, glow) = match world.theme {
+        PlanetTheme::Terran => ([0.65, 0.56, 0.38], 0.4),
+        PlanetTheme::Archipelago => ([0.55, 0.85, 0.92], 0.6),
+        PlanetTheme::FrozenAlpine => ([0.82, 0.94, 1.0], 0.8),
+        PlanetTheme::VolcanicIron => ([1.0, 0.42, 0.12], 1.4),
+        PlanetTheme::AetherDesert => ([0.95, 0.78, 0.42], 0.6),
+    };
+    let position = bot_position(world, bot, frame_alpha);
+    let base = bot_frame(position, position.normalize(), bot, frame_alpha, 0.0, 1.0);
+    Some(cube(
+        base * Mat4::from_translation(Vec3::new(0.0, 0.05 + frame_alpha * 0.08, -0.26 - frame_alpha * 0.14))
+            * Mat4::from_scale(Vec3::splat(0.042 * (1.0 - frame_alpha * 0.6))),
+        color,
+        glow,
+    ))
+}
+pub fn route_preview_markers(world: &World, sim: &GameSim, route_preview: &[TileCoord]) -> Vec<EInst> {
+    route_preview
+        .iter()
+        .filter(|tile| sim.level.revealed.contains(tile))
+        .map(|&tile| {
+            cube(
+                frame(world, tile, (1, 0), 0.06, 1.0)
+                    * Mat4::from_scale(Vec3::new(0.14, 0.04, 0.14)),
+                [0.15, 0.85, 1.0],
+                2.2,
+            )
+        })
+        .collect()
+}
+
+pub fn skill_preview_markers(
+    world: &World,
+    sim: &GameSim,
+    skill_preview: &[TileCoord],
+    time: f32,
+) -> Vec<EInst> {
+    let pulse = 0.5 + 0.5 * (time * 3.2).sin();
+    skill_preview
+        .iter()
+        .filter(|tile| sim.level.revealed.contains(tile))
+        .map(|&tile| {
+            cube(
+                frame(world, tile, (1, 0), 0.18 + pulse * 0.08, 1.0)
+                    * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_4)
+                    * Mat4::from_scale(Vec3::splat(0.22 + pulse * 0.04)),
+                [1.0, 0.72, 0.14],
+                2.8 + pulse * 0.8,
+            )
+        })
+        .collect()
+}

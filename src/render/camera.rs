@@ -2,7 +2,7 @@
 
 use glam::camera::rh::proj::directx;
 use glam::camera::rh::view::look_at_mat4;
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 
 use crate::voxel::{LAYER_H, PLANET_R};
 
@@ -11,6 +11,32 @@ pub const DIST_MAX: f32 = 320.0;
 pub const PRESET_SURFACE: f32 = 34.0;
 pub const PRESET_GLOBE: f32 = 160.0;
 pub const GLIDE_R: f32 = PLANET_R + 7.0 * LAYER_H;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Frustum {
+    planes: [Vec4; 6],
+}
+
+impl Frustum {
+    pub fn from_view_proj(vp: Mat4) -> Self {
+        let row0 = vp.row(0);
+        let row1 = vp.row(1);
+        let row2 = vp.row(2);
+        let row3 = vp.row(3);
+        let mut planes = [row3 + row0, row3 - row0, row3 + row1, row3 - row1, row2, row3 - row2];
+        for plane in &mut planes {
+            let length = plane.truncate().length();
+            if length > 0.0 {
+                *plane /= length;
+            }
+        }
+        Self { planes }
+    }
+
+    pub fn intersects_sphere(&self, center: Vec3, radius: f32) -> bool {
+        self.planes.iter().all(|p| p.truncate().dot(center) + p.w >= -radius)
+    }
+}
 
 pub fn smoothstepf(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
@@ -86,6 +112,10 @@ impl OrbitCamera {
 
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
         directx::perspective(0.9, aspect, 0.5, 2400.0) * look_at_mat4(self.eye(), self.look_target(), self.focus_dir)
+    }
+
+    pub fn frustum(&self, aspect: f32) -> Frustum {
+        Frustum::from_view_proj(self.view_proj(aspect))
     }
 
     pub fn light_view_proj(&self, extent: f32, sun_dir: Vec3) -> Mat4 {
@@ -246,5 +276,25 @@ mod tests {
         let point = camera.look_target();
         let screen = camera.project(point, 16.0 / 9.0, [1600, 900]).unwrap();
         assert!((screen - glam::Vec2::new(800.0, 450.0)).length() < 1e-3);
+    }
+
+    #[test]
+    fn frustum_culls_planet_far_side_and_spheres_behind_camera() {
+        let camera = OrbitCamera::default();
+        let frustum = camera.frustum(16.0 / 9.0);
+        assert!(frustum.intersects_sphere(camera.look_target(), 1.0));
+        assert!(!frustum.intersects_sphere(-camera.focus_dir * PLANET_R, 1.0));
+
+        let backward = (camera.eye() - camera.look_target()).normalize();
+        assert!(!frustum.intersects_sphere(camera.eye() + backward * 10.0, 1.0));
+        assert!(frustum.intersects_sphere(camera.eye() + backward * 10.0, 20.0));
+    }
+
+    #[test]
+    fn surface_chunk_bounds_cull_opposite_side_and_keep_target() {
+        let camera = OrbitCamera::default();
+        let frustum = camera.frustum(16.0 / 9.0);
+        assert!(frustum.intersects_sphere(camera.look_target(), 4.0));
+        assert!(!frustum.intersects_sphere(-camera.look_target(), 4.0));
     }
 }

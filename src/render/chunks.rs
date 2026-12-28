@@ -3,9 +3,10 @@
 //! water quads) — no more flat water plane (the ocean is spherical now).
 
 use bytemuck::cast_slice;
+use glam::Vec3;
 use wgpu::util::DeviceExt;
 
-use crate::voxel::mesher::{remesh_dirty, remesh_dirty_known};
+use crate::voxel::mesher::{MeshVertex, remesh_dirty, remesh_dirty_known};
 use crate::voxel::{CHUNK_COUNT, FACE_N, FACE_TILES, Face, TileCoord, World};
 
 pub const SHADOW_SIZE: u32 = 2048;
@@ -17,6 +18,20 @@ pub struct ChunkGpu {
     pub wv: Option<wgpu::Buffer>,
     pub wi: Option<wgpu::Buffer>,
     pub wicount: u32,
+    pub center: Vec3,
+    pub radius: f32,
+}
+
+fn bounding_sphere<'a>(vertices: impl Iterator<Item = &'a MeshVertex>) -> (Vec3, f32) {
+    let positions: Vec<Vec3> = vertices.map(|vertex| Vec3::from(vertex.pos)).collect();
+    let Some(&first) = positions.first() else {
+        return (Vec3::ZERO, 0.0);
+    };
+    let min = positions.iter().copied().fold(first, Vec3::min);
+    let max = positions.iter().copied().fold(first, Vec3::max);
+    let center = (min + max) * 0.5;
+    let radius = positions.iter().map(|vertex| (*vertex - center).length()).fold(0.0, f32::max);
+    (center, radius + 1.0)
 }
 
 pub struct ChunkCache {
@@ -121,6 +136,9 @@ impl ChunkCache {
             let idx = chunk_slot(face as u8, cx, cy);
             let mut slot = None;
             if !opaque.vertices.is_empty() {
+                let (center, radius) = bounding_sphere(
+                    opaque.vertices.iter().chain(water.vertices.iter()),
+                );
                 let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     contents: cast_slice(&opaque.vertices),
                     usage: wgpu::BufferUsages::VERTEX,
@@ -138,6 +156,8 @@ impl ChunkCache {
                     wv: None,
                     wi: None,
                     wicount: 0,
+                    center,
+                    radius,
                 });
             }
             if let Some(s) = slot.as_mut() && !water.vertices.is_empty() {
