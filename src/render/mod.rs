@@ -601,6 +601,23 @@ mod tests {
     }
 
     #[test]
+    fn atmosphere_shaders_have_biome_haze_and_meteor_streaks() {
+        let voxel = include_str!("../shaders/voxel.wgsl");
+        for palette in [
+            "vec3<f32>(0.30, 0.50, 0.82)",
+            "vec3<f32>(0.24, 0.58, 0.86)",
+            "vec3<f32>(0.46, 0.64, 0.86)",
+            "vec3<f32>(0.72, 0.42, 0.22)",
+            "vec3<f32>(0.76, 0.62, 0.40)",
+        ] {
+            assert!(voxel.contains(palette));
+        }
+        assert!(voxel.contains("mix(biome_haze(g.model_offset.w), vec3<f32>(0.48, 0.40, 0.32), golden_hour * 0.45)"));
+        let background = include_str!("../shaders/background.wgsl");
+        assert!(background.contains("fn meteor_streak(dir : vec3<f32>, time : f32) -> vec3<f32>"));
+    }
+
+    #[test]
     fn voxel_shader_has_biome_mist_and_survey_frontier() {
         let shader = include_str!("../shaders/voxel.wgsl");
         for tint in [

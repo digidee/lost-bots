@@ -104,6 +104,33 @@ fn star_layer(dir : vec3<f32>, scale : f32, density : f32, time : f32) -> vec3<f
     return tint * b * (0.8 + h2 * 1.25);
 }
 
+// M53: one slender meteor per seven-second cycle, with a moving pinpoint
+// head and a short smooth tail along a tilted celestial arc.
+fn meteor_streak(dir : vec3<f32>, time : f32) -> vec3<f32> {
+    let cycle = floor(time / 7.0);
+    let age = time - cycle * 7.0;
+    if (age > 1.1) {
+        return vec3<f32>(0.0);
+    }
+    let h1 = vhash(vec3<f32>(cycle + 19.0));
+    let h2 = vhash(vec3<f32>(cycle + 73.0));
+    let azimuth = h1 * 6.283185307179586;
+    let elevation = (h2 - 0.5) * 1.3;
+    let start = vec3<f32>(cos(elevation) * cos(azimuth), sin(elevation), cos(elevation) * sin(azimuth));
+    let tangent = normalize(vec3<f32>(0.86, 0.34, -0.38));
+    let progress = clamp(age / 1.1, 0.0, 1.0);
+    let head = normalize(start + tangent * mix(-0.07, 0.07, progress));
+    let relative = dir - head;
+    let along = dot(relative, tangent);
+    let across = length(relative - tangent * along);
+    let tail_width = exp(-pow(across / 0.0014, 2.0));
+    let tail_falloff = pow(clamp(1.0 + along / 0.15, 0.0, 1.0), 1.6);
+    let tail = tail_width * tail_falloff * (1.0 - smoothstep(-0.002, 0.012, along));
+    let pinpoint = exp(-pow(length(relative) / 0.0018, 2.0));
+    let envelope = sin(progress * 3.141592653589793);
+    return vec3<f32>(0.62, 0.86, 1.0) * (tail * 0.72 + pinpoint * 0.18) * envelope;
+}
+
 // Soft cosmic nebula: two fbm bands, magenta/teal, slow drift.
 fn nebula(dir : vec3<f32>, time : f32) -> vec3<f32> {
     let drift = vec3<f32>(time * 0.004, time * 0.002, -time * 0.003);
@@ -294,6 +321,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     col = col + star_layer(dir, 230.0, 0.17, time) * (0.75 + plane_stars * 0.55) * 1.35;
     col = col + star_layer(dir, 420.0, 0.24, time) * 0.65;
     col = col + spiral_galaxy(dir, time) * 1.35;
+    col = col + meteor_streak(dir, time) * space * night;
     // The sun remains visible in space as well as through the atmosphere.
     col = col + solar * (0.35 + 0.65 * space);
     // Low-altitude night keeps a hint of atmosphere at the horizon.

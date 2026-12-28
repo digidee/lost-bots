@@ -132,7 +132,20 @@ fn cloud_shadow_factor(wpos : vec3<f32>, time : f32, sun_elev : f32) -> f32 {
     return mix(0.84, 1.0, cloud_clear);
 }
 
-const HAZE_DAY : vec3<f32> = vec3<f32>(0.30, 0.50, 0.82);
+// M53: distance-haze palettes match each biome's daytime sky horizon.
+fn biome_haze(theme : f32) -> vec3<f32> {
+    var haze = vec3<f32>(0.30, 0.50, 0.82);
+    if (theme >= 0.5 && theme < 1.5) {
+        haze = vec3<f32>(0.24, 0.58, 0.86);
+    } else if (theme >= 1.5 && theme < 2.5) {
+        haze = vec3<f32>(0.46, 0.64, 0.86);
+    } else if (theme >= 2.5 && theme < 3.5) {
+        haze = vec3<f32>(0.72, 0.42, 0.22);
+    } else if (theme >= 3.5) {
+        haze = vec3<f32>(0.76, 0.62, 0.40);
+    }
+    return haze;
+}
 
 fn ring_shadow_factor(wpos : vec3<f32>, sun : vec3<f32>) -> f32 {
     let ring_n = normalize(vec3<f32>(-0.371572, 0.834565, 0.406737));
@@ -556,7 +569,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         amb = amb * voxel_sky_ao(i.wpos, up);
     }
 
-    let haze_day = mix(HAZE_DAY, vec3<f32>(0.48, 0.40, 0.32), golden_hour * 0.45);
+    let haze_day = mix(biome_haze(g.model_offset.w), vec3<f32>(0.48, 0.40, 0.32), golden_hour * 0.45);
 
     var col : vec3<f32> = albedo * (amb + sun_col * ndl * sun_i);
     col = col + sun_col * (0.06 * ndl * micro_bevel);
