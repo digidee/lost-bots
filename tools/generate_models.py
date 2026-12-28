@@ -1,4 +1,4 @@
-"""Deterministically build the twenty-one Lost Bots GLB assets in Blender.
+"""Deterministically build the twenty-two Lost Bots GLB assets in Blender.
 
 Usage:
     blender -b --python tools/generate_models.py -- --output assets/models
@@ -24,7 +24,7 @@ MODELS = {
     "bot_floater.glb", "bot_bomber.glb", "launchpad.glb", "starship_s4.glb",
     "ramp_wedge.glb", "bridge_deck.glb", "tunnel_arch.glb",
     "landmark_tidal_beacon.glb", "landmark_geothermal.glb",
-    "landmark_solar_obelisk.glb",
+    "landmark_solar_obelisk.glb", "landmark_aether_spire.glb",
     "portal_gate.glb", "energy_gate.glb", "pressure_plate.glb",
     "hazard_trap.glb", "holo_arrow.glb",
 }
@@ -923,6 +923,64 @@ def build_solar_obelisk():
     torus('IonCyan inner crystal ring', (0, 0, 1.60), 0.145, 0.012, P['cyan'])
 
 
+def build_aether_spire():
+    # Terran observatory: a ceramic dais, levitating resonance rings, and harmonic crown.
+    cyl('Graphite octagonal observatory plinth', (0, 0, 0.09), 0.48, 0.18,
+        P['dark'], vertices=8, bevel=0.016)
+    ring('Ceramic terraced observatory deck', (0, 0, 0.155), 0.44, 0.25, 0.05,
+         P['light'], sides=8)
+    ring('Titanium observatory bevel trim', (0, 0, 0.19), 0.465, 0.32, 0.02,
+         P['metal'], sides=8)
+    for i in range(3):
+        a = i * TAU / 3 + math.pi / 6
+        radial = Vector((math.cos(a), math.sin(a), 0))
+        foot = radial * 0.405 + Vector((0, 0, 0.04))
+        shoulder = radial * 0.235 + Vector((0, 0, 0.37))
+        rod('Swept Titanium tripod buttress', foot, shoulder,
+            0.032, P['metal'], vertices=12)
+        box('Titanium plinth anchor', foot, (0.16, 0.11, 0.055), P['metal'], 0.01,
+            rot=(0, 0, a))
+        sphere('Tripod mast bearing', shoulder, (0.042,) * 3, P['dark'])
+
+    cone('Fluted Ceramic central relay mast', (0, 0, 0.825), 0.15, 0.068, 1.25,
+         P['light'], vertices=12, bevel=0.005)
+    for i in range(6):
+        a = i * TAU / 6
+        radial = Vector((math.cos(a), math.sin(a), 0))
+        rod('Titanium relay mast flute', radial * 0.148 + Vector((0, 0, 0.22)),
+            radial * 0.07 + Vector((0, 0, 1.43)), 0.009, P['metal'], vertices=8)
+    for i in range(3):
+        a = i * TAU / 3
+        radial = Vector((math.cos(a), math.sin(a), 0))
+        rod('Slender Titanium resonance guide rail', radial * 0.275 + Vector((0, 0, 0.24)),
+            radial * 0.275 + Vector((0, 0, 1.34)), 0.008, P['metal'], vertices=8)
+    for z, radius in ((0.52, 0.26), (0.88, 0.21), (1.24, 0.16)):
+        torus('Floating IonCyan resonance torus', (0, 0, z), radius, 0.012, P['cyan'])
+        for i in range(3):
+            a = i * TAU / 3
+            radial = Vector((math.cos(a), math.sin(a), 0))
+            rod('Titanium ring guide connector', radial * (radius + 0.012) + Vector((0, 0, z)),
+                radial * 0.275 + Vector((0, 0, z)), 0.005, P['metal'], vertices=6)
+
+    cone('Titanium harmonic dish base', (0, 0, 1.51), 0.19, 0.11, 0.08,
+         P['metal'], vertices=16, bevel=0.005)
+    for i in range(3):
+        a = i * TAU / 3
+        radial = Vector((math.cos(a), math.sin(a), 0))
+        center = radial * 0.17 + Vector((0, 0, 1.65))
+        box('Angled Ceramic petal reflector', center, (0.15, 0.045, 0.30),
+            P['light'], 0.012, rot=(0, -0.38, a))
+        rod('Titanium petal reflector lip',
+            radial * 0.245 + Vector((0, 0, 1.79)),
+            radial * 0.19 + Vector((0, 0, 1.52)), 0.009, P['metal'], vertices=8)
+    sphere('Harmonic orb IonCyan outer core', (0, 0, 1.66), (0.095, 0.095, 0.095), P['cyan'])
+    sphere('Harmonic orb SolarAmber inner core', (0, 0, 1.70), (0.052, 0.052, 0.052), P['amber'])
+    torus('Titanium harmonic orb gimbal', (0, 0, 1.66), 0.115, 0.008, P['metal'])
+    rod('Fine Titanium telemetry needle', (0, 0, 1.72), (0, 0, 1.96),
+        0.006, P['metal'], vertices=8)
+    sphere('Telemetry needle IonCyan tip', (0, 0, 1.955), (0.013, 0.013, 0.022), P['cyan'])
+
+
 def build_portal_gate():
     # Octagonal stargate with eight articulated locks and twin base stabilizers.
     for s in (-1, 1):
@@ -1109,6 +1167,7 @@ BUILDERS = {
     'landmark_tidal_beacon.glb': build_beacon,
     'landmark_geothermal.glb': build_geothermal,
     'landmark_solar_obelisk.glb': build_solar_obelisk,
+    'landmark_aether_spire.glb': build_aether_spire,
     'portal_gate.glb': build_portal_gate,
     'energy_gate.glb': build_energy_gate,
     'pressure_plate.glb': build_pressure_plate,
