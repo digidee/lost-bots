@@ -59,6 +59,53 @@ fn frame(world: &World, tile: TileCoord, direction: (i32, i32), lift: f32, scale
     frame_at(surface_pos_for(tile, world.height(tile)), tile_normal(tile), tile, direction, lift, scale)
 }
 
+/// Forward direction on the tangent plane at `tile`, smoothly turned between the
+/// previous and current directions by `frame_alpha`.
+pub(crate) fn bot_forward(tile: TileCoord, prev_dir: (i32, i32), dir: (i32, i32), frame_alpha: f32) -> Vec3 {
+    let up = tile_normal(tile).normalize();
+    let project = |d: (i32, i32)| -> Vec3 {
+        let v = tile.face.u_axis() * d.0 as f32 + tile.face.v_axis() * d.1 as f32;
+        let p = v - up * v.dot(up);
+        if p.length_squared() < 1e-12 { up.cross(Vec3::X).normalize() } else { p.normalize() }
+    };
+    let prev_fwd = project(prev_dir);
+    let curr_fwd = project(dir);
+    let dot = prev_fwd.dot(curr_fwd);
+    if prev_dir == dir || dot > 0.9999 {
+        return curr_fwd;
+    }
+    let t = frame_alpha.clamp(0.0, 1.0);
+    if dot < -0.999 {
+        // 180-degree reversal: rotate prev_fwd around `up` by PI * t so the turn
+        // never pitches or degenerates.
+        let q = glam::Quat::from_axis_angle(up, std::f32::consts::PI * t);
+        (q * prev_fwd).normalize()
+    } else {
+        prev_fwd.slerp(curr_fwd, t).normalize()
+    }
+}
+
+pub(crate) fn frame_at_forward(position: Vec3, up: Vec3, forward: Vec3, lift: f32, scale: f32) -> Mat4 {
+    let up = up.normalize_or_zero();
+    let tangent = forward - up * forward.dot(up);
+    let forward = if tangent.length_squared() < 1e-12 {
+        up.cross(Vec3::X).normalize()
+    } else {
+        tangent.normalize()
+    };
+    let right = up.cross(forward).normalize();
+    Mat4::from_translation(position + up * lift)
+        * Mat4::from_mat3(Mat3::from_cols(right, up, forward)) * Mat4::from_scale(Vec3::splat(scale))
+}
+
+pub(crate) fn bot_frame(position: Vec3, up: Vec3, bot: &Bot, frame_alpha: f32, lift: f32, scale: f32) -> Mat4 {
+    if bot.prev_direction == bot.direction {
+        return frame_at(position, up, bot.tile, bot.direction, lift, scale);
+    }
+    let forward = bot_forward(bot.tile, bot.prev_direction, bot.direction, frame_alpha);
+    frame_at_forward(position, up, forward, lift, scale)
+}
+
 fn cube(model: Mat4, color: [f32; 3], glow: f32) -> EInst {
     EInst { model, color: [color[0], color[1], color[2], glow], emissive: [color[0]*glow, color[1]*glow, color[2]*glow, 0.0], anim: [0.0; 4] }
 }
@@ -265,7 +312,7 @@ fn bot_animation(bot: &Bot) -> BotAnimation {
 fn skill_particles(world: &World, bot: &Bot, frame_alpha: f32, phase: f32) -> Vec<EInst> {
     let position = bot_position(world, bot, frame_alpha);
     let up = position.normalize();
-    let base = frame_at(position, up, bot.tile, bot.direction, 0.0, 1.0);
+    let base = bot_frame(position, up, bot, frame_alpha, 0.0, 1.0);
     let digger = bot.skills.contains(&SkillKind::Digger);
     let color = if digger { [1.0, 0.62, 0.12] }
         else if bot.skills.contains(&SkillKind::Builder) { [0.15, 0.85, 1.0] }
@@ -294,7 +341,7 @@ fn skill_active_accents(world: &World, bot: &Bot, tick: u32, frame_alpha: f32) -
         return Vec::new();
     }
     let position = bot_position(world, bot, frame_alpha);
-    let base = frame_at(position, position.normalize(), bot.tile, bot.direction, 0.0, 1.0);
+    let base = bot_frame(position, position.normalize(), bot, frame_alpha, 0.0, 1.0);
     let time = tick as f32 + frame_alpha;
     if climber || floater {
         return (0..2).map(|i| {
@@ -456,9 +503,9 @@ fn scanner_pulse(world: &World, sim: &GameSim, scanner_until_tick: u32) -> Vec<E
     }).collect()
 }
 
-fn selection_ring(position: Vec3, bot: &Bot) -> Vec<EInst> {
+fn selection_ring(position: Vec3, bot: &Bot, frame_alpha: f32) -> Vec<EInst> {
     let up = position.normalize();
-    let base = frame_at(position, up, bot.tile, bot.direction, 0.04, 1.0);
+    let base = bot_frame(position, up, bot, frame_alpha, 0.04, 1.0);
     (0..24).map(|i| {
         let angle = i as f32 / 24.0 * std::f32::consts::TAU;
         let matrix = base * Mat4::from_rotation_y(angle)
@@ -474,7 +521,7 @@ fn underground_depth_tether(world: &World, bot: &Bot, frame_alpha: f32) -> Vec<E
     }
     let position = bot_position(world, bot, frame_alpha);
     let up = position.normalize();
-    let base = frame_at(position, up, bot.tile, bot.direction, 0.0, 1.0);
+    let base = bot_frame(position, up, bot, frame_alpha, 0.0, 1.0);
     (0..3).map(|i| {
         let matrix = base * Mat4::from_translation(Vec3::new(0.0, 0.38 + i as f32 * 0.24, 0.0))
             * Mat4::from_scale(Vec3::new(0.09, 0.045, 0.09));
@@ -487,7 +534,7 @@ fn blocker_ground_halo(world: &World, bot: &Bot, tick: u32, frame_alpha: f32) ->
         return Vec::new();
     }
     let position = bot_position(world, bot, frame_alpha);
-    let base = frame_at(position, position.normalize(), bot.tile, bot.direction, 0.04, 1.0);
+    let base = bot_frame(position, position.normalize(), bot, frame_alpha, 0.04, 1.0);
     let pulse = 0.9 + 0.1 * ((tick as f32 + frame_alpha) * 3.0).sin();
     (0..12).map(|i| {
         let angle = i as f32 / 12.0 * std::f32::consts::TAU;
@@ -502,7 +549,7 @@ fn bomber_warning_ring(world: &World, bot: &Bot, tick: u32, frame_alpha: f32) ->
     let Some(bomb_ticks) = bot.bomb_ticks else { return Vec::new(); };
     let progress = (1.0 - bomb_ticks as f32 / crate::sim::BOMB_DURATION_TICKS as f32).clamp(0.0, 1.0);
     let position = bot_position(world, bot, frame_alpha);
-    let base = frame_at(position, position.normalize(), bot.tile, bot.direction, 0.06 + progress * 0.08, 1.0);
+    let base = bot_frame(position, position.normalize(), bot, frame_alpha, 0.06 + progress * 0.08, 1.0);
     let pulse = 0.5 + 0.5 * ((tick as f32 + frame_alpha) * 4.0).sin();
     let color = [1.0, 0.12 + 0.58 * progress, 0.04 * (1.0 - progress)];
     (0..16).map(|i| {
@@ -735,7 +782,7 @@ fn bot_headlight(world: &World, bot: &Bot, frame_alpha: f32, sun: Vec3) -> Optio
     if bot.depth == 0 && position.normalize().dot(sun) >= 0.05 {
         return None;
     }
-    let base = frame_at(position, position.normalize(), bot.tile, bot.direction, 0.05, 1.0);
+    let base = bot_frame(position, position.normalize(), bot, frame_alpha, 0.05, 1.0);
     let color = if bot.depth > 0 { [0.55, 0.88, 1.0] } else { [1.0, 0.88, 0.65] };
     Some(cube(base * Mat4::from_translation(Vec3::new(0.0, 0.20, 0.50))
         * Mat4::from_scale(Vec3::new(0.14, 0.10, 0.07)), color, 4.0))
@@ -757,7 +804,7 @@ fn bot_footstep_wake(world: &World, bot: &Bot, frame_alpha: f32) -> Option<EInst
         PlanetTheme::AetherDesert => ([0.95, 0.78, 0.42], 0.6),
     };
     let position = bot_position(world, bot, frame_alpha);
-    let base = frame_at(position, position.normalize(), bot.tile, bot.direction, 0.0, 1.0);
+    let base = bot_frame(position, position.normalize(), bot, frame_alpha, 0.0, 1.0);
     Some(cube(
         base * Mat4::from_translation(Vec3::new(0.0, 0.05 + frame_alpha * 0.08, -0.26 - frame_alpha * 0.14))
             * Mat4::from_scale(Vec3::splat(0.042 * (1.0 - frame_alpha * 0.6))),
@@ -825,7 +872,56 @@ fn skill_preview_markers(
         .collect()
 }
 
-fn biome_landmark_candidates(sim: &GameSim) -> Vec<(TileCoord, ModelId, Mat4, [f32; 3], f32)> {
+type LandmarkEntry = (TileCoord, ModelId, Mat4, [f32; 3], f32);
+
+thread_local! {
+    static LANDMARK_CACHE: std::cell::RefCell<Option<(u64, Vec<LandmarkEntry>)>> = const { std::cell::RefCell::new(None) };
+}
+
+fn biome_landmark_fingerprint(sim: &GameSim) -> u64 {
+    let level = &sim.level;
+    let world = &level.world;
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |x: u64| { hash ^= x; hash = hash.wrapping_mul(0x1000_0000_01b3); };
+    mix(world.theme as u64);
+    for &height in &world.heights { mix(height as u64); }
+    mix(world.overlay.len() as u64);
+    let mut overlay_hash: u64 = 0;
+    for (tile, block) in &world.overlay {
+        overlay_hash ^= tile.index() as u64 ^ (*block as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+    mix(overlay_hash);
+    mix(level.revealed.len() as u64);
+    let mut revealed_hash: u64 = 0;
+    for tile in &level.revealed {
+        revealed_hash ^= tile.index() as u64 ^ (tile.face as u64).wrapping_mul(0x85eb_ca6b_27bb_91a2);
+    }
+    mix(revealed_hash);
+    mix(level.pod_tile.index() as u64);
+    mix(level.ship_tile.index() as u64);
+    mix(level.gates.len() as u64);
+    for gate in &level.gates { mix(gate.plate.index() as u64); mix(gate.barrier.index() as u64); mix(gate.open as u64); }
+    mix(level.teleporters.len() as u64);
+    for &(entry, exit) in &level.teleporters { mix(entry.index() as u64); mix(exit.index() as u64); }
+    mix(level.traps.len() as u64);
+    mix(level.built_tiles.len() as u64);
+    mix(level.tunnel_tiles.len() as u64);
+    hash
+}
+
+fn biome_landmark_candidates(sim: &GameSim) -> Vec<LandmarkEntry> {
+    let fingerprint = biome_landmark_fingerprint(sim);
+    if let Some(cached) = LANDMARK_CACHE.with(|cache| cache.borrow().as_ref().cloned())
+        && cached.0 == fingerprint
+    {
+        return cached.1;
+    }
+    let candidates = biome_landmark_candidates_uncached(sim);
+    LANDMARK_CACHE.with(|cache| *cache.borrow_mut() = Some((fingerprint, candidates.clone())));
+    candidates
+}
+
+fn biome_landmark_candidates_uncached(sim: &GameSim) -> Vec<LandmarkEntry> {
     let world = &sim.level.world;
     let terran = world.theme == PlanetTheme::Terran;
     let volcanic = world.theme == PlanetTheme::VolcanicIron;
@@ -1047,7 +1143,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
         } else {
             (bot_tint(bot.state), 0.5)
         };
-        out.model_glow(id, frame_at(position, up, bot.tile, bot.direction, 0.05, 1.0), tint, glow);
+        out.model_glow(id, bot_frame(position, up, bot, frame_alpha, 0.05, 1.0), tint, glow);
         if let Some(wake) = bot_footstep_wake(world, bot, frame_alpha) {
             out.cubes.push(wake);
         }
@@ -1078,7 +1174,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
             out.cubes.extend(skill_active_accents(world, bot, sim.tick, frame_alpha));
         }
         if bot.id == selected_id {
-            out.cubes.extend(selection_ring(position, bot));
+            out.cubes.extend(selection_ring(position, bot, frame_alpha));
         }
         if bot.skills.contains(&SkillKind::Blocker) {
             let redirect = redirects.get(&bot.id).copied().unwrap_or(Redirect::Left);
@@ -2288,5 +2384,37 @@ mod tests {
         sim.level.revealed.remove(&trap_tile);
         let hidden_trap = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert_eq!(counts(&hidden_trap, &flare_colors), [0, 0]);
+    }
+
+    #[test]
+    fn bot_forward_slerps_smoothly_across_turns() {
+        let tile = TileCoord::new(Face::PosY, 20, 20);
+        let up = tile_normal(tile).normalize();
+
+        // 0 degree turn: forward stays put.
+        let straight = bot_forward(tile, (1, 0), (1, 0), 0.5);
+        assert!((straight.length() - 1.0).abs() < 1e-4);
+        assert!(straight.dot(up).abs() < 1e-4);
+        assert!((straight - bot_forward(tile, (1, 0), (1, 0), 1.0)).length() < 1e-4);
+
+        // 90 degree turn: midpoint bisects prev90 and end90 smoothly, orthogonal to up, unit length.
+        let prev90 = bot_forward(tile, (1, 0), (0, 1), 0.0);
+        let mid90 = bot_forward(tile, (1, 0), (0, 1), 0.5);
+        let end90 = bot_forward(tile, (1, 0), (0, 1), 1.0);
+        assert!((mid90.length() - 1.0).abs() < 1e-4);
+        assert!(mid90.dot(up).abs() < 1e-4);
+        let half_cos = (prev90.dot(end90).clamp(-1.0, 1.0).acos() * 0.5).cos();
+        assert!((mid90.dot(prev90) - half_cos).abs() < 1e-3);
+        assert!((mid90.dot(end90) - half_cos).abs() < 1e-3);
+        assert!((end90 - bot_forward(tile, (0, 1), (0, 1), 1.0)).length() < 1e-4);
+
+        // 180 degree turn: midpoint stays unit-length and orthogonal to up.
+        let mid180 = bot_forward(tile, (1, 0), (-1, 0), 0.5);
+        assert!((mid180.length() - 1.0).abs() < 1e-4);
+        assert!(mid180.dot(up).abs() < 1e-4);
+        assert!((bot_forward(tile, (1, 0), (-1, 0), 0.0) - bot_forward(tile, (1, 0), (1, 0), 1.0)).length() < 1e-4);
+        let end180 = bot_forward(tile, (1, 0), (-1, 0), 1.0);
+        let expected_end = bot_forward(tile, (-1, 0), (-1, 0), 1.0);
+        assert!((end180 - expected_end).length() < 1e-4);
     }
 }

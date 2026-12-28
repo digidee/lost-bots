@@ -149,15 +149,17 @@ impl OrbitCamera {
             self.yaw += dt * 0.14;
         }
         if let Some(target) = self.target_dist {
-            self.dist += (target - self.dist) * (1.0 - (-dt * 6.0).exp());
+            self.dist += (target - self.dist) * (1.0 - (-dt * 8.0).exp());
             if (target - self.dist).abs() <= 0.15 {
                 self.dist = target;
                 self.target_dist = None;
             }
         }
         let Some(target) = self.focus_target else { return };
-        let axis = self.focus_dir.cross(target).normalize_or(Vec3::X);
-        let rotation = glam::Quat::from_axis_angle(axis, self.focus_dir.dot(target).acos() * (1.0 - (-dt * 4.0).exp()));
+        let cross = self.focus_dir.cross(target);
+        let axis = if cross.length_squared() < 1e-8 { self.north } else { cross.normalize() };
+        let angle = self.focus_dir.dot(target).clamp(-1.0, 1.0).acos();
+        let rotation = glam::Quat::from_axis_angle(axis, angle * (1.0 - (-dt * 6.0).exp()));
         self.focus_dir = (rotation * self.focus_dir).normalize();
         self.north = (rotation * self.north).normalize();
         self.east = (rotation * self.east).normalize();

@@ -151,6 +151,8 @@ pub struct Bot {
     pub tile: TileCoord,
     pub prev_tile: TileCoord,
     pub direction: (i32, i32),
+    /// Direction at the start of the current move, used by the renderer.
+    pub prev_direction: (i32, i32),
     /// Zero at the start of a move, one on arrival.
     pub move_progress: f32,
     /// Visual surface elevation and underground layer.
@@ -172,6 +174,7 @@ impl Bot {
             tile,
             prev_tile: tile,
             direction,
+            prev_direction: direction,
             move_progress: 0.0,
             elev,
             depth: 0,
@@ -653,6 +656,7 @@ impl GameSim {
             return;
         }
         bot.prev_tile = bot.tile;
+        bot.prev_direction = bot.direction;
         bot.move_progress = 0.0;
         if bot.skills.contains(&SkillKind::Blocker) {
             self.put_bot(bot);
@@ -729,6 +733,7 @@ impl GameSim {
             self.teleports_used += 1;
             bot.tile = *exit;
             bot.prev_tile = *exit;
+            bot.prev_direction = bot.direction;
             bot.elev = self.level.world.height(*exit);
             self.level.reveal_around(*exit, FOG_RADIUS);
         }

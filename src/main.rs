@@ -41,6 +41,20 @@ Controls:
 "#
 }
 
+/// Fraction of the current simulation tick elapsed, clamped to [0.0, 1.0].
+pub(crate) fn compute_frame_alpha(accumulator: f32) -> f32 {
+    accumulator.clamp(0.0, 1.0)
+}
+
+/// Prefer Mailbox (low latency) over Fifo when the surface supports it.
+fn select_present_mode(caps: &wgpu::SurfaceCapabilities) -> wgpu::PresentMode {
+    if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
+        wgpu::PresentMode::Mailbox
+    } else {
+        wgpu::PresentMode::Fifo
+    }
+}
+
 struct Config {
     planet: u32,
     seed: u64,
@@ -111,7 +125,7 @@ impl State {
             let format = caps.formats[0];
             surface.configure(&gpu.device, &wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT, format, width: size.width.max(1), height: size.height.max(1),
-                present_mode: wgpu::PresentMode::Fifo, alpha_mode: caps.alpha_modes[0], view_formats: vec![], desired_maximum_frame_latency: 2, color_space: wgpu::SurfaceColorSpace::Auto,
+                present_mode: select_present_mode(&caps), alpha_mode: caps.alpha_modes[0], view_formats: vec![], desired_maximum_frame_latency: 2, color_space: wgpu::SurfaceColorSpace::Auto,
             });
         }
         window.request_redraw();
@@ -284,7 +298,7 @@ impl State {
                 let blocker_redirects = self.sim.blocker_redirects().clone();
                 let route_preview = if self.auto_solve && self.hud.show_route { self.solver.route_tiles() } else { Vec::new() };
                 let skill_preview = if self.auto_solve && self.hud.show_route { self.solver.pending_skill_tiles() } else { Vec::new() };
-                let frame_alpha = (self.accumulator / TICKS_PER_SECOND as f32).clamp(0.0, 1.0);
+                let frame_alpha = compute_frame_alpha(self.accumulator);
                 match self.renderer.capture_png(&mut self.sim, &route_preview, &skill_preview, &self.camera, &blocker_redirects, self.scanner_until, self.selected, frame_alpha, [size.width, size.height], std::path::Path::new(&filename)) {
                     Ok(()) => {
                         self.sound(Sfx::Shutter);
@@ -353,7 +367,7 @@ impl State {
         let size = self.window.inner_size();
         let aspect = size.width as f32 / size.height.max(1) as f32;
         let click = glam::Vec2::new(position.x as f32, position.y as f32);
-        let alpha = (self.accumulator / TICKS_PER_SECOND as f32).clamp(0.0, 1.0);
+        let alpha = compute_frame_alpha(self.accumulator);
         self.sim.bots.iter()
             .filter(|bot| matches!(bot.state, crate::sim::BotState::Marching | crate::sim::BotState::Falling))
             .filter_map(|bot| {
@@ -452,7 +466,7 @@ impl ApplicationHandler for State {
                 if let Some(surface) = &self.gpu.surface {
                     let caps = surface.get_capabilities(&self.gpu.adapter);
                     surface.configure(&self.gpu.device, &wgpu::SurfaceConfiguration { usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                        format: caps.formats[0], width: size.width.max(1), height: size.height.max(1), present_mode: wgpu::PresentMode::Fifo,
+                        format: caps.formats[0], width: size.width.max(1), height: size.height.max(1), present_mode: select_present_mode(&caps),
                         alpha_mode: caps.alpha_modes[0], view_formats: vec![], desired_maximum_frame_latency: 2, color_space: wgpu::SurfaceColorSpace::Auto });
                 }
                 self.window.request_redraw();
@@ -547,7 +561,7 @@ impl ApplicationHandler for State {
                         let caps = surface.get_capabilities(&self.gpu.adapter);
                         surface.configure(&self.gpu.device, &wgpu::SurfaceConfiguration {
                             usage: wgpu::TextureUsages::RENDER_ATTACHMENT, format: caps.formats[0],
-                            width: size.width, height: size.height, present_mode: wgpu::PresentMode::Fifo,
+                            width: size.width, height: size.height, present_mode: select_present_mode(&caps),
                             alpha_mode: caps.alpha_modes[0], view_formats: vec![], desired_maximum_frame_latency: 2, color_space: wgpu::SurfaceColorSpace::Auto,
                         });
                         return;
@@ -556,7 +570,7 @@ impl ApplicationHandler for State {
                 };
                 let descriptor = egui_wgpu::ScreenDescriptor { size_in_pixels: [size.width, size.height], pixels_per_point: scale };
                 let jobs = self.renderer.egui_ctx.tessellate(raw.shapes, scale);
-                let frame_alpha = (self.accumulator / TICKS_PER_SECOND as f32).clamp(0.0, 1.0);
+                let frame_alpha = compute_frame_alpha(self.accumulator);
                 let blocker_redirects = self.sim.blocker_redirects().clone();
                 let route_preview = if self.auto_solve && self.hud.show_route {
                     self.solver.route_tiles()
@@ -671,3 +685,53 @@ mod camera_control_tests {
     }
 }
 
+
+#[cfg(test)]
+mod frame_alpha_tests {
+    use super::compute_frame_alpha;
+
+    #[test]
+    fn frame_alpha_covers_full_unit_range() {
+        for i in 0..=20 {
+            let accumulator = i as f32 / 20.0;
+            assert!((compute_frame_alpha(accumulator) - accumulator).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn frame_alpha_clamps_out_of_range_values() {
+        assert_eq!(compute_frame_alpha(-1.0), 0.0);
+        assert_eq!(compute_frame_alpha(0.5), 0.5);
+        assert_eq!(compute_frame_alpha(4.0), 1.0);
+    }
+}
+
+#[cfg(test)]
+mod present_mode_tests {
+    use super::select_present_mode;
+
+    fn make_caps(present_modes: Vec<wgpu::PresentMode>) -> wgpu::SurfaceCapabilities {
+        wgpu::SurfaceCapabilities {
+            formats: vec![wgpu::TextureFormat::Bgra8Unorm],
+            format_capabilities: Vec::new(),
+            present_modes,
+            alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
+            usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        }
+    }
+
+    #[test]
+    fn select_present_mode_prefers_mailbox() {
+        let caps = make_caps(vec![wgpu::PresentMode::Fifo, wgpu::PresentMode::Mailbox]);
+        assert_eq!(select_present_mode(&caps), wgpu::PresentMode::Mailbox);
+
+        let caps = make_caps(vec![wgpu::PresentMode::Mailbox, wgpu::PresentMode::Fifo]);
+        assert_eq!(select_present_mode(&caps), wgpu::PresentMode::Mailbox);
+    }
+
+    #[test]
+    fn select_present_mode_falls_back_to_fifo() {
+        let caps = make_caps(vec![wgpu::PresentMode::Fifo]);
+        assert_eq!(select_present_mode(&caps), wgpu::PresentMode::Fifo);
+    }
+}
