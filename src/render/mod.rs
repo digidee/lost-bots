@@ -507,6 +507,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn entity_shader_uses_ring_shadows_and_spherical_ibl() {
+        let shader = include_str!("../shaders/entity.wgsl");
+        assert!(shader.contains("ring_shadow_factor"));
+        assert!(shader.contains("dot(reflection_dir, up)"));
+    }
+
+    #[test]
     fn sun_modes_are_unit_length_and_orbit_is_continuous() {
         for mode in [SunMode::Day, SunMode::Sunset, SunMode::Orbit] {
             for time_secs in [0.0, 0.1, 1.0, 25.0] {

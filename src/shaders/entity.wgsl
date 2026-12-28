@@ -196,6 +196,28 @@ fn cloud_shadow_factor(wpos : vec3<f32>, time : f32, sun_elev : f32) -> f32 {
     return mix(0.84, 1.0, cloud_clear);
 }
 
+fn ring_shadow_factor(wpos : vec3<f32>, sun : vec3<f32>) -> f32 {
+    let ring_n = normalize(vec3<f32>(-0.371572, 0.834565, 0.406737));
+    let denom = dot(sun, ring_n);
+    if abs(denom) < 0.001 {
+        return 1.0;
+    }
+    let t = -dot(wpos, ring_n) / denom;
+    if t <= 0.0 {
+        return 1.0;
+    }
+    let hit = wpos + sun * t;
+    let hr = length(hit);
+    if hr <= 92.0 || hr >= 148.0 {
+        return 1.0;
+    }
+    let r = (hr - 92.0) / 56.0;
+    let edge = smoothstep(0.0, 0.08, r) * (1.0 - smoothstep(0.90, 1.0, r));
+    let cassini = 1.0 - smoothstep(0.61, 0.63, r) * (1.0 - smoothstep(0.66, 0.68, r));
+    let bands = 0.52 + 0.32 * sin(r * 46.0) + 0.16 * sin(r * 118.0);
+    return 1.0 - clamp(edge * cassini * bands * 0.46, 0.0, 0.46);
+}
+
 fn fog_atlas_coord(dir : vec3<f32>) -> vec2<i32> {
     let d = normalize(dir);
     let ad = abs(d);
@@ -300,6 +322,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let n = normalize(i.nrm);
     let up = normalize(i.wpos);
     let sun = normalize(g.sun_dir.xyz);
+    let ring_shadow = select(1.0, ring_shadow_factor(i.wpos, sun), g.curve.x < 0.5);
     let sun_elev = dot(up, sun);
     let view_dir = normalize(g.cam_pos.xyz - i.wpos);
     let ndl = max(dot(n, sun), 0.0);
@@ -348,7 +371,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     // M19 Pass B: ambient + sun gently tinted by the planetary era.
     let hemi = mix(vec3<f32>(0.14, 0.19, 0.28), vec3<f32>(0.30, 0.38, 0.52), dot(n, up) * 0.5 + 0.5);
     var amb = mix(hemi, hemi * 0.30, local_night) * g.era_tint.rgb;
-    let sun_i = mix(0.95, 0.14, local_night);
+    let sun_i = mix(0.95, 0.14, local_night) * ring_shadow;
     var sun_col = vec3<f32>(1.0, 0.94, 0.82) * g.era_tint.rgb;
     amb = amb + vec3<f32>(1.0, 0.48, 0.22) * twilight * 0.12;
     sun_col = mix(sun_col, vec3<f32>(1.0, 0.72, 0.42) * g.era_tint.rgb, golden_hour * 0.82);
@@ -369,10 +392,11 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let reflection_sky = mix(
         vec3<f32>(0.10, 0.075, 0.055),
         vec3<f32>(0.42, 0.58, 0.82) * g.era_tint.rgb,
-        0.5 + 0.5 * reflection_dir.y
+        0.5 + 0.5 * dot(reflection_dir, up)
     );
     let ibl_reflection = reflection_sky * (1.0 - roughness)
-        * mix(0.25, 1.0, metallic) * view_fresnel * (1.0 - local_night * 0.65);
+        * mix(0.25, 1.0, metallic) * view_fresnel * (1.0 - local_night * 0.65)
+        * mix(0.75, 1.0, ring_shadow);
     col = col + ibl_reflection;
 
     // Ground every asset at its base, then let the same drifting cloud
@@ -393,7 +417,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let rim_strength = 0.16 + 0.06 * rim_mod;
     col = col + rim_color * fresnel * rim_strength;
     let crisp_rim = pow(1.0 - max(dot(n, view_dir), 0.0), 3.2);
-    col = col + crisp_rim * sun_col * 0.22 * (1.0 - local_night);
+    col = col + crisp_rim * sun_col * 0.22 * (1.0 - local_night) * ring_shadow;
     let up_dot = dot(n, up);
     let sky_ground = mix(
         vec3<f32>(0.10, 0.075, 0.055),
@@ -413,7 +437,10 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
             let att = pow(1.0 - dist / radius, 2.0) / (1.0 + dist * dist * 0.18);
             let l_dir = to_l / max(dist, 0.001);
             let l_ndl = max(dot(n, l_dir), 0.15);
-            pl = pl + base_col * g.light_colors[li].rgb * g.light_colors[li].a * att * l_ndl * 0.85;
+            let light_col = g.light_colors[li].rgb * g.light_colors[li].a;
+            let p_spec = ggx_specular(n, view_dir, l_dir, max(roughness, 0.16), f0) * light_col * att * 0.45;
+            pl = pl + base_col * light_col * att * l_ndl * 0.85;
+            pl = pl + p_spec;
         }
     }
     pl = pl / (1.0 + length(pl));
