@@ -50,8 +50,10 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let local_night = smoothstep(0.18, -0.18, sd);
     var col : vec3<f32> = mix(day_limb, night_limb, local_night);
     col = col + gold * twilight * (0.44 + term * 0.26);
-    let fres = pow(1.0 - abs(dot(n, view_dir)), 3.0);
-    let outer_fres = pow(1.0 - abs(dot(n, view_dir)), 5.0);
+    let ndv = abs(dot(n, view_dir));
+    let outer_feather = smoothstep(0.0, 0.34, ndv);
+    let fres = pow(1.0 - ndv, 2.6);
+    let outer_fres = pow(1.0 - ndv, 5.0);
     let outer_limb = mix(day_limb, vec3<f32>(0.025, 0.055, 0.22), local_night);
     let mie = pow(max(dot(-view_dir, sun), 0.0), 10.0) * 0.55;
     col = col + vec3<f32>(1.0, 0.72, 0.32) * mie * fres;
@@ -68,5 +70,5 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     } else if (g.params.w > 2.5 && g.params.w < 3.5) {
         aurora_term = aurora_term + vec3<f32>(1.0, 0.36, 0.10) * outer_fres * 0.24 * (0.6 + 0.4 * local_night);
     }
-    return vec4<f32>((col * fres + outer_limb * outer_fres * 0.34 + aurora_term) * g.params.x, 1.0);
+    return vec4<f32>((col * fres + outer_limb * outer_fres * 0.34 + aurora_term) * outer_feather * g.params.x, 1.0);
 }

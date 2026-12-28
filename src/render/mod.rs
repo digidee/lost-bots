@@ -985,6 +985,8 @@ mod tests {
         assert!(shader.contains("var aurora_term = vec3<f32>(0.0);"));
         assert!(shader.contains("aurora * ribbon * polar * pow(fres, 0.75) * shimmer"));
         assert!(shader.contains("col * fres + outer_limb * outer_fres * 0.34 + aurora_term"));
+        assert!(shader.contains("let outer_feather = smoothstep(0.0, 0.34, ndv);"));
+        assert!(shader.contains(") * outer_feather * g.params.x"));
         assert!(shader.contains("vec3<f32>(1.0, 0.36, 0.10) * outer_fres * 0.24"));
 
         let gpu = Gpu::headless();

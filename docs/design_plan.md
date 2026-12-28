@@ -122,3 +122,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 65 adds direct lossless PNG output to the headless visual QA dump, the 13th `cryo_globe` sunset view showcasing Cryo's polar aurora, icy rings, and Enceladus-tinted moon, and the `[F12] shot` bottom-bar hint.
 - Milestone 66 removes double Fresnel attenuation from Cryo's emerald-violet polar aurora curtains and adds a subtle ember-orange thermal limb glow to Volcanic planets.
 - Milestone 67 lifts the atmospheric halo above the crust, sharpens its limb Fresnel falloff, fades it in for orbital views, and draws it after terrain, entities, clouds, the moon, and rings so Cryo's aurora and other biome atmospheres remain visible over the planetary limb.
+- Milestone 68 feathers the atmospheric halo smoothly to zero at its outer silhouette, eliminating the crisp bubble boundary while preserving bright planetary limb glow, Cryo aurora curtains, and Volcanic thermal emissions.
