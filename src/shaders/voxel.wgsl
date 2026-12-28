@@ -318,6 +318,25 @@ fn sample_terrain_r(dir : vec3<f32>) -> f32 {
     return BASE_R + h * STEP_R;
 }
 
+// M40: cardinal atlas neighbors stay inside the current cube-face strip.
+// Unknown neighbors are ignored so wet/ember detail never crosses fog.
+fn adjacent_fluid(dir : vec3<f32>, lava : bool) -> f32 {
+    let coord = fog_atlas_coord(dir);
+    let face_min = i32(coord.x / 64) * 64;
+    let offsets = array<vec2<i32>, 4>(
+        vec2<i32>(1, 0), vec2<i32>(-1, 0),
+        vec2<i32>(0, 1), vec2<i32>(0, -1)
+    );
+    var adjacent = 0.0;
+    for (var ni = 0; ni < 4; ni = ni + 1) {
+        let p = clamp(coord + offsets[ni], vec2<i32>(face_min, 0), vec2<i32>(face_min + 63, 63));
+        let texel = textureLoad(fog_atlas, p, 0);
+        let fluid = select(texel.g <= 5.0 / 255.0, texel.b >= 250.0 / 255.0, lava);
+        adjacent = max(adjacent, select(0.0, 1.0, texel.r > 0.5 && fluid));
+    }
+    return adjacent;
+}
+
 // Fourteen short radial samples along the sun give distant voxel cliffs a
 // soft shadow even when they are outside the orthographic shadow frustum.
 fn ray_march_voxel_shadow(wpos : vec3<f32>, n : vec3<f32>, sun : vec3<f32>) -> f32 {
@@ -442,6 +461,45 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     var albedo : vec3<f32> = i.color * grain;
 
     var micro_bevel = 0.0;
+    var wet = 0.0;
+    var ember_rim = 0.0;
+    var drift_spec = 1.0;
+
+    // M40: atlas-confirmed biomes only. Raw discovery and the cutaway gate
+    // keep every new surface effect out of fog and holographic slices.
+    let surface_texel = textureLoad(fog_atlas, fog_atlas_coord(up), 0);
+    let surface_revealed = select(0.0, 1.0, surface_texel.r > 0.5 && g.curve.x < 0.5);
+    if (g.params.w < 0.5 && surface_revealed > 0.5) {
+        let r = length(i.wpos);
+        let elev = (r - (BASE_R + 5.0 * STEP_R)) / STEP_R;
+        let water_biome = g.model_offset.w < 0.5
+            || (g.model_offset.w > 0.5 && g.model_offset.w < 1.5)
+            || g.model_offset.w > 3.5;
+        if (water_biome) {
+            let tidal_noise = vnoise2(vec2<f32>(
+                dot(up, vec3<f32>(0.71, 0.23, -0.46)),
+                dot(up, vec3<f32>(-0.37, 0.61, 0.70))
+            ) * 2.1);
+            let wet_edge = 1.0 - smoothstep(0.0, 1.05 + tidal_noise * 0.20, max(elev, 0.0));
+            wet = wet_edge * adjacent_fluid(up, false);
+            albedo = albedo * mix(1.0, 0.72, wet);
+        } else if (g.model_offset.w > 2.5 && g.model_offset.w < 3.5) {
+            let lava_edge = adjacent_fluid(up, true);
+            let scorch = lava_edge * (1.0 - smoothstep(0.0, 1.10, elev));
+            albedo = mix(albedo, vec3<f32>(0.08, 0.06, 0.06), scorch * 0.55);
+            let convection = vnoise3(i.wpos * 1.35 + vec3<f32>(t * 0.045, -t * 0.030, t * 0.035));
+            ember_rim = lava_edge * (1.0 - smoothstep(0.0, 0.72, elev))
+                * (0.55 + 0.45 * convection);
+        } else if (g.model_offset.w > 1.5 && g.model_offset.w < 2.5) {
+            let flat_snow = smoothstep(0.68, 0.90, dot(n, up))
+                * smoothstep(0.08, 0.42, ndl) * smoothstep(9.0, 10.0, r / STEP_R - BASE_R / STEP_R);
+            let wind_phase = dot(i.wpos, vec3<f32>(3.1, -1.7, 2.3)) + vnoise3(i.wpos * 0.80) * 2.4;
+            let drift = clamp(sin(wind_phase) * 0.72 + (vnoise3(i.wpos * 1.7) - 0.5) * 0.56, -1.0, 1.0);
+            let snow_mask = flat_snow * surface_revealed;
+            albedo = albedo * (1.0 + drift * 0.05 * snow_mask);
+            drift_spec = 1.0 + drift * 0.05 * snow_mask;
+        }
+    }
 
     // M21: radial sedimentary layers and a restrained sunlit bevel on cliffs.
     if g.params.w < 0.5 && abs(dot(n, up)) < 0.55 {
@@ -521,6 +579,9 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
             roughness = 0.92;
             spec_strength = 0.08;
         }
+        roughness = mix(roughness, 0.14, wet);
+        spec_strength = mix(spec_strength * drift_spec, 0.68, wet);
+        col = col + vec3<f32>(1.0, 0.28, 0.04) * ember_rim * 0.28 * (0.65 + 0.35 * local_night);
         col = col + sun_col * ggx_specular(n, view_dir, sun, roughness, f0) * sun_i * spec_strength;
         if (g.model_offset.w > 1.5 && g.model_offset.w < 2.5) {
             let glitter = step(0.982, micro_noise) * ndl * (1.0 - local_night);
@@ -544,13 +605,18 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
             let l_ndl = max(dot(n, l_dir), 0.15);
             let light = g.light_colors[li].rgb * g.light_colors[li].a;
             pl = pl + albedo * light * att * l_ndl * 0.85;
-            if (g.params.w > 0.5) {
-                water_point_spec = water_point_spec + light * ggx_specular(n, normalize(g.cam_pos.xyz - i.wpos), l_dir, 0.18, 0.02) * att * 0.85;
+            if (g.params.w > 0.5 || wet > 0.001) {
+                let point_roughness = select(0.14, 0.18, g.params.w > 0.5);
+                let point_strength = select(0.68, 0.85, g.params.w > 0.5);
+                water_point_spec = water_point_spec + light * ggx_specular(n, normalize(g.cam_pos.xyz - i.wpos), l_dir, point_roughness, 0.02) * att * point_strength;
             }
         }
     }
     pl = pl / (1.0 + length(pl));
     col = col + pl;
+    if (g.params.w < 0.5) {
+        col = col + water_point_spec;
+    }
 
     // M44: sparse warm-gold/cyan orbital city-light twinkles on the settled
     // night hemisphere (distance-gated so close-up grass stays clean).
