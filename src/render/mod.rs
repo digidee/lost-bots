@@ -25,6 +25,66 @@ use entities::{CUBE_INDICES, EInst};
 use globe::{ring_mesh, uv_sphere_mesh};
 use pipelines::ScenePipelines;
 
+pub fn encode_rgb_png(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
+    assert!(width > 0 && height > 0, "PNG dimensions must be nonzero");
+    let row_bytes = width as usize * 3;
+    assert_eq!(rgb.len(), row_bytes * height as usize, "RGB buffer size mismatch");
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffff;
+        for &byte in bytes {
+            crc ^= byte as u32;
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & (0u32.wrapping_sub(crc & 1)));
+            }
+        }
+        !crc
+    }
+
+    fn adler32(bytes: &[u8]) -> u32 {
+        let (mut a, mut b) = (1u32, 0u32);
+        for &byte in bytes {
+            a = (a + byte as u32) % 65_521;
+            b = (b + a) % 65_521;
+        }
+        (b << 16) | a
+    }
+
+    fn push_chunk(png: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
+        png.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let crc_start = png.len();
+        png.extend_from_slice(&kind);
+        png.extend_from_slice(data);
+        png.extend_from_slice(&crc32(&png[crc_start..]).to_be_bytes());
+    }
+
+    let mut raw = Vec::with_capacity(rgb.len() + height as usize);
+    for row in rgb.chunks_exact(row_bytes) {
+        raw.push(0);
+        raw.extend_from_slice(row);
+    }
+    let mut zlib = vec![0x78, 0x01];
+    let block_count = raw.len().div_ceil(65_535);
+    for (index, block) in raw.chunks(65_535).enumerate() {
+        zlib.push(u8::from(index + 1 == block_count));
+        let len = block.len() as u16;
+        zlib.extend_from_slice(&len.to_le_bytes());
+        zlib.extend_from_slice(&(!len).to_le_bytes());
+        zlib.extend_from_slice(block);
+    }
+    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = Vec::with_capacity(13);
+    header.extend_from_slice(&width.to_be_bytes());
+    header.extend_from_slice(&height.to_be_bytes());
+    header.extend_from_slice(&[8, 2, 0, 0, 0]);
+    push_chunk(&mut png, *b"IHDR", &header);
+    push_chunk(&mut png, *b"IDAT", &zlib);
+    push_chunk(&mut png, *b"IEND", &[]);
+    png
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SunMode { Day, Sunset, Orbit }
 
@@ -263,6 +323,103 @@ impl Renderer {
 
     pub fn reset_temporal_history(&mut self) {
         self.post.reset_temporal_history();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn capture_png(
+        &mut self,
+        sim: &mut GameSim,
+        route_preview: &[TileCoord],
+        cam: &camera::OrbitCamera,
+        redirects: &HashMap<u64, Redirect>,
+        scanner_until_tick: u32,
+        selected_id: u64,
+        frame_alpha: f32,
+        size: [u32; 2],
+        path: &std::path::Path,
+    ) -> std::io::Result<()> {
+        let [width, height] = size;
+        assert!(width > 0 && height > 0, "capture dimensions must be nonzero");
+        let target = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("png-capture-target"),
+            dimension: wgpu::TextureDimension::D2,
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        self.render(
+            sim,
+            route_preview,
+            cam,
+            redirects,
+            scanner_until_tick,
+            selected_id,
+            frame_alpha,
+            &view,
+            size,
+            None,
+        );
+
+        let packed_bytes_per_row = width as usize * 4;
+        let bytes_per_row = packed_bytes_per_row.div_ceil(256) * 256;
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("png-capture-readback"),
+            size: (bytes_per_row * height as usize) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row as u32),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+        self.queue.submit(std::iter::once(encoder.finish()));
+
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(std::io::Error::other)?;
+        rx.recv()
+            .map_err(std::io::Error::other)?
+            .map_err(std::io::Error::other)?;
+        let data = slice.get_mapped_range().map_err(std::io::Error::other)?;
+        let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+        for row in data.chunks_exact(bytes_per_row).take(height as usize) {
+            for pixel in row[..packed_bytes_per_row].as_chunks::<4>().0 {
+                rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+            }
+        }
+        drop(data);
+        readback.unmap();
+
+        let png = encode_rgb_png(width, height, &rgb);
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, png)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -532,6 +689,92 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rgb_png_has_valid_chunks_crcs_scanlines_and_adler() {
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut crc = 0xffff_ffff;
+            for &byte in bytes {
+                crc ^= byte as u32;
+                for _ in 0..8 {
+                    crc = (crc >> 1) ^ (0xedb8_8320 & (0u32.wrapping_sub(crc & 1)));
+                }
+            }
+            !crc
+        }
+
+        fn adler32(bytes: &[u8]) -> u32 {
+            let (mut a, mut b) = (1u32, 0u32);
+            for &byte in bytes {
+                a = (a + byte as u32) % 65_521;
+                b = (b + a) % 65_521;
+            }
+            (b << 16) | a
+        }
+
+        let rgb: Vec<u8> = (0..36).collect();
+        let png = encode_rgb_png(4, 3, &rgb);
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let mut chunks = Vec::new();
+        let mut offset = 8;
+        while offset < png.len() {
+            let len = u32::from_be_bytes(png[offset..offset + 4].try_into().unwrap()) as usize;
+            let kind = png[offset + 4..offset + 8].to_vec();
+            let data_start = offset + 8;
+            let data_end = data_start + len;
+            let expected_crc = u32::from_be_bytes(png[data_end..data_end + 4].try_into().unwrap());
+            assert_eq!(crc32(&png[offset + 4..data_end]), expected_crc);
+            chunks.push((kind, png[data_start..data_end].to_vec()));
+            offset = data_end + 4;
+        }
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks[0].0, b"IHDR");
+        assert_eq!(chunks[0].1, [0, 0, 0, 4, 0, 0, 0, 3, 8, 2, 0, 0, 0]);
+        assert_eq!(chunks[1].0, b"IDAT");
+        assert_eq!(chunks[2].0, b"IEND");
+        assert!(chunks[2].1.is_empty());
+
+        let zlib = &chunks[1].1;
+        assert_eq!(&zlib[..2], &[0x78, 0x01]);
+        assert_eq!(zlib[2] & 1, 1);
+        let len = u16::from_le_bytes(zlib[3..5].try_into().unwrap()) as usize;
+        assert_eq!(!u16::from_le_bytes(zlib[5..7].try_into().unwrap()) as usize, len);
+        let raw: Vec<u8> = rgb
+            .as_chunks::<12>()
+            .0
+            .iter()
+            .flat_map(|row| std::iter::once(0).chain(row.iter().copied()))
+            .collect();
+        assert_eq!(&zlib[7..7 + len], raw);
+        let checksum = u32::from_be_bytes(zlib[zlib.len() - 4..].try_into().unwrap());
+        assert_eq!(checksum, adler32(&raw));
+        assert_eq!(zlib.len(), 2 + 5 + raw.len() + 4);
+    }
+
+    #[test]
+    fn headless_capture_writes_png_and_cleans_up() {
+        let gpu = Gpu::headless();
+        let mut renderer = Renderer::new(&gpu);
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let camera = camera::OrbitCamera::default();
+        let path = std::env::temp_dir().join(format!("lost-bots-capture-{}.png", std::process::id()));
+        renderer
+            .capture_png(
+                &mut sim,
+                &[],
+                &camera,
+                &HashMap::new(),
+                0,
+                0,
+                0.5,
+                [17, 13],
+                &path,
+            )
+            .unwrap();
+        let png = std::fs::read(&path).unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn renderer_reset_clears_temporal_history() {

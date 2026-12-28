@@ -233,6 +233,23 @@ impl State {
             KeyCode::KeyT => self.action(HudAction::ToggleRoutePreview),
             KeyCode::KeyL => self.action(HudAction::CycleSunMode),
             KeyCode::KeyY => self.action(HudAction::ToggleRayTracing),
+            KeyCode::F12 => {
+                let filename = format!("screenshots/lost_bots_p{}_s{}_t{}.png", self.config.planet, self.config.seed, self.sim.tick);
+                let size = self.window.inner_size();
+                let blocker_redirects = self.sim.blocker_redirects().clone();
+                let route_preview = if self.auto_solve && self.hud.show_route { self.solver.route_tiles() } else { Vec::new() };
+                let frame_alpha = (self.accumulator / TICKS_PER_SECOND as f32).clamp(0.0, 1.0);
+                match self.renderer.capture_png(&mut self.sim, &route_preview, &self.camera, &blocker_redirects, self.scanner_until, self.selected, frame_alpha, [size.width, size.height], std::path::Path::new(&filename)) {
+                    Ok(()) => {
+                        self.sound(Sfx::Shutter);
+                        self.hud.scanner_text = format!("SAVED {filename}");
+                    }
+                    Err(error) => {
+                        eprintln!("[capture] {filename}: {error}");
+                        self.hud.scanner_text = "CAPTURE FAILED".to_string();
+                    }
+                }
+            }
             KeyCode::KeyF | KeyCode::Home => {
                 self.free_camera = true;
                 self.camera.zoom_preset(render::camera::PRESET_SURFACE);

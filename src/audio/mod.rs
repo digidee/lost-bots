@@ -25,6 +25,7 @@ pub enum Sfx {
     GateOpen,
     BombDetonate,
     AutoToggle,
+    Shutter,
 }
 
 struct Voice {
@@ -110,6 +111,28 @@ fn bomb_detonate() -> Vec<f32> {
         .collect()
 }
 
+fn shutter() -> Vec<f32> {
+    let count = (0.055 * SAMPLE_RATE).round() as usize;
+    let mut noise_state = 0x9e37_79b9_u32;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / SAMPLE_RATE;
+            noise_state = noise_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = (noise_state >> 8) as f32 / 16_777_216.0 - 1.0;
+            let click = |start: f32, frequency: f32| {
+                let local = (t - start) / 0.018;
+                if !(0.0..1.0).contains(&local) {
+                    return 0.0;
+                }
+                let attack = (local / 0.08).min(1.0);
+                let decay = (-22.0 * local).exp();
+                (noise * 0.55 + (frequency * (t - start) * TAU).sin() * 0.45) * attack * decay
+            };
+            ((click(0.0, 1_800.0) + click(0.022, 1_250.0)) * 0.65).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
 fn arpeggio(duration: f32, notes: &[f32], amplitude: f32) -> Vec<f32> {
     let count = (duration * SAMPLE_RATE).round() as usize;
     let mut phases = vec![0.0; notes.len()];
@@ -173,6 +196,7 @@ impl Sfx {
             Self::GateOpen => gate_open(),
             Self::BombDetonate => bomb_detonate(),
             Self::AutoToggle => sweep(0.060, 660.0, 880.0, 0.24),
+            Self::Shutter => shutter(),
         }
     }
 }
@@ -287,6 +311,7 @@ mod tests {
             Sfx::GateOpen,
             Sfx::BombDetonate,
             Sfx::AutoToggle,
+            Sfx::Shutter,
         ];
         for sound in all {
             let samples = sound.synthesize();
