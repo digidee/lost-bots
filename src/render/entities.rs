@@ -581,7 +581,7 @@ fn skill_preview_markers(
         .collect()
 }
 
-fn biome_landmarks(sim: &GameSim) -> Vec<(ModelId, Mat4, [f32; 3], f32)> {
+fn biome_landmark_candidates(sim: &GameSim) -> Vec<(TileCoord, ModelId, Mat4, [f32; 3], f32)> {
     let world = &sim.level.world;
     let volcanic = world.theme == PlanetTheme::VolcanicIron;
     if !volcanic && world.theme != PlanetTheme::Archipelago && world.theme != PlanetTheme::FrozenAlpine {
@@ -618,8 +618,48 @@ fn biome_landmarks(sim: &GameSim) -> Vec<(ModelId, Mat4, [f32; 3], f32)> {
     }).collect();
     candidates.sort_by_key(|tile| tile.index());
     candidates.into_iter().take(8)
-        .map(|tile| (id, frame(world, tile, (1, 0), 0.0, 0.65), tint, glow))
+        .map(|tile| (tile, id, frame(world, tile, (1, 0), 0.0, 0.65), tint, glow))
         .collect()
+}
+
+fn biome_landmarks(sim: &GameSim) -> Vec<(ModelId, Mat4, [f32; 3], f32)> {
+    biome_landmark_candidates(sim)
+        .into_iter()
+        .map(|(_, id, matrix, tint, glow)| (id, matrix, tint, glow))
+        .collect()
+}
+
+fn biome_landmark_vfx(sim: &GameSim, time: f32) -> Vec<EInst> {
+    let mut out = Vec::new();
+    for (tile, id, base, _, _) in biome_landmark_candidates(sim) {
+        if !sim.level.revealed.contains(&tile) { continue; }
+        match id {
+            ModelId::TidalBeacon => {
+                out.extend((0..2).map(|beam| {
+                    let angle = time * 0.9 + beam as f32 * std::f32::consts::PI;
+                    let matrix = base * Mat4::from_rotation_y(angle)
+                        * Mat4::from_translation(Vec3::new(0.42, 0.92, 0.0))
+                        * Mat4::from_scale(Vec3::new(0.44, 0.018, 0.028));
+                    cube(matrix, [0.14, 0.92, 1.0], 3.2)
+                }));
+            }
+            ModelId::GeothermalVent => {
+                let hash = tile.u.wrapping_mul(73_856_093)
+                    ^ tile.v.wrapping_mul(19_349_663)
+                    ^ (tile.face as u32).wrapping_mul(83_492_791);
+                let seed = hash as f32 / u32::MAX as f32;
+                out.extend((0..3).map(|mote| {
+                    let phase = (time * 0.24 + seed + mote as f32 / 3.0).fract();
+                    let offset = Vec3::new((mote as f32 - 1.0) * 0.12, 0.52 + phase * 0.70, 0.08);
+                    let scale = 0.045 * (1.0 - phase * 0.35);
+                    let matrix = base * Mat4::from_translation(offset) * Mat4::from_scale(Vec3::splat(scale));
+                    cube(matrix, [1.0, 0.52, 0.14], 2.6)
+                }));
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -712,6 +752,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
     for (id, matrix, tint, glow) in biome_landmarks(sim) {
         out.model_glow(id, matrix, tint, glow);
     }
+    out.cubes.extend(biome_landmark_vfx(sim, sim.tick as f32 + frame_alpha));
     if world.cutaway_mode == crate::voxel::CutawayMode::CoreXRay {
         for ((tile, depth), cell) in &world.underground.overrides {
             if *cell == UndergroundCell::Tunnel {
@@ -1236,6 +1277,59 @@ mod tests {
         }
         let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
         assert!(biome_landmarks(&sim).is_empty());
+    }
+
+    #[test]
+    fn biome_landmark_vfx_is_animated_bounded_and_fog_safe() {
+        for (planet, id, per_landmark, color) in [
+            (2, ModelId::TidalBeacon, 2, [0.14, 0.92, 1.0]),
+            (4, ModelId::GeothermalVent, 3, [1.0, 0.52, 0.14]),
+        ] {
+            let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(planet, 1));
+            let mut all = Vec::new();
+            for face in Face::ALL {
+                for u in 0..FACE_N {
+                    for v in 0..FACE_N {
+                        all.push(TileCoord::new(face, u, v));
+                    }
+                }
+            }
+            sim.level.revealed = all.iter().copied().collect();
+            if id == ModelId::GeothermalVent {
+                let lava_spots: Vec<TileCoord> = all.iter().copied().filter(|tile| {
+                    let hash = tile.u.wrapping_mul(73_856_093)
+                        ^ tile.v.wrapping_mul(19_349_663)
+                        ^ (tile.face as u32).wrapping_mul(83_492_791);
+                    hash.is_multiple_of(37) && sim.level.world.surface_block(*tile) == Block::Obsidian
+                }).map(|tile| step_tile(tile, 1, 0))
+                .filter(|adjacent| sim.level.world.surface_block(*adjacent) == Block::Obsidian)
+                .take(20)
+                .collect();
+                for adjacent in lava_spots {
+                    sim.level.world.overlay.insert(adjacent, Block::Lava);
+                }
+            }
+            let landmarks = biome_landmark_candidates(&sim);
+            assert!(!landmarks.is_empty());
+            let first = biome_landmark_vfx(&sim, 0.25);
+            assert_eq!(first.len(), landmarks.len() * per_landmark);
+            assert_eq!(first, biome_landmark_vfx(&sim, 0.25));
+            assert!(first.iter().all(|effect| effect.color[..3] == color));
+            for ((_, _, base, _, _), effects) in landmarks.iter().zip(first.chunks_exact(per_landmark)) {
+                let local = |effect: &EInst| (base.inverse() * effect.model).w_axis.truncate();
+                if id == ModelId::TidalBeacon {
+                    assert!((0..2).all(|beam| (local(&effects[beam]) - Vec3::new(0.0, 0.92, 0.0)).length() < 0.5));
+                    assert!(local(&effects[0]).x * local(&effects[1]).x < 0.0);
+                } else {
+                    assert!(effects.iter().all(|mote| (0.52 - 1e-4..=1.22 + 1e-4).contains(&local(mote).y)));
+                }
+            }
+            sim.tick = 1;
+            let later = biome_landmark_vfx(&sim, 1.25);
+            assert!(first.iter().zip(&later).any(|(a, b)| a.model != b.model));
+            sim.level.revealed.clear();
+            assert!(biome_landmark_vfx(&sim, 1.25).is_empty());
+        }
     }
 
     #[test]
