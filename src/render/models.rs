@@ -1,6 +1,6 @@
 //! Pure-Rust glTF 2.0 Binary (`.glb`) loader & instanced GPU model library.
 //!
-//! Loads the 24 Blender-authored low-poly 3D assets from `assets/models/*.glb`
+//! Loads the 25 Blender-authored low-poly 3D assets from `assets/models/*.glb`
 //! (zero extra Cargo crates — uses `serde_json` + standard binary parsing)
 //! into ONE merged vertex buffer (`MeshVertex`) + ONE merged index buffer so
 //! every building, bot, starship stage, road, and bridge draws in a single
@@ -53,17 +53,18 @@ pub enum ModelId {
     AetherSpire,
     CryoPrism,
     OrbitalSatellite,
+    StarshipPad,
 }
 
 impl ModelId {
-    pub const ALL: [ModelId; 24] = [
+    pub const ALL: [ModelId; 25] = [
         Self::BotHauler, Self::BotMiner, Self::BotDeepMiner, Self::BotResearcher,
         Self::BotBlocker, Self::BotClimber, Self::BotFloater, Self::BotBomber,
         Self::DropPod, Self::Spaceship, Self::RampWedge, Self::BridgeDeck,
         Self::TunnelArch, Self::TidalBeacon, Self::GeothermalVent,
         Self::PortalGate, Self::EnergyGate, Self::PressurePlate, Self::HazardTrap,
         Self::HoloArrow, Self::SolarObelisk, Self::AetherSpire, Self::CryoPrism,
-        Self::OrbitalSatellite,
+        Self::OrbitalSatellite, Self::StarshipPad,
     ];
 
     pub fn filename(self) -> &'static str {
@@ -78,6 +79,7 @@ impl ModelId {
             Self::BotBomber => "bot_bomber.glb",
             Self::DropPod => "launchpad.glb",
             Self::Spaceship => "starship_s4.glb",
+            Self::StarshipPad => "starship_pad.glb",
             Self::RampWedge => "ramp_wedge.glb",
             Self::BridgeDeck => "bridge_deck.glb",
             Self::TunnelArch => "tunnel_arch.glb",
@@ -399,7 +401,7 @@ pub struct ModelLibrary {
     pub vbuf: wgpu::Buffer,
     pub ibuf: wgpu::Buffer,
     pub inst_buf: wgpu::Buffer,
-    pub slices: [Option<ModelSlice>; 24],
+    pub slices: [Option<ModelSlice>; 25],
 }
 
 impl ModelLibrary {
@@ -409,7 +411,7 @@ impl ModelLibrary {
         let dir = resolve_models_dir()?;
         let mut all_verts: Vec<MeshVertex> = Vec::new();
         let mut all_indices: Vec<u32> = Vec::new();
-        let mut slices: [Option<ModelSlice>; 24] = [None; 24];
+        let mut slices: [Option<ModelSlice>; 25] = [None; 25];
         let mut loaded_count = 0usize;
 
         for id in ModelId::ALL {
@@ -498,8 +500,19 @@ mod tests {
     }
 
     #[test]
+    fn starship_pad_has_grounded_nonzero_geometry() {
+        assert_eq!(ModelId::ALL.len(), 25);
+        let path = resolve_models_dir().expect("assets/models directory must exist")
+            .join(ModelId::StarshipPad.filename());
+        let bytes = std::fs::read(path).expect("starship_pad.glb must exist");
+        let (verts, indices) = parse_glb(&bytes).expect("starship_pad.glb must parse");
+        assert!(!verts.is_empty() && !indices.is_empty());
+        assert!(verts.iter().any(|v| v.pos[1].abs() < 0.0001));
+    }
+
+    #[test]
     fn all_blender_glb_models_parse_cleanly_with_valid_geometry() {
-        assert_eq!(ModelId::ALL.len(), 24);
+        assert_eq!(ModelId::ALL.len(), 25);
         let dir = resolve_models_dir().expect("assets/models directory must exist");
         for id in ModelId::ALL {
             let path = dir.join(id.filename());

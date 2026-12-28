@@ -946,10 +946,13 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
     out.cubes.extend(drop_pod_deploy_pulse(world, sim, frame_alpha));
     out.cubes.extend(drop_pod_hatch_sparks(world, sim, frame_alpha));
     if revealed(sim.level.ship_tile) {
+        out.model_glow(ModelId::StarshipPad,
+            frame(world, sim.level.ship_tile, (1, 0), 0.0, 1.0),
+            [0.85, 0.92, 1.0], 0.45);
         let launch = ship_launch_offset(surface_pos_for(sim.level.ship_tile, world.height(sim.level.ship_tile)),
             sim.status == GameStatus::Won, frame_alpha);
         out.model(ModelId::Spaceship, Mat4::from_translation(launch)
-            * frame(world, sim.level.ship_tile, (1, 0), 0.0, 1.0), [0.8, 0.9, 1.0]);
+            * frame(world, sim.level.ship_tile, (1, 0), 0.06, 1.0), [0.8, 0.9, 1.0]);
         out.cubes.extend(ship_boarding_beam(world, sim, frame_alpha));
         out.cubes.extend(ship_idle_ion_wisps(world, sim, frame_alpha));
         if sim.status == GameStatus::Won {
@@ -1548,6 +1551,37 @@ mod tests {
         assert!(ship_launch_offset(base, true, 0.5).length() > 4.0);
         assert!(ship_launch_offset(base, true, 1.0).length() >= 12.0);
         assert!(ship_launch_offset(base, true, 4.0).length() <= 12.0);
+    }
+
+    #[test]
+    fn starship_pad_stays_grounded_through_reveal_and_victory_liftoff() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        sim.bots.clear();
+        sim.level.revealed.clear();
+        let hidden = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.75, Vec3::Y);
+        assert!(hidden.models.iter().all(|(id, _)| *id != ModelId::StarshipPad));
+
+        sim.level.revealed.insert(sim.level.ship_tile);
+        let running = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.75, Vec3::Y);
+        let pad = running.models.iter().find(|(id, _)| *id == ModelId::StarshipPad).unwrap();
+        assert_eq!(pad.1.model, frame(&sim.level.world, sim.level.ship_tile, (1, 0), 0.0, 1.0));
+        let ship = running.models.iter().find(|(id, _)| *id == ModelId::Spaceship).unwrap();
+        assert_eq!(ship.1.model, frame(&sim.level.world, sim.level.ship_tile, (1, 0), 0.06, 1.0));
+
+        sim.status = GameStatus::Won;
+        let won = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.75, Vec3::Y);
+        let won_pad = won.models.iter().find(|(id, _)| *id == ModelId::StarshipPad).unwrap();
+        assert_eq!(won_pad.1, pad.1);
+        let won_ship = won.models.iter().find(|(id, _)| *id == ModelId::Spaceship).unwrap();
+        let launch = ship_launch_offset(
+            surface_pos_for(sim.level.ship_tile, sim.level.world.height(sim.level.ship_tile)), true, 0.75);
+        assert!(launch.length() > 8.0);
+        assert_eq!(won_ship.1.model, Mat4::from_translation(launch)
+            * frame(&sim.level.world, sim.level.ship_tile, (1, 0), 0.06, 1.0));
+
+        sim.level.revealed.remove(&sim.level.ship_tile);
+        let hidden = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.75, Vec3::Y);
+        assert!(hidden.models.iter().all(|(id, _)| *id != ModelId::StarshipPad));
     }
 
     #[test]

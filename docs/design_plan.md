@@ -173,3 +173,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 116 remasters Hazard Trap and Holo Arrow with scoped hero details, bringing the 24/24 hero GLB library to 423,353 vertices / 712,056 triangles.
 - Milestone 117 adds Cassini ring shadows plus biome-unique Io magma calderas and Enceladus cryo tiger-stripes to the orbiting moon.
 - Milestone 118 adds gated tractor-beam boarding rings and active Climber/Floater skill VFX.
+- Milestone 119 adds the 25th hero Starship Blast-Deflector Landing Pad, grounded beneath the Starship during victory liftoff; the 25-model library totals 428,390 vertices / 720,440 triangles.

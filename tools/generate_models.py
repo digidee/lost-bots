@@ -1,4 +1,4 @@
-"""Deterministically build the twenty-four Lost Bots GLB assets in Blender.
+"""Deterministically build the twenty-five Lost Bots GLB assets in Blender.
 
 Usage:
     blender -b --python tools/generate_models.py -- --output assets/models
@@ -28,6 +28,7 @@ EXPECTED = {
     "landmark_cryo_prism.glb",
     "portal_gate.glb", "energy_gate.glb", "pressure_plate.glb",
     "hazard_trap.glb", "holo_arrow.glb", "orbital_satellite.glb",
+    "starship_pad.glb",
 }
 
 
@@ -1831,6 +1832,51 @@ def build_orbital_satellite():
         P['cyan'], vertices=24, rot=(math.pi / 2, 0, 0))
 
 
+def build_starship_pad():
+    # Grounded octagonal deck: the Starship gear clears the raised perimeter.
+    cyl('Heavy beveled Graphite blast-pad foundation', (0, 0, 0.0225),
+        0.48, 0.045, P['dark'], vertices=8, bevel=0.006)
+    ring('Sculpted Titanium octagonal perimeter ring', (0, 0, 0.055),
+         0.47, 0.34, 0.024, P['metal'], sides=8)
+    for i in range(8):
+        a = TAU * i / 8 + math.pi / 8
+        box('Beveled Titanium radial deck rib',
+            (0.405 * math.cos(a), 0.405 * math.sin(a), 0.063),
+            (0.105, 0.026, 0.012), P['metal'], 0.003, rot=(0, 0, a))
+
+    # A recessed central grate carries six louvers and a fine guidance halo.
+    cyl('Central recessed Graphite blast-deflector grate', (0, 0, 0.052),
+        0.30, 0.016, P['dark'], vertices=48, bevel=0.003)
+    for i in range(6):
+        a = TAU * i / 6
+        box('Titanium radial blast-deflector louver',
+            (0.145 * math.cos(a), 0.145 * math.sin(a), 0.063),
+            (0.18, 0.026, 0.010), P['metal'], 0.002,
+            rot=(0, 0.16, a))
+    torus('Recessed IonCyan guidance ring', (0, 0, 0.061), 0.26, 0.004, P['cyan'])
+
+    for i in range(4):
+        a = i * TAU / 4 + math.pi / 4
+        x, y = 0.39 * math.cos(a), 0.39 * math.sin(a)
+        cyl('Titanium perimeter beacon stanchion', (x, y, 0.065),
+            0.018, 0.030, P['metal'], vertices=12, bevel=0.003)
+        sphere('SolarAmber or IonCyan landing strobe', (x, y, 0.082),
+               (0.012, 0.012, 0.008), P['amber'] if i % 2 == 0 else P['cyan'])
+
+    for i in range(4):
+        a = i * TAU / 4
+        outline = [(-0.070, -0.015), (0, 0.020), (0.070, -0.015),
+                   (0.070, 0.005), (0, 0.040), (-0.070, 0.005)]
+        verts = [(x, y, z) for z in (0.073, 0.081) for x, y in outline]
+        chevron = mesh_obj('SolarAmber cardinal caution chevron', verts,
+            [(0, 5, 4, 3, 2, 1), (6, 7, 8, 9, 10, 11),
+             (0, 1, 7, 6), (1, 2, 8, 7), (2, 3, 9, 8),
+             (3, 4, 10, 9), (4, 5, 11, 10), (5, 0, 6, 11)],
+            P['amber'], 0.0015)
+        chevron.location = (0.405 * math.cos(a), 0.405 * math.sin(a), 0)
+        chevron.rotation_euler.z = a
+
+
 BUILDERS = {
     'bot_hauler.glb': build_hauler,
     'bot_miner.glb': build_miner,
@@ -1856,6 +1902,7 @@ BUILDERS = {
     'hazard_trap.glb': build_hazard_trap,
     'holo_arrow.glb': build_holo_arrow,
     'orbital_satellite.glb': build_orbital_satellite,
+    'starship_pad.glb': build_starship_pad,
 }
 
 
