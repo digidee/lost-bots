@@ -155,9 +155,13 @@ pub struct Bot {
     pub prev_direction: (i32, i32),
     /// Zero at the start of a move, one on arrival.
     pub move_progress: f32,
+    /// Movement progress at the previous simulation tick, used by the renderer.
+    pub prev_move_progress: f32,
     /// Visual surface elevation and underground layer.
     pub elev: u8,
     pub depth: u8,
+    pub prev_elev: u8,
+    pub prev_depth: u8,
     pub fall_distance: u8,
     pub fall_ticks: u8,
     pub state: BotState,
@@ -176,8 +180,11 @@ impl Bot {
             direction,
             prev_direction: direction,
             move_progress: 0.0,
+            prev_move_progress: 0.0,
             elev,
             depth: 0,
+            prev_elev: elev,
+            prev_depth: 0,
             fall_distance: 0,
             fall_ticks: 0,
             state: BotState::Marching,
@@ -631,6 +638,7 @@ impl GameSim {
         }
         if bot.state == BotState::Falling {
             bot.fall_ticks = bot.fall_ticks.saturating_sub(1);
+            bot.prev_move_progress = bot.move_progress;
             bot.move_progress = (bot.move_progress + 0.25).min(1.0);
             if bot.fall_ticks == 0 {
                 bot.state = if bot.fall_distance > SAFE_DROP && !bot.is_floater() {
@@ -651,12 +659,16 @@ impl GameSim {
         // four interpolation steps from prev_tile to tile.
         if bot.move_progress > 0.0 && bot.move_progress < 1.0 {
             let step = self.move_step(bot.tile, bot.depth);
+            bot.prev_move_progress = bot.move_progress;
             bot.move_progress = (bot.move_progress + step).min(1.0);
             self.put_bot(bot);
             return;
         }
         bot.prev_tile = bot.tile;
         bot.prev_direction = bot.direction;
+        bot.prev_elev = bot.elev;
+        bot.prev_depth = bot.depth;
+        bot.prev_move_progress = 0.0;
         bot.move_progress = 0.0;
         if bot.skills.contains(&SkillKind::Blocker) {
             self.put_bot(bot);
@@ -735,6 +747,10 @@ impl GameSim {
             bot.prev_tile = *exit;
             bot.prev_direction = bot.direction;
             bot.elev = self.level.world.height(*exit);
+            bot.prev_elev = bot.elev;
+            bot.prev_depth = bot.depth;
+            bot.prev_move_progress = 0.0;
+            bot.move_progress = 0.0;
             self.level.reveal_around(*exit, FOG_RADIUS);
         }
         if bot.depth == 0 && old_h > bot.elev && old_h - bot.elev > SAFE_DROP && !bot.is_floater() {

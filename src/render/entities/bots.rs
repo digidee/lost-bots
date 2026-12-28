@@ -1,29 +1,36 @@
 use glam::{Mat4, Vec3};
 
 use crate::sim::{Bot, BotState, Redirect, SkillKind};
-use crate::voxel::{tile_normal, World, PLANET_R, TileCoord};
+use crate::voxel::{World, PLANET_R, TileCoord};
 use crate::render::models::ModelId;
 use super::{cube, frame_at, frame_at_forward, EInst};
 
-/// Forward direction on the tangent plane at `tile`, smoothly turned between the
-/// previous and current directions by `frame_alpha`.
-pub(crate) fn bot_forward(tile: TileCoord, prev_dir: (i32, i32), dir: (i32, i32), frame_alpha: f32) -> Vec3 {
-    let up = tile_normal(tile).normalize();
-    let project = |d: (i32, i32)| -> Vec3 {
-        let v = tile.face.u_axis() * d.0 as f32 + tile.face.v_axis() * d.1 as f32;
+/// Forward direction on the interpolated tangent plane, with each endpoint
+/// projected in the face frame it was authored in so cube seams stay smooth.
+pub(crate) fn bot_forward(bot: &Bot, frame_alpha: f32) -> Vec3 {
+    let project = |tile: TileCoord, direction: (i32, i32)| -> Vec3 {
+        let up = tile.normal().normalize();
+        let v = tile.face.u_axis() * direction.0 as f32 + tile.face.v_axis() * direction.1 as f32;
         let p = v - up * v.dot(up);
         if p.length_squared() < 1e-12 { up.cross(Vec3::X).normalize() } else { p.normalize() }
     };
-    let prev_fwd = project(prev_dir);
-    let curr_fwd = project(dir);
+    let prev_fwd = project(bot.prev_tile, bot.prev_direction);
+    let curr_fwd = project(bot.tile, bot.direction);
     let dot = prev_fwd.dot(curr_fwd);
-    if prev_dir == dir || dot > 0.9999 {
+    if bot.prev_tile == bot.tile && bot.prev_direction == bot.direction || dot > 0.9999 {
         return curr_fwd;
     }
-    let t = frame_alpha.clamp(0.0, 1.0);
+    let t = if bot.prev_tile == bot.tile {
+        frame_alpha.clamp(0.0, 1.0)
+    } else {
+        (bot.prev_move_progress
+            + (bot.move_progress - bot.prev_move_progress) * frame_alpha.clamp(0.0, 1.0))
+            .clamp(0.0, 1.0)
+    };
     if dot < -0.999 {
-        // 180-degree reversal: rotate prev_fwd around `up` by PI * t so the turn
+        // 180-degree reversal: rotate around the surface normal so the turn
         // never pitches or degenerates.
+        let up = bot.tile.normal().normalize();
         let q = glam::Quat::from_axis_angle(up, std::f32::consts::PI * t);
         (q * prev_fwd).normalize()
     } else {
@@ -31,14 +38,14 @@ pub(crate) fn bot_forward(tile: TileCoord, prev_dir: (i32, i32), dir: (i32, i32)
     }
 }
 pub(crate) fn bot_frame(position: Vec3, up: Vec3, bot: &Bot, frame_alpha: f32, lift: f32, scale: f32) -> Mat4 {
-    if bot.prev_direction == bot.direction {
+    if bot.prev_tile.face == bot.tile.face && bot.prev_direction == bot.direction {
         return frame_at(position, up, bot.tile, bot.direction, lift, scale);
     }
-    let forward = bot_forward(bot.tile, bot.prev_direction, bot.direction, frame_alpha);
+    let forward = bot_forward(bot, frame_alpha);
     frame_at_forward(position, up, forward, lift, scale)
 }
 pub fn bot_position(world: &World, bot: &Bot, frame_alpha: f32) -> Vec3 {
-    let t = if bot.prev_tile == bot.tile { 0.0 } else { frame_alpha.clamp(0.0, 1.0) };
+    let t = if bot.prev_tile == bot.tile { 0.0 } else { (bot.prev_move_progress + (bot.move_progress - bot.prev_move_progress) * frame_alpha.clamp(0.0, 1.0)).clamp(0.0, 1.0) };
     let a = bot.prev_tile.normal();
     let b = bot.tile.normal();
     let omega = a.dot(b).clamp(-1.0, 1.0).acos();
@@ -47,12 +54,27 @@ pub fn bot_position(world: &World, bot: &Bot, frame_alpha: f32) -> Vec3 {
     } else {
         (a * ((1.0 - t) * omega).sin() + b * (t * omega).sin()) / omega.sin()
     };
-    let height = world.height(bot.prev_tile) as f32 * (1.0 - t) + world.height(bot.tile) as f32 * t;
-    let radius = if bot.depth == 0 {
-        PLANET_R + height * crate::voxel::LAYER_H
-    } else {
-        PLANET_R - bot.depth as f32 * crate::voxel::LAYER_H * 2.0
+    let h0 = if bot.prev_tile == bot.tile { world.height(bot.prev_tile) as f32 } else { bot.prev_elev as f32 };
+    let h1 = if bot.prev_tile == bot.tile { world.height(bot.tile) as f32 } else { bot.elev as f32 };
+    let u = ((t - 0.15) / 0.70).clamp(0.0, 1.0);
+    let ht = u * u * (3.0 - 2.0 * u);
+    let height = h0 * (1.0 - ht) + h1 * ht;
+    let radius_for = |depth: u8, height: f32| {
+        if depth == 0 {
+            PLANET_R + height * crate::voxel::LAYER_H
+        } else {
+            PLANET_R - depth as f32 * crate::voxel::LAYER_H * 2.0
+        }
     };
+    let mut radius = radius_for(bot.depth, height);
+    if bot.depth == 0 && bot.prev_depth == 0 {
+        if (h1 - h0).abs() > 0.5 {
+            radius += (std::f32::consts::PI * t).sin() * 0.14;
+        }
+    } else {
+        let prev_radius = radius_for(bot.prev_depth, h0);
+        radius = prev_radius * (1.0 - t) + radius * t;
+    }
     up * radius
 }
 
@@ -76,6 +98,7 @@ pub fn bot_animation(bot: &Bot) -> BotAnimation {
     }
     match bot.state {
         BotState::Falling | BotState::Splatted | BotState::LostToHazard => BotAnimation::Fall,
+        BotState::Marching if bot.prev_tile != bot.tile => BotAnimation::Walk,
         BotState::Marching if bot.skills.contains(&SkillKind::Blocker) => BotAnimation::Blocker,
         BotState::Marching
             if [
@@ -90,7 +113,6 @@ pub fn bot_animation(bot: &Bot) -> BotAnimation {
         {
             BotAnimation::Skill
         }
-        BotState::Marching if bot.prev_tile != bot.tile => BotAnimation::Walk,
         BotState::Marching | BotState::Rescued => BotAnimation::Idle,
     }
 }

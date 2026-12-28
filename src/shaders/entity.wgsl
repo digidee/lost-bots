@@ -83,6 +83,32 @@ struct LocalVertex {
     normal: vec3<f32>,
 }
 
+fn rig_rotate_x(p: vec3<f32>, normal: vec3<f32>, pivot: f32, angle: f32, weight: f32) -> LocalVertex {
+    let a = angle * weight;
+    let c = cos(a);
+    let s = sin(a);
+    let center = vec3<f32>(0.0, pivot, 0.0);
+    let y = p.y - pivot;
+    let rotated = center + vec3<f32>(p.x, c * y - s * p.z, s * y + c * p.z);
+    return LocalVertex(mix(p, rotated, weight), vec3<f32>(normal.x, c * normal.y - s * normal.z, s * normal.y + c * normal.z));
+}
+
+fn rig_rotate_y(p: vec3<f32>, normal: vec3<f32>, angle: f32, weight: f32) -> LocalVertex {
+    let a = angle * weight;
+    let c = cos(a);
+    let s = sin(a);
+    let rotated = vec3<f32>(c * p.x + s * p.z, p.y, -s * p.x + c * p.z);
+    return LocalVertex(mix(p, rotated, weight), vec3<f32>(c * normal.x + s * normal.z, normal.y, -s * normal.x + c * normal.z));
+}
+
+fn rig_rotate_z(p: vec3<f32>, normal: vec3<f32>, angle: f32, weight: f32) -> LocalVertex {
+    let a = angle * weight;
+    let c = cos(a);
+    let s = sin(a);
+    let rotated = vec3<f32>(c * p.x - s * p.y, s * p.x + c * p.y, p.z);
+    return LocalVertex(mix(p, rotated, weight), vec3<f32>(c * normal.x - s * normal.y, s * normal.x + c * normal.y, normal.z));
+}
+
 fn animate_local(p: vec3<f32>, normal: vec3<f32>, pose: f32, phase: f32) -> LocalVertex {
     if (pose < 0.5) {
         return LocalVertex(p, normal);
@@ -90,55 +116,86 @@ fn animate_local(p: vec3<f32>, normal: vec3<f32>, pose: f32, phase: f32) -> Loca
     var q = p;
     var n = normal;
     if (pose < 1.5) {
-        // Idle breathing is deliberately tiny so bots remain readable at globe zoom.
-        q.y = q.y + sin(phase * 2.2) * 0.008 * smoothstep(0.15, 0.5, p.y);
+        let chest = smoothstep(0.30, 0.42, p.y) * (1.0 - smoothstep(0.58, 0.65, p.y));
+        q.y = q.y + sin(phase * 2.2) * 0.012 * chest;
+        let head = smoothstep(0.64, 0.72, p.y);
+        let turned = rig_rotate_y(q, n, sin(phase * 0.65) * 0.10, head);
+        q = turned.pos;
+        n = turned.normal;
     } else if (pose < 2.5) {
         let wave = sin(phase * 9.0);
-        q.y = q.y + abs(wave) * 0.018;
-        if (p.y < 0.22 && abs(p.x) > 0.11) {
-            let side = sign(p.x);
-            let a = side * wave * 0.62;
-            let c = cos(a);
-            let s = sin(a);
-            let y = p.y - 0.20;
-            q.y = 0.20 + c * y - s * p.z;
-            q.z = s * y + c * p.z;
-            n = vec3<f32>(normal.x, c * normal.y - s * normal.z, s * normal.y + c * normal.z);
+        if (p.y < 0.28 && abs(p.x) > 0.06) {
+            let hip = 1.0 - smoothstep(0.20, 0.28, p.y);
+            let stepped = rig_rotate_x(q, n, 0.28, sign(p.x) * wave * 0.65, hip);
+            q = stepped.pos;
+            n = stepped.normal;
         }
+        if (abs(p.x) > 0.20 && p.y > 0.22 && p.y < 0.60) {
+            let shoulder = 1.0 - smoothstep(0.48, 0.56, p.y);
+            let swung = rig_rotate_x(q, n, 0.56, -sign(p.x) * wave * 0.55, shoulder);
+            q = swung.pos;
+            n = swung.normal;
+        }
+        let torso = smoothstep(0.18, 0.32, p.y);
+        q.y = q.y + abs(wave) * 0.028 * torso;
+        let twisted = rig_rotate_y(q, n, sin(phase * 9.0) * 0.07, smoothstep(0.22, 0.42, p.y));
+        q = twisted.pos;
+        n = twisted.normal;
+        let leaned = rig_rotate_x(q, n, 0.0, 0.105, smoothstep(0.05, 0.32, p.y));
+        q = leaned.pos;
+        n = leaned.normal;
+        q.y = q.y + sin(phase * 9.0 + 0.6) * 0.012 * smoothstep(0.64, 0.78, p.y);
     } else if (pose < 3.5) {
-        let a = -0.28 - 0.12 * (0.5 + 0.5 * sin(phase * 10.0));
-        let c = cos(a);
-        let s = sin(a);
-        q.y = c * p.y - s * p.z;
-        q.z = s * p.y + c * p.z;
-        n = vec3<f32>(normal.x, c * normal.y - s * normal.z, s * normal.y + c * normal.z);
+        if (abs(p.x) > 0.18 && p.y >= 0.22 && p.y <= 0.60) {
+            let shoulder = 1.0 - smoothstep(0.48, 0.56, p.y);
+            let worked = rig_rotate_x(q, n, 0.56, -0.25 + sin(phase * 10.0) * 0.28, shoulder);
+            q = worked.pos;
+            n = worked.normal;
+        }
+        let nodded = rig_rotate_x(q, n, 0.64, 0.08 + sin(phase * 10.0) * 0.05, smoothstep(0.64, 0.74, p.y));
+        q = nodded.pos;
+        n = nodded.normal;
     } else if (pose < 4.5) {
-        let a = 0.35 + 0.25 * sin(phase * 5.0);
-        let c = cos(a);
-        let s = sin(a);
-        q = vec3<f32>(c * p.x - s * p.y, s * p.x + c * p.y, p.z);
-        n = vec3<f32>(c * normal.x - s * normal.y, s * normal.x + c * normal.y, normal.z);
+        let wave = sin(phase * 5.0);
+        if (p.y < 0.28 && abs(p.x) > 0.06) {
+            let flailed = rig_rotate_x(q, n, 0.28, sign(p.x) * wave * 0.75, 1.0 - smoothstep(0.20, 0.28, p.y));
+            q = flailed.pos;
+            n = flailed.normal;
+        }
+        if (abs(p.x) > 0.20 && p.y > 0.22 && p.y < 0.60) {
+            let flailed = rig_rotate_x(q, n, 0.56, -sign(p.x) * wave * 0.85, 1.0 - smoothstep(0.48, 0.56, p.y));
+            q = flailed.pos;
+            n = flailed.normal;
+        }
+        let tilted = rig_rotate_z(q, n, 0.30 + 0.20 * wave, 1.0);
+        q = tilted.pos;
+        n = tilted.normal;
     } else if (pose < 5.5) {
-        if (abs(p.x) > 0.25 && p.y > 0.20) {
-            q.x = p.x + sign(p.x) * 0.014 * sin(phase * 4.5);
+        if (p.y < 0.28 && abs(p.x) > 0.06) {
+            q.x = q.x + sign(p.x) * 0.035 * (1.0 - smoothstep(0.20, 0.28, p.y));
         }
-        q.y = q.y + 0.006 * sin(phase * 4.5) * smoothstep(0.42, 0.55, p.y);
+        if (abs(p.x) > 0.20 && p.y > 0.24) {
+            let waved = rig_rotate_x(q, n, 0.56, sign(p.x) * (0.40 + sin(phase * 4.5) * 0.55), 1.0 - smoothstep(0.48, 0.56, p.y));
+            q = waved.pos;
+            n = waved.normal;
+        }
     } else if (pose < 6.5) {
-        q.y = q.y + 0.03 * sin(phase * 6.0);
-        if (p.y > 0.50) {
-            let a = phase * 18.0;
-            let c = cos(a);
-            let s = sin(a);
-            q.x = c * p.x + s * p.z;
-            q.z = -s * p.x + c * p.z;
-            n = vec3<f32>(c * normal.x + s * normal.z, normal.y, -s * normal.x + c * normal.z);
+        if (p.y < 0.28 && abs(p.x) > 0.06) {
+            let dangled = rig_rotate_x(q, n, 0.28, 0.20 + sin(phase * 3.0) * 0.12, 1.0 - smoothstep(0.20, 0.28, p.y));
+            q = dangled.pos;
+            n = dangled.normal;
         }
+        if (p.y > 0.78) {
+            let spun = rig_rotate_y(q, n, phase * 18.0, smoothstep(0.78, 0.84, p.y));
+            q = spun.pos;
+            n = spun.normal;
+        }
+        q.x = q.x + sin(phase * 2.0) * 0.025;
+        q.z = q.z + cos(phase * 1.7) * 0.018;
     } else {
-        if (p.z > 0.06 && p.y > 0.22) {
-            let swell = 1.0 + 0.06 * (0.5 + 0.5 * sin(phase * 16.0));
-            q = p * swell;
-        }
-        q.x = q.x + 0.012 * sin(phase * 28.0);
+        let pulse = 0.5 + 0.5 * sin(phase * 16.0);
+        q.y = p.y * (1.0 - 0.08 * pulse);
+        q.x = q.x + sin(phase * 28.0) * 0.012;
     }
     return LocalVertex(q, n);
 }

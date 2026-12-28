@@ -116,8 +116,8 @@ impl SceneInstances {
     }
 }
 
-/// Interpolate across the cube-sphere rather than through its centre. At a
-/// simulation tick the bot is at prev_tile; by the next tick it is at tile.
+/// Interpolate across the cube-sphere using the movement progress stored on
+/// each simulation tick rather than restarting at frame_alpha every tick.
 #[allow(clippy::too_many_arguments)]
 pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[TileCoord], scanner_until_tick: u32, redirects: &HashMap<u64, Redirect>, selected_id: u64, frame_alpha: f32, sun: Vec3) -> SceneInstances {
     let mut out = SceneInstances { models: Vec::new(), cubes: Vec::new() };
@@ -205,7 +205,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
             BotAnimation::Floater => 6.0,
             BotAnimation::Bomber => 7.0,
         };
-        out.models.last_mut().unwrap().1.anim = [pose, sim.tick as f32 / 4.0 + frame_alpha, 0.0, 0.0];
+        out.models.last_mut().unwrap().1.anim = [pose, (sim.tick as f32 + frame_alpha) * 1.15, 0.0, 0.0];
         if matches!(bot_animation(bot), BotAnimation::Skill) {
             let phase = ((sim.tick as f32 + frame_alpha) * 0.75) % 1.0;
             out.cubes.extend(skill_particles(world, bot, frame_alpha, phase));
@@ -503,6 +503,7 @@ mod tests {
         let next = TileCoord::new(Face::PosY, 21, 20);
         let mut bot = Bot::new(0, next, (1, 0), 7);
         bot.prev_tile = previous;
+        bot.move_progress = 1.0;
         assert!((bot_position(&world, &bot, 0.0) - previous.surface_pos(7)).length() < 1e-4);
         assert!((bot_position(&world, &bot, 1.0) - next.surface_pos(7)).length() < 1e-4);
         let middle = bot_position(&world, &bot, 0.5);
@@ -513,11 +514,49 @@ mod tests {
     }
 
     #[test]
+    fn bot_position_is_strictly_continuous_across_multi_tick_tile_crossings() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let bot_id = sim.bots[0].id;
+        let mut last_tile = sim.bots[0].tile;
+        let mut crossed_tiles = 0;
+        let mut previous: Option<(Vec3, Vec3, (i32, i32), BotState)> = None;
+        for _ in 0..16 {
+            sim.tick();
+            let bot = sim.bots.iter().find(|bot| bot.id == bot_id).unwrap();
+            if bot.tile != last_tile {
+                crossed_tiles += 1;
+                last_tile = bot.tile;
+            }
+            for subframe in 0..10 {
+                let alpha = subframe as f32 / 10.0;
+                let position = bot_position(&sim.level.world, bot, alpha);
+                let forward = bot_forward(bot, alpha);
+                if let Some((prev_position, prev_forward, prev_direction, prev_state)) = previous {
+                    let delta = position - prev_position;
+                    if bot.state == BotState::Marching
+                        && prev_state == BotState::Marching
+                        && bot.direction == prev_direction
+                    {
+                        assert!(delta.dot(prev_forward) >= -1e-4, "bot moved backwards at tick {} alpha {}", sim.tick, alpha);
+                    }
+                    assert!(delta.length() < 0.45, "bot jumped at tick {} alpha {}", sim.tick, alpha);
+                }
+                previous = Some((position, forward, bot.direction, bot.state));
+            }
+            if crossed_tiles >= 2 && sim.tick >= 12 {
+                break;
+            }
+        }
+        assert!(crossed_tiles >= 2, "test bot only crossed {crossed_tiles} tiles");
+    }
+
+    #[test]
     fn underground_and_falling_bots_have_real_positions_and_tints() {
         let world = World::new(1);
         let tile = TileCoord::new(Face::PosY, 20, 20);
         let mut bot = Bot::new(0, tile, (1, 0), 7);
         bot.depth = 2;
+        bot.prev_depth = 2;
         assert!((bot_position(&world, &bot, 0.0) - World::underground_pos(tile, 2)).length() < 1e-4);
         bot.state = BotState::Falling;
         assert_eq!(bot_tint(bot.state), [1.0, 0.82, 0.16]);
@@ -762,6 +801,7 @@ mod tests {
         assert_eq!(bot_animation(&bot), BotAnimation::Idle);
         bot.prev_tile = TileCoord::new(Face::PosY, 19, 20);
         assert_eq!(bot_animation(&bot), BotAnimation::Walk);
+        bot.prev_tile = tile;
         bot.skills.insert(SkillKind::Digger);
         assert_eq!(bot_animation(&bot), BotAnimation::Skill);
         bot.state = BotState::Falling;
@@ -1433,31 +1473,37 @@ mod tests {
     fn bot_forward_slerps_smoothly_across_turns() {
         let tile = TileCoord::new(Face::PosY, 20, 20);
         let up = tile_normal(tile).normalize();
+        let mut bot = Bot::new(0, tile, (1, 0), 7);
+        bot.move_progress = 1.0;
 
         // 0 degree turn: forward stays put.
-        let straight = bot_forward(tile, (1, 0), (1, 0), 0.5);
+        let straight = bot_forward(&bot, 0.5);
         assert!((straight.length() - 1.0).abs() < 1e-4);
         assert!(straight.dot(up).abs() < 1e-4);
-        assert!((straight - bot_forward(tile, (1, 0), (1, 0), 1.0)).length() < 1e-4);
+        assert!((straight - bot_forward(&bot, 1.0)).length() < 1e-4);
 
         // 90 degree turn: midpoint bisects prev90 and end90 smoothly, orthogonal to up, unit length.
-        let prev90 = bot_forward(tile, (1, 0), (0, 1), 0.0);
-        let mid90 = bot_forward(tile, (1, 0), (0, 1), 0.5);
-        let end90 = bot_forward(tile, (1, 0), (0, 1), 1.0);
+        bot.direction = (0, 1);
+        let prev90 = bot_forward(&bot, 0.0);
+        let mid90 = bot_forward(&bot, 0.5);
+        let end90 = bot_forward(&bot, 1.0);
         assert!((mid90.length() - 1.0).abs() < 1e-4);
         assert!(mid90.dot(up).abs() < 1e-4);
         let half_cos = (prev90.dot(end90).clamp(-1.0, 1.0).acos() * 0.5).cos();
         assert!((mid90.dot(prev90) - half_cos).abs() < 1e-3);
         assert!((mid90.dot(end90) - half_cos).abs() < 1e-3);
-        assert!((end90 - bot_forward(tile, (0, 1), (0, 1), 1.0)).length() < 1e-4);
+        bot.prev_direction = bot.direction;
+        assert!((end90 - bot_forward(&bot, 1.0)).length() < 1e-4);
 
         // 180 degree turn: midpoint stays unit-length and orthogonal to up.
-        let mid180 = bot_forward(tile, (1, 0), (-1, 0), 0.5);
+        bot.prev_direction = (1, 0);
+        bot.direction = (-1, 0);
+        let mid180 = bot_forward(&bot, 0.5);
         assert!((mid180.length() - 1.0).abs() < 1e-4);
         assert!(mid180.dot(up).abs() < 1e-4);
-        assert!((bot_forward(tile, (1, 0), (-1, 0), 0.0) - bot_forward(tile, (1, 0), (1, 0), 1.0)).length() < 1e-4);
-        let end180 = bot_forward(tile, (1, 0), (-1, 0), 1.0);
-        let expected_end = bot_forward(tile, (-1, 0), (-1, 0), 1.0);
+        assert!((bot_forward(&bot, 0.0) - bot_forward(&Bot::new(0, tile, (1, 0), 7), 1.0)).length() < 1e-4);
+        let end180 = bot_forward(&bot, 1.0);
+        let expected_end = bot_forward(&Bot::new(0, tile, (-1, 0), 7), 1.0);
         assert!((end180 - expected_end).length() < 1e-4);
     }
 }
