@@ -174,3 +174,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 117 adds Cassini ring shadows plus biome-unique Io magma calderas and Enceladus cryo tiger-stripes to the orbiting moon.
 - Milestone 118 adds gated tractor-beam boarding rings and active Climber/Floater skill VFX.
 - Milestone 119 adds the 25th hero Starship Blast-Deflector Landing Pad, grounded beneath the Starship during victory liftoff; the 25-model library totals 428,390 vertices / 720,440 triangles.
+- Milestone 120 adds the 26th hero Cassini Gap tumbling shepherd asteroid GLB and 18 deterministic space-mode orbital instances; the 26-model library totals 432,230 vertices / 721,720 triangles.

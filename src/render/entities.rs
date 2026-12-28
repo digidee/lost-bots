@@ -90,6 +90,33 @@ pub fn orbital_satellite_models(time: f32) -> Vec<(ModelId, Mat4, [f32; 3], f32)
         .collect()
 }
 
+pub fn cassini_shepherd_asteroids(time: f32, theme: PlanetTheme) -> Vec<(ModelId, Mat4, [f32; 3], f32)> {
+    let ring_n = Vec3::new(-0.371572, 0.834565, 0.406737).normalize();
+    let ring_u = ring_n.cross(Vec3::Y).normalize();
+    let ring_v = ring_n.cross(ring_u).normalize();
+    let tint = match theme {
+        PlanetTheme::Terran => [0.76, 0.84, 0.96],
+        PlanetTheme::Archipelago => [0.64, 0.90, 0.98],
+        PlanetTheme::FrozenAlpine => [0.84, 0.95, 1.0],
+        PlanetTheme::VolcanicIron => [0.62, 0.44, 0.36],
+        PlanetTheme::AetherDesert => [0.94, 0.78, 0.54],
+    };
+    (0..18)
+        .map(|i| {
+            let radius = 126.5 + ((i * 7) % 11) as f32 * 0.28;
+            let theta = i as f32 / 18.0 * std::f32::consts::TAU + time * 0.019;
+            let pos = (ring_u * theta.cos() + ring_v * theta.sin()) * radius
+                + ring_n * (((i % 5) as f32 - 2.0) * 0.45);
+            let scale = 0.85 + ((i * 5) % 7) as f32 * 0.18;
+            let tumble = Mat4::from_rotation_y(time * 0.14 + i as f32 * 1.3)
+                * Mat4::from_rotation_x(time * 0.09 + i as f32 * 0.7);
+            (ModelId::ShepherdAsteroid,
+                Mat4::from_translation(pos) * tumble * Mat4::from_scale(Vec3::splat(scale)),
+                tint, 0.0)
+        })
+        .collect()
+}
+
 pub fn orbital_satellite_beacons(time: f32) -> Vec<EInst> {
     ORBITAL_SATELLITE_ORBITS
         .into_iter()
@@ -933,6 +960,13 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
         instance.emissive[3] = 1.0;
         out.models.push((id, instance));
     }
+    for (id, matrix, tint, glow) in cassini_shepherd_asteroids(
+        super::render_time(sim.tick, frame_alpha), world.theme)
+    {
+        let mut instance = cube(matrix, tint, glow);
+        instance.emissive[3] = 1.0;
+        out.models.push((id, instance));
+    }
     out.cubes.extend(orbital_satellite_beacons(super::render_time(sim.tick, frame_alpha)));
     out.cubes.extend(orbital_satellite_scan_beams(super::render_time(sim.tick, frame_alpha)));
     out.cubes.extend(route_preview_markers(world, sim, route_preview));
@@ -1165,6 +1199,35 @@ mod tests {
         let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
         let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.0, Vec3::Y);
         assert!(first.iter().all(|beam| scene.cubes.contains(beam)));
+    }
+
+    #[test]
+    fn cassini_shepherd_asteroids_orbit_tumble_and_ignore_surface_fog() {
+        let ring_n = Vec3::new(-0.371572, 0.834565, 0.406737).normalize();
+        let first = cassini_shepherd_asteroids(0.0, PlanetTheme::Terran);
+        assert_eq!(first.len(), 18);
+        assert!(first.iter().all(|(id, matrix, tint, glow)| {
+            let pos = matrix.w_axis.truncate();
+            *id == ModelId::ShepherdAsteroid
+                && (125.0..131.0).contains(&pos.length())
+                && pos.dot(ring_n).abs() < 1.5
+                && *tint == [0.76, 0.84, 0.96]
+                && *glow == 0.0
+        }));
+        let later = cassini_shepherd_asteroids(0.25, PlanetTheme::Terran);
+        assert!(first.iter().zip(&later).all(|(a, b)| {
+            a.1.w_axis.truncate() != b.1.w_axis.truncate()
+                && a.1.x_axis != b.1.x_axis
+        }));
+
+        let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.0, Vec3::Y);
+        assert_eq!(scene.models.iter().filter(|(id, _)| *id == ModelId::ShepherdAsteroid).count(), 18);
+        assert!(first.iter().all(|(id, matrix, _, _)| {
+            scene.models.iter().any(|(scene_id, instance)| {
+                *scene_id == *id && instance.model == *matrix && instance.emissive[3] == 1.0
+            })
+        }));
     }
 
     #[test]

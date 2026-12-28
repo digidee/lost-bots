@@ -1,4 +1,4 @@
-"""Deterministically build the twenty-five Lost Bots GLB assets in Blender.
+"""Deterministically build the twenty-six Lost Bots GLB assets in Blender.
 
 Usage:
     blender -b --python tools/generate_models.py -- --output assets/models
@@ -28,7 +28,7 @@ EXPECTED = {
     "landmark_cryo_prism.glb",
     "portal_gate.glb", "energy_gate.glb", "pressure_plate.glb",
     "hazard_trap.glb", "holo_arrow.glb", "orbital_satellite.glb",
-    "starship_pad.glb",
+    "starship_pad.glb", "asteroid_rock.glb",
 }
 
 
@@ -1877,6 +1877,43 @@ def build_starship_pad():
         chevron.rotation_euler.z = a
 
 
+def build_shepherd_asteroid():
+    # A faceted proto-moon with layered trigonometric crater and ridge relief.
+    bpy.ops.mesh.primitive_ico_sphere_add(
+        subdivisions=4, radius=0.45, location=(0, 0, 0.48))
+    obj = bpy.context.object
+    for vertex in obj.data.vertices:
+        direction = vertex.co.normalized()
+        x, y, z = direction
+        relief = (1.0
+            + 0.09 * math.sin(5.3 * x + 2.1 * y) * math.cos(4.7 * z - 1.3 * y)
+            + 0.045 * math.sin(11.0 * y - 3.0 * z + 0.8)
+            + 0.020 * math.cos(19.0 * x + 17.0 * z))
+        vertex.co = direction * (0.45 * relief)
+    obj.data.update()
+    finish(obj, 'Graphite regolith proto-moon', P['dark'])
+    for key in ('metal', 'light', 'cyan'):
+        obj.data.materials.append(P[key])
+    frost_a = Vector((0.82, -0.41, 0.39)).normalized()
+    frost_b = Vector((-0.36, 0.88, 0.30)).normalized()
+    for polygon in obj.data.polygons:
+        direction = polygon.center.normalized()
+        vein = (math.sin(9.0 * direction.x + 4.0 * direction.z)
+            + math.sin(8.0 * direction.y - 5.0 * direction.x)
+            + math.sin(7.0 * direction.z + 3.0 * direction.y))
+        pocket = max(direction.dot(frost_a), direction.dot(frost_b))
+        crystal = math.sin(23.0 * direction.x + 19.0 * direction.y - 17.0 * direction.z)
+        material_index = 0
+        if vein > 1.15:
+            material_index = 1
+        if pocket > 0.94 and crystal > -0.25:
+            material_index = 2
+        if pocket > 0.975 and crystal > 0.45:
+            material_index = 3
+        polygon.material_index = material_index
+        polygon.use_smooth = False
+
+
 BUILDERS = {
     'bot_hauler.glb': build_hauler,
     'bot_miner.glb': build_miner,
@@ -1903,6 +1940,7 @@ BUILDERS = {
     'holo_arrow.glb': build_holo_arrow,
     'orbital_satellite.glb': build_orbital_satellite,
     'starship_pad.glb': build_starship_pad,
+    'asteroid_rock.glb': build_shepherd_asteroid,
 }
 
 
