@@ -1147,6 +1147,7 @@ mod tests {
         assert!(shader.contains("refl_n"));
         assert!(shader.contains("wave_a"));
         assert!(shader.contains("wet_shore"));
+        assert!(shader.contains("sun_visible"));
 
         let gpu = Gpu::headless();
         let mut renderer = Renderer::new(&gpu);

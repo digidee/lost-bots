@@ -143,3 +143,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 86 adds an interactive strictly-ASCII `[F1]` controls and feature help overlay with centered close button, `[Esc]` dismissal, and bottom-bar hinting, with render unit coverage.
 - Milestone 87 adds fog-safe wet-shoreline gloss and cool tint to revealed non-water terrain beside revealed ocean tiles, with bounded raytraced reflections and submission unit coverage.
 - Milestone 88 adds a strictly-ASCII early-exit CLI help banner covering every option, environment variable, and core shortcut, plus `[TAB]` bot-cycle toggle audio and smooth camera focus glides that preserve manual free-camera autonomy.
+- Milestone 89 adds IGN-jittered entity contact shadow taps gated by sun-horizon visibility, removing night-hemisphere contact shadows and avoiding unnecessary GPU work.

@@ -175,6 +175,7 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     var min_clearance = 1000.0;
     let sun_origin = p + n * 0.18;
     let sun = normalize(ru.sun_dir.xyz);
+    let sun_visible = smoothstep(0.02, 0.14, dot(n, sun));
     for (var i = 0; i < 12; i = i + 1) {
         let distance = 0.14 + 0.08 * fract(jitter) + 0.5 + 0.35 * (pow(1.32, f32(i)) - 1.0) / 0.32;
         let q = sun_origin + sun * distance;
@@ -183,29 +184,32 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let rt_height_shadow = clamp(0.42 + min_clearance * 0.12, 0.42, 1.0);
 
-    // Four depth-buffer samples catch entity contact shadows on flat ground.
+    // Four IGN-jittered depth-buffer samples catch entity contact shadows on flat ground.
     var contact_shadow = 1.0;
     let contact_origin = p + n * 0.04;
     let contact_distances = array<f32, 4>(0.12, 0.28, 0.50, 0.80);
-    for (var i = 0; i < 4; i = i + 1) {
-        let q = contact_origin + sun * contact_distances[i];
-        let clip = ru.view_proj * vec4<f32>(q, 1.0);
-        if clip.w > 0.001 {
-            let ray_d = clip.z / clip.w;
-            let ray_z = (0.5 * 18000.0) / max(18000.0 - ray_d * (18000.0 - 0.5), 0.001);
-            let sample_uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
-            if all(sample_uv >= vec2<f32>(0.0)) && all(sample_uv <= vec2<f32>(1.0)) {
-                let sample_pixel = clamp(vec2<i32>(sample_uv * vec2<f32>(full_size)), vec2<i32>(0), vec2<i32>(full_size) - vec2<i32>(1));
-                let sample_d = textureLoad(depth_tex, sample_pixel, 0);
-                let sample_z = (0.5 * 18000.0) / max(18000.0 - sample_d * (18000.0 - 0.5), 0.001);
-                let depth_delta = ray_z - sample_z;
-                if sample_d < 0.9995 && depth_delta > 0.06 && depth_delta < 1.2 {
-                    let occlusion = 1.0 - smoothstep(0.06, 1.2, depth_delta);
-                    contact_shadow = min(contact_shadow, 1.0 - 0.45 * occlusion);
+    if sun_visible > 0.01 {
+        for (var i = 0; i < 4; i = i + 1) {
+            let q = contact_origin + sun * contact_distances[i] * (0.85 + 0.30 * ign);
+            let clip = ru.view_proj * vec4<f32>(q, 1.0);
+            if clip.w > 0.001 {
+                let ray_d = clip.z / clip.w;
+                let ray_z = (0.5 * 18000.0) / max(18000.0 - ray_d * (18000.0 - 0.5), 0.001);
+                let sample_uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+                if all(sample_uv >= vec2<f32>(0.0)) && all(sample_uv <= vec2<f32>(1.0)) {
+                    let sample_pixel = clamp(vec2<i32>(sample_uv * vec2<f32>(full_size)), vec2<i32>(0), vec2<i32>(full_size) - vec2<i32>(1));
+                    let sample_d = textureLoad(depth_tex, sample_pixel, 0);
+                    let sample_z = (0.5 * 18000.0) / max(18000.0 - sample_d * (18000.0 - 0.5), 0.001);
+                    let depth_delta = ray_z - sample_z;
+                    if sample_d < 0.9995 && depth_delta > 0.06 && depth_delta < 1.2 {
+                        let occlusion = 1.0 - smoothstep(0.06, 1.2, depth_delta);
+                        contact_shadow = min(contact_shadow, 1.0 - 0.45 * occlusion);
+                    }
                 }
             }
         }
     }
+    contact_shadow = mix(1.0, contact_shadow, sun_visible);
     let rt_shadow = rt_height_shadow * contact_shadow;
 
     let helper = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.99);
