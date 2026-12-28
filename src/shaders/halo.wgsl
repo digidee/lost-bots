@@ -50,7 +50,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let local_night = smoothstep(0.18, -0.18, sd);
     var col : vec3<f32> = mix(day_limb, night_limb, local_night);
     col = col + gold * twilight * (0.44 + term * 0.26);
-    let fres = pow(1.0 - abs(dot(n, view_dir)), 2.4);
+    let fres = pow(1.0 - abs(dot(n, view_dir)), 3.0);
     let outer_fres = pow(1.0 - abs(dot(n, view_dir)), 5.0);
     let outer_limb = mix(day_limb, vec3<f32>(0.025, 0.055, 0.22), local_night);
     let mie = pow(max(dot(-view_dir, sun), 0.0), 10.0) * 0.55;

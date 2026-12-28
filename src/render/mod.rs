@@ -25,6 +25,8 @@ use entities::{CUBE_INDICES, EInst};
 use globe::{ring_mesh, uv_sphere_mesh};
 use pipelines::ScenePipelines;
 
+pub const HALO_RADIUS: f32 = PLANET_R + 14.5;
+
 pub fn encode_rgb_png(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
     assert!(width > 0 && height > 0, "PNG dimensions must be nonzero");
     let row_bytes = width as usize * 3;
@@ -447,7 +449,7 @@ impl Renderer {
         let night = camera::smoothstepf(-0.16, 0.16, -cam.focus_dir.dot(sun));
         let cutaway = sim.level.world.cutaway_mode.is_active();
         let high_fade = 1.0 - camera::smoothstepf(260.0, 380.0, cam.dist);
-        let halo_a = if cutaway { 0.0 } else { camera::smoothstepf(120.0, 230.0, cam.dist) * high_fade };
+        let halo_a = if cutaway { 0.0 } else { camera::smoothstepf(85.0, 165.0, cam.dist) * high_fade };
         let cloud_a = if cutaway { 0.0 } else { camera::smoothstepf(80.0, 180.0, cam.dist) * high_fade };
         let curve = if cutaway {
             let d = cam.focus_dir;
@@ -528,21 +530,6 @@ impl Renderer {
             }).forget_lifetime();
             let theme = sim.level.world.theme as usize as f32;
             self.post.draw_sky(&mut pass, cam.view_proj(aspect).inverse(), sim.tick as f32 / 4.0, night, camera::space_alpha(cam.dist), sun, theme);
-            if halo_a > 0.01 {
-                let halo = HaloUniforms {
-                    view_proj: cam.view_proj(aspect),
-                    center: [0.0, 0.0, 0.0, PLANET_R * 1.06],
-                    sun_dir: [sun.x, sun.y, sun.z, 1.0],
-                    params: [halo_a, night, sim.tick as f32 / 4.0, theme],
-                    cam_pos: [eye.x, eye.y, eye.z, 1.0],
-                };
-                self.queue.write_buffer(&self.pipes.halo_uniform_buf, 0, cast_slice(&[halo]));
-                pass.set_pipeline(&self.pipes.halo);
-                pass.set_bind_group(0, &self.pipes.halo_bg, &[]);
-                pass.set_vertex_buffer(0, self.globe_vbuf.slice(..));
-                pass.set_index_buffer(self.globe_ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..self.globe_icount, 0, 0..1);
-            }
             let backing_mode = if cutaway { -2.0 } else { -1.0 };
             let backing_radius = PLANET_R - 0.15;
             let backing = HaloUniforms { view_proj: cam.view_proj(aspect), center: [0.0, 0.0, 0.0, backing_radius],
@@ -649,6 +636,21 @@ impl Renderer {
                 pass.set_index_buffer(self.ring_ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.ring_icount, 0, 0..1);
             }
+            if halo_a > 0.01 {
+                let halo = HaloUniforms {
+                    view_proj: cam.view_proj(aspect),
+                    center: [0.0, 0.0, 0.0, HALO_RADIUS],
+                    sun_dir: [sun.x, sun.y, sun.z, 1.0],
+                    params: [halo_a, night, sim.tick as f32 / 4.0, theme],
+                    cam_pos: [eye.x, eye.y, eye.z, 1.0],
+                };
+                self.queue.write_buffer(&self.pipes.halo_uniform_buf, 0, cast_slice(&[halo]));
+                pass.set_pipeline(&self.pipes.halo);
+                pass.set_bind_group(0, &self.pipes.halo_bg, &[]);
+                pass.set_vertex_buffer(0, self.globe_vbuf.slice(..));
+                pass.set_index_buffer(self.globe_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.globe_icount, 0, 0..1);
+            }
         }
         let fog_view = self.fog_tex.create_view(&Default::default());
         self.post.trace_rays(&mut encoder, &depth_view, &fog_view, cam.view_proj(aspect), cam.view_proj(aspect).inverse(), eye, sun, sim.tick as f32 / 4.0, sim.level.world.cutaway_mode == CutawayMode::Off);
@@ -689,6 +691,11 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn halo_radius_clears_crust_and_mountains() {
+        const { assert!(HALO_RADIUS > PLANET_R + 14.0); }
+    }
 
     #[test]
     fn rgb_png_has_valid_chunks_crcs_scanlines_and_adler() {
