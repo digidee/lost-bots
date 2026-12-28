@@ -1,4 +1,4 @@
-"""Deterministically build the twenty-six Lost Bots GLB assets in Blender.
+"""Deterministically build the twenty-seven Lost Bots GLB assets in Blender.
 
 Usage:
     blender -b --python tools/generate_models.py -- --output assets/models
@@ -28,7 +28,7 @@ EXPECTED = {
     "landmark_cryo_prism.glb",
     "portal_gate.glb", "energy_gate.glb", "pressure_plate.glb",
     "hazard_trap.glb", "holo_arrow.glb", "orbital_satellite.glb",
-    "starship_pad.glb", "asteroid_rock.glb",
+    "starship_pad.glb", "asteroid_rock.glb", "drop_pod_pad.glb",
 }
 
 
@@ -1832,6 +1832,34 @@ def build_orbital_satellite():
         P['cyan'], vertices=24, rot=(math.pi / 2, 0, 0))
 
 
+def build_drop_pod_pad():
+    # Ultra-low hex impact collar: the lifted pod feet land inside its clamps.
+    cyl('Heavy beveled hexagonal Graphite impact-plate base', (0, 0, 0.016),
+        0.53, 0.032, P['dark'], vertices=6, bevel=0.008)
+    ring('Sculpted Titanium perimeter anchor ring', (0, 0, 0.042),
+         0.52, 0.39, 0.012, P['metal'], sides=6)
+    ring('Recessed SolarAmber landing-zone perimeter beacon', (0, 0, 0.048),
+         0.470, 0.440, 0.002, P['amber'], sides=96)
+    box('Crisp IonCyan forward deployment threshold bar', (0, -0.46, 0.048),
+        (0.22, 0.018, 0.002), P['cyan'], 0.0005)
+
+    # Six cleats hug the hex perimeter; four tangential clamps clear the feet.
+    for i in range(6):
+        a = i * TAU / 6
+        box('Beveled Titanium soil-clamp perimeter cleat',
+            (0.49 * math.cos(a), 0.49 * math.sin(a), 0.0535),
+            (0.10, 0.026, 0.023), P['metal'], 0.004, rot=(0, 0, a))
+    for i in range(4):
+        a = i * TAU / 4 + math.pi / 4
+        radial = Vector((math.cos(a), math.sin(a), 0))
+        tangent = Vector((-math.sin(a), math.cos(a), 0))
+        center = radial * 0.465 + tangent * 0.105
+        box('Titanium corner tie-down foot clamp',
+            (center.x, center.y, 0.056), (0.12, 0.035, 0.018),
+            P['metal'], 0.003, rot=(0, 0, a))
+
+
+
 def build_starship_pad():
     # Grounded octagonal deck: the Starship gear clears the raised perimeter.
     cyl('Heavy beveled Graphite blast-pad foundation', (0, 0, 0.0225),
@@ -1941,6 +1969,7 @@ BUILDERS = {
     'orbital_satellite.glb': build_orbital_satellite,
     'starship_pad.glb': build_starship_pad,
     'asteroid_rock.glb': build_shepherd_asteroid,
+    'drop_pod_pad.glb': build_drop_pod_pad,
 }
 
 

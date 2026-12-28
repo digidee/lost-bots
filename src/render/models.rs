@@ -1,6 +1,6 @@
 //! Pure-Rust glTF 2.0 Binary (`.glb`) loader & instanced GPU model library.
 //!
-//! Loads the 26 Blender-authored low-poly 3D assets from `assets/models/*.glb`
+//! Loads the 27 Blender-authored low-poly 3D assets from `assets/models/*.glb`
 //! (zero extra Cargo crates — uses `serde_json` + standard binary parsing)
 //! into ONE merged vertex buffer (`MeshVertex`) + ONE merged index buffer so
 //! every building, bot, starship stage, road, and bridge draws in a single
@@ -38,6 +38,7 @@ pub enum ModelId {
     BotFloater,
     BotBomber,
     DropPod,
+    DropPodPad,
     Spaceship,
     RampWedge,
     BridgeDeck,
@@ -58,10 +59,10 @@ pub enum ModelId {
 }
 
 impl ModelId {
-    pub const ALL: [ModelId; 26] = [
+    pub const ALL: [ModelId; 27] = [
         Self::BotHauler, Self::BotMiner, Self::BotDeepMiner, Self::BotResearcher,
         Self::BotBlocker, Self::BotClimber, Self::BotFloater, Self::BotBomber,
-        Self::DropPod, Self::Spaceship, Self::RampWedge, Self::BridgeDeck,
+        Self::DropPod, Self::DropPodPad, Self::Spaceship, Self::RampWedge, Self::BridgeDeck,
         Self::TunnelArch, Self::TidalBeacon, Self::GeothermalVent,
         Self::PortalGate, Self::EnergyGate, Self::PressurePlate, Self::HazardTrap,
         Self::HoloArrow, Self::SolarObelisk, Self::AetherSpire, Self::CryoPrism,
@@ -79,6 +80,7 @@ impl ModelId {
             Self::BotFloater => "bot_floater.glb",
             Self::BotBomber => "bot_bomber.glb",
             Self::DropPod => "launchpad.glb",
+            Self::DropPodPad => "drop_pod_pad.glb",
             Self::Spaceship => "starship_s4.glb",
             Self::StarshipPad => "starship_pad.glb",
             Self::ShepherdAsteroid => "asteroid_rock.glb",
@@ -403,7 +405,7 @@ pub struct ModelLibrary {
     pub vbuf: wgpu::Buffer,
     pub ibuf: wgpu::Buffer,
     pub inst_buf: wgpu::Buffer,
-    pub slices: [Option<ModelSlice>; 26],
+    pub slices: [Option<ModelSlice>; 27],
 }
 
 impl ModelLibrary {
@@ -413,7 +415,7 @@ impl ModelLibrary {
         let dir = resolve_models_dir()?;
         let mut all_verts: Vec<MeshVertex> = Vec::new();
         let mut all_indices: Vec<u32> = Vec::new();
-        let mut slices: [Option<ModelSlice>; 26] = [None; 26];
+        let mut slices: [Option<ModelSlice>; 27] = [None; 27];
         let mut loaded_count = 0usize;
 
         for id in ModelId::ALL {
@@ -502,8 +504,19 @@ mod tests {
     }
 
     #[test]
+    fn drop_pod_pad_has_grounded_nonzero_geometry() {
+        assert_eq!(ModelId::ALL.len(), 27);
+        let path = resolve_models_dir().expect("assets/models directory must exist")
+            .join(ModelId::DropPodPad.filename());
+        let bytes = std::fs::read(path).expect("drop_pod_pad.glb must exist");
+        let (verts, indices) = parse_glb(&bytes).expect("drop_pod_pad.glb must parse");
+        assert!(!verts.is_empty() && !indices.is_empty());
+        assert!(verts.iter().any(|v| v.pos[1].abs() < 0.0001));
+    }
+
+    #[test]
     fn starship_pad_has_grounded_nonzero_geometry() {
-        assert_eq!(ModelId::ALL.len(), 26);
+        assert_eq!(ModelId::ALL.len(), 27);
         let path = resolve_models_dir().expect("assets/models directory must exist")
             .join(ModelId::StarshipPad.filename());
         let bytes = std::fs::read(path).expect("starship_pad.glb must exist");
@@ -514,7 +527,7 @@ mod tests {
 
     #[test]
     fn shepherd_asteroid_loads_cleanly() {
-        assert_eq!(ModelId::ALL.len(), 26);
+        assert_eq!(ModelId::ALL.len(), 27);
         let path = resolve_models_dir().expect("assets/models directory must exist")
             .join(ModelId::ShepherdAsteroid.filename());
         let bytes = std::fs::read(path).expect("asteroid_rock.glb must exist");
@@ -525,7 +538,7 @@ mod tests {
 
     #[test]
     fn all_blender_glb_models_parse_cleanly_with_valid_geometry() {
-        assert_eq!(ModelId::ALL.len(), 26);
+        assert_eq!(ModelId::ALL.len(), 27);
         let dir = resolve_models_dir().expect("assets/models directory must exist");
         for id in ModelId::ALL {
             let path = dir.join(id.filename());

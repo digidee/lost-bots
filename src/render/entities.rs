@@ -976,7 +976,8 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
     out.cubes.extend(ship_liftoff_plume(world, sim, frame_alpha));
     out.cubes.extend(ship_liftoff_shockwave(world, sim, frame_alpha));
     let revealed = |tile| sim.level.revealed.contains(&tile);
-    out.model_glow(ModelId::DropPod, frame(world, sim.level.pod_tile, sim.level.initial_direction, 0.0, 1.0), [1.0, 0.75, 0.35], 0.6);
+    out.model_glow(ModelId::DropPodPad, frame(world, sim.level.pod_tile, sim.level.initial_direction, 0.0, 1.0), [0.95, 0.85, 0.65], 0.40);
+    out.model_glow(ModelId::DropPod, Mat4::from_translation(sim.level.pod_tile.normal() * 0.03) * frame(world, sim.level.pod_tile, sim.level.initial_direction, 0.0, 1.0), [1.0, 0.75, 0.35], 0.6);
     out.cubes.extend(drop_pod_deploy_pulse(world, sim, frame_alpha));
     out.cubes.extend(drop_pod_hatch_sparks(world, sim, frame_alpha));
     if revealed(sim.level.ship_tile) {
@@ -1582,6 +1583,19 @@ mod tests {
         assert!(first.iter().all(|wisp| scene.cubes.contains(wisp)));
         sim.status = GameStatus::Won;
         assert!(ship_idle_ion_wisps(&sim.level.world, &sim, 0.25).is_empty());
+    }
+
+    #[test]
+    fn drop_pod_pad_grounds_beneath_lifted_drop_pod() {
+        let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.0, Vec3::Y);
+        let pad = frame(&sim.level.world, sim.level.pod_tile,
+            sim.level.initial_direction, 0.0, 1.0);
+        let pod = Mat4::from_translation(sim.level.pod_tile.normal() * 0.03) * pad;
+        assert!(scene.models.iter().any(|(id, instance)|
+            *id == ModelId::DropPodPad && instance.model == pad));
+        assert!(scene.models.iter().any(|(id, instance)|
+            *id == ModelId::DropPod && instance.model == pod));
     }
 
     #[test]
