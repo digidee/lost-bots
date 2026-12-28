@@ -79,7 +79,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let silver = pow(max(dot(-view_dir, sun), 0.0), 8.0) * (1.0 - local_night) * ring_shadow * 0.28;
     col = col + vec3<f32>(1.0, 0.91, 0.72) * silver * (1.0 - powder * 0.65);
     let twilight = exp(-pow(sd * 4.5, 2.0));
-    col = mix(col, vec3<f32>(1.0, 0.52, 0.38), twilight * (1.0 - night) * 0.34);
+    col = mix(col, vec3<f32>(1.0, 0.56, 0.34), twilight * 0.44);
     let cam_d = length(g.cam_pos.xyz - g.center.xyz);
     let cloud_fade = smoothstep(95.0, 130.0, cam_d);
     let a = density * g.params.x * cloud_fade * mix(0.52, 0.30, night) * mix(0.85, 1.0, powder);

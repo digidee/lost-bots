@@ -138,6 +138,8 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let view_dir = normalize(g.cam_pos.xyz - i.wpos);
     let eclipse = shadow;
     let limb = pow(1.0 - max(dot(n, view_dir), 0.0), 3.4) * smoothstep(-0.08, 0.35, dot(n, sun)) * eclipse * 0.22;
-    let color = surface * (direct * shadow + vec3<f32>(0.055, 0.085, 0.14) * planetshine) + regolith * limb;
+    let backlit_rim = pow(1.0 - max(dot(n, view_dir), 0.0), 4.2) * (0.28 + 0.72 * pow(max(dot(-view_dir, sun), 0.0), 2.0)) * eclipse * 0.36;
+    let color = surface * (direct * shadow + vec3<f32>(0.10, 0.15, 0.24) * planetshine) + regolith * limb
+        + mix(regolith, vec3<f32>(0.92, 0.84, 0.72), 0.45) * backlit_rim;
     return vec4<f32>(color, 1.0);
 }
