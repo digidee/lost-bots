@@ -289,6 +289,70 @@ def build_climber():
     rod('Winch harness crown', (-0.14, 0.23, 0.55), (0.14, 0.23, 0.55),
         0.015, P['metal'], vertices=12)
 
+    # Twin dorsal spools feed visibly braided guides to the grapple harness.
+    for s in (-1, 1):
+        x = s * 0.058
+        cyl('Sculpted Titanium grappling-winch spool', (x, 0.275, 0.495), 0.038, 0.078,
+            P['metal'], vertices=24, rot=(0, math.pi / 2, 0))
+        for flange in (-1, 1):
+            cyl('Winch spool beveled end flange', (x + flange * 0.044, 0.275, 0.495),
+                0.047, 0.012, P['metal'], vertices=24,
+                rot=(0, math.pi / 2, 0), bevel=0.003)
+        for wrap in (-0.022, 0, 0.022):
+            torus('Braided cable Graphite wrap', (x + wrap, 0.275, 0.495), 0.040, 0.006,
+                  P['dark'], rot=(0, math.pi / 2, 0))
+        path = [(x, 0.25, 0.49), (s * 0.15, 0.19, 0.51),
+                (s * 0.15, -0.035, 0.44), (s * 0.16, -0.10, 0.40)]
+        for a, b in zip(path, path[1:]):
+            for strand in (-1, 1):
+                offset = (strand * 0.005, 0, strand * 0.004)
+                start = tuple(a[i] + offset[i] for i in range(3))
+                end = tuple(b[i] + offset[i] for i in range(3))
+                rod('Twin braided Graphite cable guide', start, end, 0.006,
+                    P['dark'], vertices=10)
+    cyl('IonCyan magnetic-anchor capacitor core', (0, 0.343, 0.41), 0.047, 0.024,
+        P['cyan'], vertices=32, rot=(math.pi / 2, 0, 0), bevel=0.004)
+    torus('Titanium capacitor core bezel', (0, 0.343, 0.41), 0.054, 0.008,
+          P['metal'], rot=(math.pi / 2, 0, 0))
+    for x in (-0.025, 0, 0.025):
+        box('Capacitor core segmented heat-sink', (x, 0.359, 0.41),
+            (0.008, 0.010, 0.065), P['dark'], 0.002)
+
+    # A machined brow and two optic bezels sharpen the original recon face.
+    brow = [(-0.15, -0.184, 0.510), (0.15, -0.184, 0.510),
+            (0.15, -0.184, 0.530), (0, -0.194, 0.548), (-0.15, -0.184, 0.530),
+            (-0.15, -0.145, 0.510), (0.15, -0.145, 0.510),
+            (0.15, -0.145, 0.530), (0, -0.145, 0.548), (-0.15, -0.145, 0.530)]
+    mesh_obj('Beveled Titanium visor brow', brow,
+             [(0, 1, 2, 3, 4), (5, 9, 8, 7, 6), (0, 5, 6, 1),
+              (1, 6, 7, 2), (2, 7, 8, 3), (3, 8, 9, 4), (4, 9, 5, 0)],
+             P['metal'], 0.004)
+    for s in (-1, 1):
+        torus('Titanium cliff-scanner optic bezel', (s * 0.105, -0.198, 0.487),
+              0.029, 0.005, P['metal'], rot=(math.pi / 2, 0, 0))
+        box('Chest SolarAmber harness safety latch', (s * 0.065, -0.163, 0.325),
+            (0.045, 0.018, 0.028), P['amber'], 0.005)
+        box('Shoulder SolarAmber safety latch', (s * 0.16, -0.125, 0.40),
+            (0.027, 0.035, 0.025), P['amber'], 0.004)
+
+        knee = (s * 0.182, 0.0575, 0.17)
+        cyl('Graphite knee joint cap', knee, 0.036, 0.018, P['dark'],
+            vertices=20, rot=(0, math.pi / 2, 0))
+        cyl('Knee cap Titanium pivot bolt', (s * 0.194, 0.0575, 0.17), 0.012, 0.008,
+            P['metal'], vertices=6, rot=(0, math.pi / 2, 0), bevel=0.002)
+        cyl('Graphite articulated elbow cap', (s * 0.316, -0.27, 0.47), 0.033, 0.012,
+            P['dark'], vertices=20, rot=(0, math.pi / 2, 0))
+
+        # Grounded piton teeth and forward claw serrations stay within the tracks.
+        box('Titanium foot crampon sole', (s * 0.22, 0.09, 0.0375),
+            (0.085, 0.11, 0.025), P['metal'], 0.005)
+        for tooth in (-1, 0, 1):
+            cone('Serrated Titanium foot piton', (s * 0.22 + tooth * 0.025, 0.035, 0.0325),
+                 0.003, 0.012, 0.025, P['metal'], vertices=8, bevel=0.001)
+            cone('Serrated Titanium claw piton', (s * 0.22 + tooth * 0.035, -0.45, 0.30),
+                 0.003, 0.010, 0.020, P['metal'], vertices=8,
+                 rot=(-math.pi / 2, 0, 0), bevel=0.001)
+
 
 def build_floater():
     # Ceramic aerial chassis with shrouded fans and compact aero surfaces.
@@ -445,7 +509,6 @@ def build_miner():
         box('Drill plasma flute', (x, -0.37, 0.29 + z), (0.022, 0.23, 0.022), P['metal'], 0.004,
             rot=(0, a, 0))
     box('Backpack', (0, 0.19, 0.38), (0.23, 0.11, 0.20), P['dark'], 0.025)
-    box('Backpack power', (0, 0.25, 0.39), (0.13, 0.012, 0.055), P['amber'], 0.004)
     box('Armored brow visor guard', (0, -0.229, 0.435), (0.26, 0.035, 0.035),
         P['dark'], 0.009)
     for s in (-1, 1):
@@ -462,6 +525,61 @@ def build_miner():
         for z in (0.325, 0.36, 0.395):
             box('Glowing plasma intake vent', (s * 0.217, 0.015, z),
                 (0.009, 0.095, 0.014), P['cyan'], 0.002)
+
+    # A segmented roll-cage arch and low hazard beacon crown the cab.
+    cage = [(-0.18, -0.09, 0.35), (-0.17, -0.09, 0.46),
+            (-0.10, -0.09, 0.515), (0, -0.09, 0.525),
+            (0.10, -0.09, 0.515), (0.17, -0.09, 0.46),
+            (0.18, -0.09, 0.35)]
+    for a, b in zip(cage, cage[1:]):
+        rod('Sculpted Titanium cab roll-cage arch', a, b, 0.016, P['metal'], vertices=16)
+    for s in (-1, 1):
+        sphere('Roll-cage armored hinge', (s * 0.18, -0.09, 0.35), (0.025,) * 3, P['dark'])
+        rod('Roll-cage rear brace', (s * 0.18, -0.09, 0.46),
+            (s * 0.13, 0.12, 0.50), 0.012, P['metal'], vertices=12)
+    cyl('Beacon armored roof socket', (0, -0.09, 0.522), 0.027, 0.018,
+        P['dark'], vertices=20)
+    sphere('SolarAmber roof hazard beacon', (0, -0.09, 0.532), (0.022, 0.030, 0.010), P['amber'])
+
+    # Paired hydraulic rams and bolted collar hardware flank the drill housing.
+    ring('Beveled Titanium drill-chuck collar', (0, -0.355, 0.29), 0.116, 0.094, 0.018,
+         P['metal'], sides=16, rot=(math.pi / 2, 0, 0))
+    for i in range(8):
+        a = TAU * i / 8
+        x, z = 0.105 * math.cos(a), 0.105 * math.sin(a)
+        cyl('Beveled drill-chuck collar bolt', (x, -0.369, 0.29 + z), 0.009, 0.012,
+            P['metal'], vertices=6, rot=(math.pi / 2, 0, 0), bevel=0.002)
+    for s in (-1, 1):
+        rod('Twin drill stabilizer piston', (s * 0.15, -0.18, 0.34),
+            (s * 0.14, -0.36, 0.255), 0.018, P['metal'], vertices=16)
+        rod('Graphite drill recoil damper', (s * 0.15, -0.18, 0.225),
+            (s * 0.14, -0.35, 0.215), 0.025, P['dark'], vertices=16)
+        sphere('Stabilizer ball mount', (s * 0.15, -0.18, 0.34), (0.026,) * 3, P['dark'])
+        for a, mat in ((0.25, P['coral']), (math.pi - 0.25, P['amber'])):
+            x, z = 0.091 * math.cos(a), 0.091 * math.sin(a)
+            box('Glowing drill-heat vent', (x, -0.374, 0.29 + z),
+                (0.018, 0.012, 0.035), mat, 0.003, rot=(0, a, 0))
+
+    # Curved fender flares and exposed suspension occupy the original side tracks.
+    for s in (-1, 1):
+        x = s * 0.255
+        cyl('Bogie graphite wheel', (x, 0.06, 0.12), 0.070, 0.045,
+            P['dark'], vertices=24, rot=(0, math.pi / 2, 0))
+        torus('Titanium bogie fender flare', (s * 0.279, 0.06, 0.12), 0.080, 0.012,
+              P['metal'], rot=(0, math.pi / 2, 0))
+        for y in (-0.025, 0.025, 0.075, 0.125):
+            box('Bogie tread block', (x, y, 0.050), (0.052, 0.022, 0.018),
+                P['metal'], 0.004, rot=(0.25, 0, 0))
+        rod('Graphite bogie suspension strut', (s * 0.19, 0.02, 0.28),
+            (x, 0.06, 0.12), 0.018, P['dark'], vertices=16)
+        sphere('Bogie suspension pivot', (x, 0.06, 0.12), (0.025, 0.035, 0.035), P['metal'])
+
+    # Rear-visible ion cell with individually machined cooling ribs.
+    box('Dorsal IonCyan battery pack', (0, 0.244, 0.39), (0.13, 0.024, 0.11),
+        P['cyan'], 0.008)
+    for x in (-0.05, -0.03, -0.01, 0.01, 0.03, 0.05):
+        box('Titanium battery cooling rib', (x, 0.250, 0.39), (0.007, 0.010, 0.105),
+            P['metal'], 0.002)
     for x in (-0.08, -0.04, 0.0, 0.04, 0.08):
         box('Dorsal heat-sink fin', (x, 0.18, 0.515), (0.014, 0.15, 0.075),
             P['metal'], 0.003)
