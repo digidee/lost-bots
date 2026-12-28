@@ -48,13 +48,14 @@ pub enum SolverAction {
 ///
 /// `new` performs a deterministic Dijkstra search. `step` issues only actions
 /// for marching bots whose logical state is on that route. In particular, it
-/// never assigns a Builder/Basher/Floater twice to one bot or repeatedly sets a
-/// blocker redirect.
+/// never assigns a Builder, Basher or Floater to the wrong bot or repeatedly
+/// sets a blocker redirect. Repeated terrain jobs apply their full terrain edit
+/// and charge each time.
 pub struct AutoSolver {
     route: Option<Vec<State>>,
     actions: BTreeMap<State, SolverAction>,
     completed_tiles: HashSet<State>,
-    issued_skills: HashSet<(u64, SkillKind, u8)>,
+    issued_skills: HashSet<(u64, TileCoord, SkillKind, u8)>,
     scanner_used: bool,
     last_ping: Option<crate::sim::ScannerPing>,
     skills_assigned: u32,
@@ -350,7 +351,7 @@ impl AutoSolver {
                     if is_terrain && self.completed_tiles.contains(&state) {
                         continue;
                     }
-                    let key = (id, skill, bot.depth);
+                    let key = (id, state.0, skill, bot.depth);
                     if self.issued_skills.contains(&key) {
                         continue;
                     }
@@ -358,7 +359,10 @@ impl AutoSolver {
                         .bots
                         .iter()
                         .any(|bot| bot.id == id && bot.skills.contains(&skill));
-                    if is_terrain && already_assigned {
+                    if is_terrain
+                        && already_assigned
+                        && matches!(skill, SkillKind::Digger | SkillKind::Miner)
+                    {
                         continue;
                     }
                     if matches!(skill, SkillKind::Builder | SkillKind::Basher) {
@@ -379,7 +383,9 @@ impl AutoSolver {
                             continue;
                         }
                     }
-                    let assigned = if already_assigned {
+                    let assigned = if already_assigned
+                        && !matches!(skill, SkillKind::Builder | SkillKind::Basher)
+                    {
                         if matches!(skill, SkillKind::Digger | SkillKind::Climber) {
                             let bot = sim.bots.iter_mut().find(|bot| bot.id == id).unwrap();
                             bot.depth = if skill == SkillKind::Digger {
@@ -1412,6 +1418,34 @@ mod tests {
             sim.tick();
         }
         assert_eq!(sim.status, crate::sim::GameStatus::Won);
+    }
+
+    #[test]
+    fn planet_6_seed_0_has_zero_casualties() {
+        let level = crate::voxel::r#gen::generate_level(6, 0);
+        let time_limit = level.time_limit_ticks;
+        let mut sim = GameSim::new(level);
+        let mut solver = AutoSolver::new(&sim.level);
+        for _ in 0..time_limit {
+            if sim.status != crate::sim::GameStatus::Running {
+                break;
+            }
+            solver.step(&mut sim);
+            sim.tick();
+        }
+        let casualties: Vec<_> = sim
+            .bots
+            .iter()
+            .filter(|bot| matches!(bot.state, BotState::Splatted | BotState::LostToHazard))
+            .collect();
+        assert_eq!(
+            casualties.len(),
+            0,
+            "policy={}, status={}, casualties={:?}",
+            solver.policy_name,
+            solver.status(),
+            casualties
+        );
     }
 
     #[test]

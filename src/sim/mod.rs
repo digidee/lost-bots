@@ -410,7 +410,9 @@ impl GameSim {
         let Some(bot) = self.bots.iter_mut().find(|b| b.id == id && b.state == BotState::Marching) else {
             return false;
         };
-        if bot.skills.contains(&skill) {
+        if bot.skills.contains(&skill)
+            && !matches!(skill, SkillKind::Builder | SkillKind::Basher)
+        {
             return false;
         }
         bot.skills.insert(skill);
