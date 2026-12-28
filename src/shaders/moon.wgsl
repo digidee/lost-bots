@@ -137,9 +137,13 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let planetshine = max(dot(bumped_n, planet_dir), 0.0) * (1.0 - smoothstep(-0.08, 0.24, dot(n, sun)));
     let view_dir = normalize(g.cam_pos.xyz - i.wpos);
     let eclipse = shadow;
+    let blood_tint = vec3<f32>(0.58, 0.17, 0.065);
+    let blood_eclipse = (1.0 - eclipse) * (0.28 + 0.72 * max(dot(bumped_n, sun), 0.0));
+    let eclipse_rim = pow(1.0 - max(dot(n, view_dir), 0.0), 3.6) * (1.0 - eclipse) * 0.24;
     let limb = pow(1.0 - max(dot(n, view_dir), 0.0), 3.4) * smoothstep(-0.08, 0.35, dot(n, sun)) * eclipse * 0.22;
     let backlit_rim = pow(1.0 - max(dot(n, view_dir), 0.0), 4.2) * (0.28 + 0.72 * pow(max(dot(-view_dir, sun), 0.0), 2.0)) * eclipse * 0.36;
-    let color = surface * (direct * shadow + vec3<f32>(0.10, 0.15, 0.24) * planetshine) + regolith * limb
+    var color = surface * (direct * shadow + vec3<f32>(0.10, 0.15, 0.24) * planetshine) + regolith * limb
         + mix(regolith, vec3<f32>(0.92, 0.84, 0.72), 0.45) * backlit_rim;
+    color += surface * blood_tint * blood_eclipse * 0.55 + blood_tint * eclipse_rim;
     return vec4<f32>(color, 1.0);
 }

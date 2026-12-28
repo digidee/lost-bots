@@ -568,6 +568,7 @@ mod tests {
     fn moon_orbit_is_clear_continuous_and_pipeline_submits() {
         let moon_shader = include_str!("../shaders/moon.wgsl");
         assert!(moon_shader.contains("backlit_rim"));
+        assert!(moon_shader.contains("blood_eclipse"));
         for time in [0.0, 0.01, 1.0, 25.0, 100.0] {
             assert!(moon_position(time).length() > 155.0);
         }
