@@ -270,6 +270,7 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let t2 = normalize(cross(n, t1));
     var crevice_occlusion = 0.0;
     var diffuse_gi = vec3<f32>(0.0);
+    var emissive_hdr_gi = vec3<f32>(0.0);
     for (var i = 0; i < 6; i = i + 1) {
         let angle = f32(i) * PI / 3.0 + jitter;
         let tangent = t1 * cos(angle) + t2 * sin(angle);
@@ -278,16 +279,22 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
         crevice_occlusion = crevice_occlusion + clamp(elevation / 1.1, 0.0, 1.0);
         let neighbor_discovered = textureLoad(height_tex, atlas_coord(neighbor), 0).r >= 0.5;
         let neighbor_sun = max(dot(neighbor, sun), 0.0);
-        if neighbor_discovered && neighbor_sun > 0.05 && elevation > -0.25 {
+        if neighbor_discovered && elevation > -0.25 {
             let clip = ru.view_proj * vec4<f32>(neighbor * terrain_radius(neighbor), 1.0);
             let n_uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
             if clip.w > 0.001 && all(n_uv > vec2<f32>(0.01)) && all(n_uv < vec2<f32>(0.99)) {
-                let bounced = min(textureSampleLevel(hdr_tex, height_smp, n_uv, 0.0).rgb, vec3<f32>(1.6));
-                diffuse_gi = diffuse_gi + bounced * neighbor_sun * (0.35 + 0.65 * clamp(elevation / 1.1, 0.0, 1.0));
+                let raw_hdr = textureSampleLevel(hdr_tex, height_smp, n_uv, 0.0).rgb;
+                if neighbor_sun > 0.05 {
+                    let bounced = min(raw_hdr, vec3<f32>(1.6));
+                    diffuse_gi = diffuse_gi + bounced * neighbor_sun * (0.35 + 0.65 * clamp(elevation / 1.1, 0.0, 1.0));
+                }
+                let excess = min(max(raw_hdr - vec3<f32>(0.85), vec3<f32>(0.0)), vec3<f32>(2.4));
+                emissive_hdr_gi = emissive_hdr_gi + excess * (0.55 + 0.45 * clamp(elevation / 1.1, 0.0, 1.0));
             }
         }
     }
     diffuse_gi = clamp(diffuse_gi / 6.0 * 0.12, vec3<f32>(0.0), vec3<f32>(0.18));
+    emissive_hdr_gi = clamp(emissive_hdr_gi / 6.0 * 0.16, vec3<f32>(0.0), vec3<f32>(0.22));
     let rt_ao = clamp(1.0 - (crevice_occlusion / 6.0) * 0.38, 0.62, 1.0);
 
     var gloss = 0.14;
@@ -438,7 +445,7 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     emissive_gi = clamp(emissive_gi, vec3<f32>(0.0), vec3<f32>(0.38));
-    let current = vec4<f32>(reflection + emissive_gi + diffuse_gi, clamp(rt_shadow * rt_ao, 0.35, 1.0));
+    let current = vec4<f32>(reflection + emissive_gi + diffuse_gi + emissive_hdr_gi, clamp(rt_shadow * rt_ao, 0.35, 1.0));
     var final_val = current;
     let prev_clip = ru.prev_view_proj * vec4<f32>(p, 1.0);
     if ru.temporal.y > 0.5 && prev_clip.w > 0.001 {

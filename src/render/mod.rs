@@ -1233,6 +1233,24 @@ mod tests {
     }
 
     #[test]
+    fn hdr_emissive_indirect_bounce_is_bounded_and_compiles() {
+        let shader = include_str!("../shaders/raytrace.wgsl");
+        for expected in [
+            "var emissive_hdr_gi = vec3<f32>(0.0);",
+            "if neighbor_discovered && elevation > -0.25",
+            "let raw_hdr = textureSampleLevel(hdr_tex, height_smp, n_uv, 0.0).rgb;",
+            "let excess = min(max(raw_hdr - vec3<f32>(0.85), vec3<f32>(0.0)), vec3<f32>(2.4));",
+            "emissive_hdr_gi = clamp(emissive_hdr_gi / 6.0 * 0.16, vec3<f32>(0.0), vec3<f32>(0.22));",
+            "vec4<f32>(reflection + emissive_gi + diffuse_gi + emissive_hdr_gi, clamp(rt_shadow * rt_ao, 0.35, 1.0))",
+        ] {
+            assert!(shader.contains(expected), "missing HDR emissive bounce term: {expected}");
+        }
+
+        let gpu = Gpu::headless();
+        let _renderer = Renderer::new(&gpu);
+    }
+
+    #[test]
     fn raytrace_contact_shadows_submit_in_day_and_sunset() {
         let shader = include_str!("../shaders/raytrace.wgsl");
         assert!(shader.contains("diffuse_gi"));
