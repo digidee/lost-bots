@@ -33,19 +33,19 @@ fn ring_hash(x : f32) -> f32 {
 fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let r = i.uv.x;
     let angle = i.uv.y * 6.2831853;
+    let t = g.params.z;
+    let orbit_angle = angle + t * mix(0.032, 0.012, r);
     let edge = smoothstep(0.0, 0.08, r) * (1.0 - smoothstep(0.90, 1.0, r));
-    let broad = 0.52 + 0.48 * sin(r * 54.0 + sin(angle * 3.0) * 0.7);
+    let broad = 0.52 + 0.48 * sin(r * 54.0 + sin(orbit_angle * 3.0) * 0.7);
     let fine = 0.5 + 0.5 * sin(r * 317.0 + ring_hash(floor(r * 83.0)) * 9.0);
-    let dust = ring_hash(floor(r * 173.0) + floor(angle * 8.0));
+    let dust = ring_hash(floor(r * 173.0) + floor(orbit_angle * 8.0));
     let bands = (0.30 + 0.70 * broad) * (0.58 + 0.42 * fine) * (0.76 + 0.24 * dust);
     let cassini = 1.0 - 0.97 * smoothstep(0.62, 0.625, r) * (1.0 - smoothstep(0.665, 0.67, r));
 
     let sun = normalize(g.sun_dir.xyz);
     let b = dot(i.wpos, sun);
-    var shadow = 1.0;
-    if b < 0.0 && length(i.wpos - sun * b) < 65.0 {
-        shadow = 0.10;
-    }
+    let axis_dist = length(i.wpos - sun * b);
+    let shadow = select(1.0, mix(0.10, 1.0, smoothstep(63.2, 66.8, axis_dist)), b < 0.0);
 
     var palette = vec3<f32>(0.68, 0.78, 0.94);
     var sheen = vec3<f32>(0.82, 0.90, 1.0);
@@ -54,7 +54,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         sheen = vec3<f32>(0.72, 0.96, 1.0);
     } else if g.params.w > 1.5 && g.params.w < 2.5 {
         palette = vec3<f32>(0.76, 0.92, 1.0);
-        palette = palette + vec3<f32>(0.12, 0.16, 0.18) * pow(max(sin(angle * 48.0 + r * 90.0), 0.0), 24.0);
+        palette = palette + vec3<f32>(0.12, 0.16, 0.18) * pow(max(sin(orbit_angle * 48.0 + r * 90.0), 0.0), 24.0);
         sheen = vec3<f32>(0.88, 0.98, 1.0);
     } else if g.params.w > 2.5 && g.params.w < 3.5 {
         palette = vec3<f32>(0.32, 0.22, 0.20);
@@ -67,8 +67,10 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     }
     palette = mix(palette, sheen, dust * 0.30);
     let view_dir = normalize(g.cam_pos.xyz - i.wpos);
-    let mie = pow(max(dot(-view_dir, sun), 0.0), 6.0);
-    let color = palette * (0.52 + 0.48 * bands) * shadow + sheen * mie * 0.55;
+    let mie = pow(max(dot(-view_dir, sun), 0.0), 6.0) * shadow;
+    let crystal = step(0.985, ring_hash(floor(r * 521.0) + floor(orbit_angle * 19.0) + floor(t * 6.0)));
+    let glint = crystal * shadow * edge * cassini;
+    let color = palette * (0.52 + 0.48 * bands) * shadow + sheen * mie * 0.55 + sheen * glint * 0.22;
     let alpha = edge * cassini * bands * 0.42;
     if alpha < 0.003 {
         discard;

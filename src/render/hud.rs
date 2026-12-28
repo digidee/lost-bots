@@ -11,6 +11,7 @@ pub enum HudAction {
     Scanner,
     Cutaway,
     ToggleMute,
+    ToggleHud,
     CycleSunMode,
     ToggleRayTracing,
     Redirect(Redirect),
@@ -30,6 +31,7 @@ pub struct Hud {
     pub speed: f32,
     pub cutaway: &'static str,
     pub muted: bool,
+    pub hidden: bool,
     pub sun_mode: SunMode,
     pub ray_tracing: bool,
     pub planet: u32,
@@ -43,7 +45,7 @@ pub struct Hud {
 
 impl Default for Hud {
     fn default() -> Self {
-        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, auto_status: String::new(), difficulty: "EASY" }
+        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, hidden: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, auto_status: String::new(), difficulty: "EASY" }
     }
 }
 
@@ -73,6 +75,7 @@ fn button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, action: HudActio
 }
 
 pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
+    if hud.hidden { return Vec::new(); }
     let mut actions = Vec::new();
     egui::Panel::top("top-bar").show(ui, |ui| {
         ui.horizontal(|ui| {
@@ -111,6 +114,7 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             button(ui, "[P] Scanner Ping", HudAction::Scanner, &mut actions);
             button(ui, "[X] Cutaway", HudAction::Cutaway, &mut actions);
             button(ui, format!("[M] SFX:{}", if hud.muted { "OFF" } else { "ON" }), HudAction::ToggleMute, &mut actions);
+            button(ui, "[H] Hide HUD", HudAction::ToggleHud, &mut actions);
         });
         ui.horizontal_wrapped(|ui| {
             for (label, redirect) in [("Left", Redirect::Left), ("Right", Redirect::Right), ("Rev", Redirect::Reverse)] {
@@ -175,6 +179,21 @@ mod tests {
         assert!(lines[0].contains("TIME"));
         assert_eq!(lines[1], hud.auto_status);
         assert!(("*".repeat(sim.victory_stars() as usize)).is_ascii());
+    }
+
+    #[test]
+    fn hidden_hud_is_not_default_and_emits_no_actions() {
+        let mut hud = Hud::default();
+        assert!(!hud.hidden);
+        hud.hidden = true;
+        let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(draw(ui, &sim, &mut hud).is_empty());
+            });
+        });
+        assert!(include_str!("hud.rs").is_ascii());
     }
 
     #[test]

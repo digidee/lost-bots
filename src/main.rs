@@ -166,6 +166,10 @@ impl State {
                     self.sound(Sfx::AutoToggle);
                 }
             }
+            HudAction::ToggleHud => {
+                self.hud.hidden = !self.hud.hidden;
+                self.sound(Sfx::AutoToggle);
+            }
             HudAction::CycleSunMode => {
                 self.renderer.sun_mode = match self.renderer.sun_mode {
                     render::SunMode::Day => render::SunMode::Sunset,
@@ -243,6 +247,7 @@ impl State {
             }
             KeyCode::KeyX => self.action(HudAction::Cutaway),
             KeyCode::KeyM => self.action(HudAction::ToggleMute),
+            KeyCode::KeyH => self.action(HudAction::ToggleHud),
             KeyCode::KeyR => self.action(HudAction::Retry),
             KeyCode::KeyN => self.action(HudAction::NextPlanet),
             KeyCode::Tab => {

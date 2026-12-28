@@ -96,3 +96,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 39 adds the live `[M]` SFX ON/OFF toggle in the bottom helper bar, with mid-chime voice clearing and silent muted playback gating covered by a device-free unit test.
 - Milestone 40 adds fog-safe shoreline wetness and specular glints, scorched volcanic lava rims with subtle thermal under-glow, and bounded Cryo snow-drift detail without affecting cutaway slices.
 - Milestone 41 fixes repeated Builder/Basher multi-job execution by tracking issued terrain jobs per tile and reapplying skills for existing bots, eliminating Planet 6 Seed 0 casualties and achieving 100.00% zero-casualty survival across `--bench 20 5`.
+- Milestone 42 adds Keplerian differential planetary-ring rotation, soft umbra/penumbra shadows with bounded sunlit ice-crystal glints, and interactive `[H]` photo mode that hides all HUD panels while preserving the full-screen 3D view.
