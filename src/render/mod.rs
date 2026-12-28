@@ -1166,6 +1166,22 @@ mod tests {
     }
 
     #[test]
+    fn arid_solar_shimmer_and_oceanic_caustics_are_gated_wired_and_compile() {
+        let shader = include_str!("../shaders/raytrace.wgsl");
+        assert!(shader.contains("fn sample_arid_solar_shimmer(n: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>, theme: f32, time: f32)"));
+        assert!(shader.contains("theme <= 3.5"));
+        assert!(shader.contains("sample_arid_solar_shimmer(n, ray, sun, ru.temporal.z, ru.params.z)"));
+        assert!(shader.contains("ru.temporal.z > 3.5 && mat_class <= 0.20 && is_entity < 0.2"));
+        assert!(shader.contains("ru.temporal.z > 0.5 && ru.temporal.z < 1.5 && mat_class > 0.20 && mat_class < 0.50 && is_entity < 0.2"));
+        assert!(shader.contains("let caustic = pow(0.5 + 0.5 * caustic_a * caustic_b, 2.0);"));
+        assert!(shader.contains("tint = mix(tint, vec3<f32>(0.24, 0.92, 0.96), caustic * 0.42);"));
+        assert!(shader.contains("clamp(reflection, vec3<f32>(0.0), vec3<f32>(0.55))"));
+
+        let gpu = Gpu::headless();
+        let _renderer = Renderer::new(&gpu);
+    }
+
+    #[test]
     fn raytrace_contact_shadows_submit_in_day_and_sunset() {
         let shader = include_str!("../shaders/raytrace.wgsl");
         assert!(shader.contains("diffuse_gi"));

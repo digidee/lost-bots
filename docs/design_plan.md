@@ -153,3 +153,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 96 adds the Terran Aether Spire hero landmark with rising emerald-cyan resonance motes and a fog-gated point light.
 - Milestone 97 adds the Cryo Glacial Prism hero landmark with counter-orbiting aurora-ice shards and a fog-gated cryo-violet point light.
 - Milestone 98 adds Volcanic obsidian gloss, animated lava heat-convection reflection ripples, and theme-gated raytraced thermal ember sky glow with unit coverage.
+- Milestone 99 adds Arid quartz sheen and grazing solar mirage shimmer plus animated Oceanic lagoon caustic reflections with unit coverage.

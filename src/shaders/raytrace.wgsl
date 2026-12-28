@@ -168,6 +168,17 @@ fn sample_volcanic_sky_glow(n: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>, theme:
     return ember_col * horizon_band * pulse * intensity;
 }
 
+fn sample_arid_solar_shimmer(n: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>, theme: f32, time: f32) -> vec3<f32> {
+    if theme <= 3.5 { return vec3<f32>(0.0); }
+    let daylight = smoothstep(-0.08, 0.35, dot(n, sun));
+    let sky_elev = clamp(dot(ray, n), 0.0, 1.0);
+    let mirage = pow(1.0 - sky_elev, 3.0) * smoothstep(0.0, 0.12, sky_elev + 0.04);
+    let dir = normalize(ray);
+    let azimuth = atan2(dir.z, dir.x);
+    let shimmer = 0.75 + 0.25 * sin(azimuth * 12.0 + dir.y * 16.0 - time * 1.9);
+    return vec3<f32>(1.0, 0.78, 0.38) * mirage * shimmer * daylight * 0.16;
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let full_size = vec2<u32>(ru.params.xy);
@@ -282,6 +293,16 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
         gloss = 0.34;
         tint = vec3<f32>(0.78, 0.56, 0.44);
     }
+    if ru.temporal.z > 3.5 && mat_class <= 0.20 && is_entity < 0.2 {
+        gloss = 0.24;
+        tint = vec3<f32>(0.96, 0.78, 0.48);
+    }
+    if ru.temporal.z > 0.5 && ru.temporal.z < 1.5 && mat_class > 0.20 && mat_class < 0.50 && is_entity < 0.2 {
+        let caustic_a = sin(dot(p, vec3<f32>(2.4, 0.9, 1.9)) - ru.params.z * 2.1);
+        let caustic_b = cos(dot(p, vec3<f32>(-1.7, 2.2, 1.5)) + ru.params.z * 1.7);
+        let caustic = pow(0.5 + 0.5 * caustic_a * caustic_b, 2.0);
+        tint = mix(tint, vec3<f32>(0.24, 0.92, 0.96), caustic * 0.42);
+    }
     gloss = mix(gloss, 0.78, is_entity);
     tint = mix(tint, vec3<f32>(0.85, 0.90, 0.96), is_entity);
 
@@ -353,7 +374,7 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
         let sky = mix(biome_sky_horizon(ru.temporal.z), vec3<f32>(0.05, 0.11, 0.24), sky_gradient);
         let skylight = sky * daylight * 0.10 + vec3<f32>(0.012) * (1.0 - daylight);
         let sun_glint = vec3<f32>(1.0, 0.88, 0.68) * pow(max(dot(ray, sun), 0.0), 28.0) * daylight * 0.24;
-        reflection = (skylight + sun_glint + sample_ring_reflection(origin, ray, sun, ru.temporal.z) + sample_moon_reflection(origin, ray, sun, ru.params.z) + sample_aurora_reflection(n, ray, sun, ru.temporal.z, ru.params.z) + sample_volcanic_sky_glow(n, ray, sun, ru.temporal.z, ru.params.z)) * tint;
+        reflection = (skylight + sun_glint + sample_ring_reflection(origin, ray, sun, ru.temporal.z) + sample_moon_reflection(origin, ray, sun, ru.params.z) + sample_aurora_reflection(n, ray, sun, ru.temporal.z, ru.params.z) + sample_volcanic_sky_glow(n, ray, sun, ru.temporal.z, ru.params.z) + sample_arid_solar_shimmer(n, ray, sun, ru.temporal.z, ru.params.z)) * tint;
     }
     let fresnel = 0.06 + 0.94 * pow(1.0 - max(dot(n, view_dir), 0.0), 5.0);
     reflection = reflection * gloss * mix(0.20, 0.85, fresnel);
