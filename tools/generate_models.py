@@ -1014,20 +1014,36 @@ def build_ramp():
 
 
 def build_bridge():
-    # Modular truss causeway with segmented bracing and chamfered approach lips.
+    # Sculptural modular causeway with exposed cross-truss structure and lit rails.
     box('Graphite causeway deck', (0, 0, 0.15), (0.96, 0.96, 0.08), P['dark'], 0.012)
     for i in range(9):
         y = -0.40 + i * 0.10
         box('Graphite deck rib', (0, y, 0.198), (0.80, 0.045, 0.035), P['dark'], 0.005)
+        box('Titanium under-deck cross-truss rib', (0, y, 0.070), (0.82, 0.032, 0.030),
+            P['metal'], 0.005)
+        for s in (-1, 1):
+            box('Titanium truss gusset plate', (s * 0.385, y, 0.087), (0.075, 0.072, 0.052),
+                P['metal'], 0.007, rot=(0, s * 0.18, 0))
+            cyl('Truss gusset rivet', (s * 0.405, y, 0.105), 0.012, 0.012,
+                P['dark'], vertices=12, rot=(0, math.pi / 2, 0), bevel=0.002)
     for s in (-1, 1):
         box('IonCyan deck edge guide', (s * 0.33, 0, 0.205), (0.026, 0.90, 0.018), P['cyan'], 0.004)
-        for y in (-0.36, -0.18, 0, 0.18, 0.36):
-            box('SolarAmber deck-edge marker pip', (s * 0.40, y, 0.205), (0.026, 0.045, 0.018),
-                P['amber'], 0.003)
+        for i, y in enumerate((-0.36, -0.18, 0, 0.18, 0.36)):
+            for edge in (-1, 1):
+                box('SolarAmber deck-edge alignment chevron',
+                    (s * 0.375, y + edge * 0.014, 0.207), (0.070, 0.014, 0.014),
+                    P['amber'], 0.003, rot=(0, 0, edge * 0.55))
         box('Titanium truss lower chord', (s * 0.45, 0, 0.28), (0.045, 0.96, 0.045), P['metal'], 0.008)
         box('Titanium truss handrail', (s * 0.45, 0, 0.52), (0.055, 0.96, 0.055), P['metal'], 0.008)
+        rod('Twin lateral IonCyan safety-rail conduit', (s * 0.45, -0.43, 0.465),
+            (s * 0.45, 0.43, 0.465), 0.010, P['cyan'], vertices=16)
         for y in (-0.40, 0, 0.40):
             box('Titanium truss upright', (s * 0.45, y, 0.40), (0.05, 0.05, 0.27), P['metal'], 0.007)
+        for y in (-0.24, 0.24):
+            rod('Titanium safety-rail stanchion', (s * 0.45, y, 0.215),
+                (s * 0.45, y, 0.49), 0.016, P['metal'], vertices=16)
+            box('Conduit Titanium mounting saddle', (s * 0.45, y, 0.465), (0.038, 0.040, 0.030),
+                P['metal'], 0.005)
         for i, y in enumerate((-0.40, -0.20, 0, 0.20)):
             low = (s * 0.45, y, 0.28)
             high = (s * 0.45, y + 0.20, 0.52)
@@ -1042,6 +1058,11 @@ def build_bridge():
     for s in (-1, 1):
         box('Chamfered end-approach lip', (0, s * 0.45, 0.115), (0.88, 0.06, 0.035),
             P['metal'], 0.012, rot=(s * 0.35, 0, 0))
+        box('Beveled Graphite expansion-joint plate', (0, s * 0.425, 0.202), (0.86, 0.085, 0.018),
+            P['dark'], 0.006)
+        for x in (-0.35, 0.35):
+            cyl('Expansion-joint titanium fastener', (x, s * 0.425, 0.214), 0.013, 0.008,
+                P['metal'], vertices=12, bevel=0.002)
     box('Underside cross support', (0, 0, 0.055), (0.80, 0.10, 0.07), P['metal'], 0.010)
 
 
@@ -1527,7 +1548,7 @@ def build_energy_gate():
 
 
 def build_pressure_plate():
-    # Low-profile armored pad with stepped traction and four hydraulic guides.
+    # Low-profile sculptural pad with hydraulic corner loads and recessed contact rings.
     cyl('Pressure plate foundation', (0, 0, 0.022), 0.48, 0.044,
         P['dark'], vertices=8, bevel=0.010)
     ring('Heavy beveled outer bezel', (0, 0, 0.060), 0.48, 0.365, 0.072,
@@ -1539,17 +1560,21 @@ def build_pressure_plate():
     for i in range(4):
         a = i * TAU / 4 + math.pi / 4
         x, y = 0.35 * math.cos(a), 0.35 * math.sin(a)
-        cyl('Corner hydraulic guide pin', (x, y, 0.080), 0.042, 0.10,
-            P['dark'], vertices=16, bevel=0.007)
-        cyl('Hydraulic guide collar', (x, y, 0.126), 0.030, 0.018,
-            P['metal'], vertices=16, bevel=0.004)
-    torus('Glowing IonCyan sensor ring', (0, 0, 0.091), 0.325, 0.012, P['cyan'])
-    torus('Amber outer sensor trace', (0, 0, 0.099), 0.355, 0.007, P['amber'])
-    for y in (0.07, -0.055, -0.18):
-        for s in (-1, 1):
-            box('Directional sensor chevron', (s * 0.040, y + 0.018, 0.083),
-                (0.095, 0.016, 0.009), P['amber'] if y < 0 else P['cyan'],
-                0.002, rot=(0, 0, s * -0.55))
+        cyl('Titanium hydraulic load-cell corner piston', (x, y, 0.078), 0.042, 0.096,
+            P['metal'], vertices=20, bevel=0.007)
+        cyl('Graphite piston compression sleeve', (x, y, 0.104), 0.034, 0.036,
+            P['dark'], vertices=20, bevel=0.005)
+        cyl('Machined piston collar', (x, y, 0.126), 0.030, 0.018,
+            P['metal'], vertices=20, bevel=0.004)
+        torus('Piston hydraulic pressure seal', (x, y, 0.090), 0.042, 0.005, P['amber'])
+    for major, z, mat in ((0.325, 0.091, P['cyan']), (0.355, 0.099, P['amber'])):
+        torus('Recessed concentric sensor seat', (0, 0, z - 0.010), major, 0.017, P['dark'])
+        torus('Dual-ring contact sensor', (0, 0, z), major, 0.012 if mat == P['cyan'] else 0.007, mat)
+    for y in (-0.18, -0.09, 0, 0.09, 0.18):
+        for x in (-0.16, 0, 0.16):
+            box('Beveled Graphite anti-slip diamond tread bar', (x, y, 0.083),
+                (0.18, 0.026, 0.012), P['dark'], 0.003,
+                rot=(0, 0, 0.55 if x <= 0 else -0.55))
     for i in range(4):
         a = i * TAU / 4
         x, y = 0.425 * math.cos(a), 0.425 * math.sin(a)
@@ -1557,6 +1582,14 @@ def build_pressure_plate():
             P['metal'], vertices=12, rot=(0, 0, a), bevel=0.004)
         cyl('Conduit glowing seal', (x, y, 0.121), 0.016, 0.008,
             P['cyan'], vertices=12, bevel=0.002)
+        a += math.pi / 4
+        x, y = 0.415 * math.cos(a), 0.415 * math.sin(a)
+        cyl('Tie-down bolt recessed socket', (x, y, 0.111), 0.022, 0.014,
+            P['dark'], vertices=16, bevel=0.003)
+        cyl('Machined corner tie-down bolt', (x, y, 0.126), 0.014, 0.016,
+            P['metal'], vertices=12, bevel=0.003)
+        box('Tie-down bolt hex drive slot', (x, y, 0.134), (0.017, 0.003, 0.002),
+            P['dark'], 0.0005, rot=(0, 0, a))
 
 
 def build_hazard_trap():
