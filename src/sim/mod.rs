@@ -289,10 +289,23 @@ pub enum GameStatus {
 pub struct PlanetBest {
     pub stars: u8,
     pub saved: usize,
+    /// M139: cleared with zero bots lost (0-loss medal).
+    #[serde(default)]
+    pub zero_casualty: bool,
+    /// M139: fewest distinct skills used on a winning clear (par medal).
+    #[serde(default)]
+    pub best_skills: Option<u32>,
+}
+
+/// M139: par skill budget for planet `planet`; scales gently with planet
+/// number and caps at 7 so late planets stay achievable.
+pub fn planet_par_skills(planet: u32) -> u32 {
+    3 + (planet / 3).min(4)
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Progress {
+    #[serde(default)]
     planets: std::collections::BTreeMap<String, PlanetBest>,
 }
 
@@ -312,14 +325,17 @@ impl Progress {
         self.planets.get(&planet.to_string()).copied().unwrap_or_default()
     }
 
-    pub fn record_win(&mut self, planet: u32, stars: u8, saved: usize) {
-        self.record_win_to(planet, stars, saved, std::path::Path::new(PROGRESS_PATH));
+    pub fn record_win(&mut self, planet: u32, stars: u8, saved: usize, zero_casualty: bool, skills_used: u32) {
+        self.record_win_to(planet, stars, saved, zero_casualty, skills_used, std::path::Path::new(PROGRESS_PATH));
     }
 
-    fn record_win_to(&mut self, planet: u32, stars: u8, saved: usize, path: &std::path::Path) {
+    fn record_win_to(&mut self, planet: u32, stars: u8, saved: usize, zero_casualty: bool, skills_used: u32, path: &std::path::Path) {
         let best = self.planets.entry(planet.to_string()).or_default();
         best.stars = best.stars.max(stars.min(3));
         best.saved = best.saved.max(saved);
+        // M139 medals: zero-loss latches permanently; best skills keeps the minimum.
+        best.zero_casualty = best.zero_casualty || zero_casualty;
+        best.best_skills = Some(best.best_skills.map_or(skills_used, |best| best.min(skills_used)));
         self.save_to(path);
     }
 
@@ -407,6 +423,16 @@ impl GameSim {
         } else {
             1
         }
+    }
+
+    /// M139: distinct skill kinds assigned across all bots in this run, used
+    /// for the par-skill medal recorded on a winning clear.
+    pub fn skills_used(&self) -> u32 {
+        let mut used = HashSet::new();
+        for bot in &self.bots {
+            used.extend(bot.skills.iter().copied());
+        }
+        used.len() as u32
     }
 
     pub fn spawn_drop_pod(&mut self) {
@@ -1714,5 +1740,68 @@ mod tests {
         for skill in [SkillKind::Blocker, SkillKind::Climber, SkillKind::Floater] {
             assert!(preview_skill_tiles(&g, 0, skill).is_empty(), "{skill:?} must be passive");
         }
+    }
+
+    #[test]
+    fn progress_deserializes_legacy_json_without_medal_fields() {
+        let legacy = br#"{"planets":{"3":{"stars":2,"saved":7}}}"#;
+        let progress: Progress = serde_json::from_slice(legacy).unwrap();
+        let best = progress.best(3);
+        assert_eq!(best.stars, 2);
+        assert_eq!(best.saved, 7);
+        assert!(!best.zero_casualty);
+        assert_eq!(best.best_skills, None);
+        // Round-trip keeps the new fields intact.
+        let json = serde_json::to_string(&progress).unwrap();
+        let reparsed: Progress = serde_json::from_str(&json).unwrap();
+        assert_eq!(reparsed.best(3).stars, 2);
+        assert_eq!(reparsed.best(3).best_skills, None);
+        assert!(serde_json::from_str::<Progress>("{}").unwrap().planets.is_empty());
+    }
+
+    #[test]
+    fn record_win_tracks_zero_casualty_and_best_skills() {
+        let path = std::path::Path::new("target/m139-progress-record-test.json");
+        let mut progress = Progress::default();
+        progress.record_win_to(2, 3, 9, true, 4, path);
+        let best = progress.best(2);
+        assert!(best.zero_casualty);
+        assert_eq!(best.best_skills, Some(4));
+        // A worse clear must not regress the medals.
+        progress.record_win_to(2, 1, 3, false, 9, path);
+        let best = progress.best(2);
+        assert_eq!(best.stars, 3);
+        assert!(best.zero_casualty);
+        assert_eq!(best.best_skills, Some(4));
+        // A leaner clear improves the par medal.
+        progress.record_win_to(2, 2, 5, false, 3, path);
+        assert_eq!(progress.best(2).best_skills, Some(3));
+        // Disk round-trip keeps every medal.
+        let loaded = Progress::load_from(path);
+        assert_eq!(loaded.best(2).best_skills, Some(3));
+        assert!(loaded.best(2).zero_casualty);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn planet_par_skills_scales_and_caps() {
+        assert_eq!(planet_par_skills(1), 3);
+        assert_eq!(planet_par_skills(2), 3);
+        assert_eq!(planet_par_skills(3), 4);
+        assert_eq!(planet_par_skills(9), 6);
+        assert_eq!(planet_par_skills(12), 7);
+        assert_eq!(planet_par_skills(30), 7);
+        assert_eq!(planet_par_skills(999), 7);
+    }
+
+    #[test]
+    fn skills_used_counts_distinct_assigned_skills() {
+        let mut g = sim();
+        assert_eq!(g.skills_used(), 0);
+        assert!(g.assign_skill(0, SkillKind::Digger));
+        assert!(g.assign_skill(0, SkillKind::Climber));
+        // Duplicate assignment of a passive skill is rejected, so still two kinds.
+        assert!(!g.assign_skill(0, SkillKind::Digger));
+        assert_eq!(g.skills_used(), 2);
     }
 }

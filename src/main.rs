@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use audio::{Audio, Sfx};
 use render::camera::OrbitCamera;
-use render::hud::{Hud, HudAction};
-use sim::{GameSim, GameStatus, Hazard, Redirect, SkillKind, TrapState, VoxelEventKind, TICKS_PER_SECOND};
+use render::hud::{Hud, HudAction, StarChartEntry};
+use sim::{GameSim, GameStatus, Hazard, Redirect, SkillKind, TrapState, VoxelEventKind, planet_par_skills, TICKS_PER_SECOND};
 use voxel::r#gen::generate_level;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -39,6 +39,7 @@ Controls:
   [F1] Controls  [O] Auto-Solve  [G] Globe
   [K] Auto-Orbit  [H] Photo Mode  [F12] PNG Shot
   [Z] Undo Skill  Hover: Tile & Trap Inspector
+  [N] Galactic Star-Chart (Esc closes)  Par Medals & 0-Loss Badges
 "#
 }
 
@@ -310,6 +311,16 @@ impl State {
                 self.hud.show_help = !self.hud.show_help;
                 self.sound(Sfx::AutoToggle);
             }
+            HudAction::ToggleStarChart => {
+                self.hud.show_star_chart = !self.hud.show_star_chart;
+                self.sound(Sfx::AutoToggle);
+            }
+            HudAction::SelectPlanet(planet) => {
+                self.config.planet = planet.clamp(1, 12);
+                self.hud.show_star_chart = false;
+                self.reset(false);
+                self.sound(Sfx::AutoToggle);
+            }
             HudAction::CycleFpsCap => {
                 self.fps_cap = match self.fps_cap {
                     60 => 120,
@@ -329,6 +340,10 @@ impl State {
             KeyCode::F1 => self.action(HudAction::ToggleHelp),
             KeyCode::Escape if self.hud.show_help => {
                 self.hud.show_help = false;
+                self.sound(Sfx::AutoToggle);
+            }
+            KeyCode::Escape if self.hud.show_star_chart => {
+                self.hud.show_star_chart = false;
                 self.sound(Sfx::AutoToggle);
             }
             KeyCode::Digit1 | KeyCode::Digit2 | KeyCode::Digit3 | KeyCode::Digit4 | KeyCode::Digit5 | KeyCode::Digit6 | KeyCode::Digit7 | KeyCode::Digit8 => {
@@ -387,7 +402,8 @@ impl State {
             KeyCode::KeyZ => self.action(HudAction::Undo),
             KeyCode::KeyH => self.action(HudAction::ToggleHud),
             KeyCode::KeyR => self.action(HudAction::Retry),
-            KeyCode::KeyN | KeyCode::BracketRight => self.action(HudAction::NextPlanet),
+            KeyCode::KeyN => self.action(HudAction::ToggleStarChart),
+            KeyCode::BracketRight => self.action(HudAction::NextPlanet),
             KeyCode::BracketLeft => self.action(HudAction::PrevPlanet),
             KeyCode::Tab => {
                 if let Some(bot) = self.sim.bots.iter().find(|b| b.id > self.selected && b.alive()).or_else(|| self.sim.bots.iter().find(|b| b.alive()))
@@ -558,7 +574,9 @@ impl State {
         if dead > self.last_dead { self.sound(Sfx::BotLost); self.last_dead = dead; }
         if !self.status_sounded && self.sim.status != GameStatus::Running {
             if self.sim.status == GameStatus::Won {
-                self.progress.record_win(self.config.planet, self.sim.victory_stars(), self.sim.saved);
+                // M139 medals: 0-loss clear and fewest distinct skills used.
+                let lost = self.sim.bots.iter().filter(|b| matches!(b.state, crate::sim::BotState::Splatted | crate::sim::BotState::LostToHazard)).count();
+                self.progress.record_win(self.config.planet, self.sim.victory_stars(), self.sim.saved, lost == 0, self.sim.skills_used());
             }
             self.sound(if self.sim.status == GameStatus::Won { Sfx::Win } else { Sfx::Loss });
             self.status_sounded = true;
@@ -672,6 +690,12 @@ impl ApplicationHandler for State {
                     self.hud.sun_mode = self.renderer.sun_mode;
                     self.hud.ray_tracing = self.renderer.ray_tracing_enabled();
                     self.hud.difficulty = sim::Level::difficulty(self.config.planet);
+                    // M139: refresh the Galactic Star-Chart rows (planets 1..=12).
+                    // Theme mirrors voxel::gen::generate_level's planet->biome mapping.
+                    self.hud.star_chart = (1..=12).map(|planet| {
+                        let best = self.progress.best(planet);
+                        StarChartEntry { planet, theme_name: voxel::PlanetTheme::ALL[((planet - 1) % voxel::PlanetTheme::ALL.len()) as usize].name(), difficulty: sim::Level::difficulty(planet), stars: best.stars, zero_casualty: best.zero_casualty, best_skills: best.best_skills, par_skills: planet_par_skills(planet) }
+                    }).collect();
                     self.hud.fps_cap = self.fps_cap;
                     let actions = render::hud::draw(ui, &self.sim, &mut self.hud);
                     for action in actions { self.action(action); }

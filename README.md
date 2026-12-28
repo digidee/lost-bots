@@ -56,5 +56,6 @@ The visual QA command writes 14 native lossless PNG views across all 5 biomes. T
 | G | Globe/Surface Glide \| K: Auto-Orbit Turntable |
 | H | Hide/Show HUD (Photo Mode) \| F12: Save PNG |
 | M | Mute SFX \| [ / ]: Prev/Next Planet \| R: Retry |
+| N | Galactic Star-Chart (Esc closes) \| 0-LOSS + PAR badges |
 | F/C/V | Pod/Bot/Ship \| TAB: Next Bot \| Space: Pause |
 | [F1] | Controls |

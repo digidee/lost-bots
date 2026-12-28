@@ -24,6 +24,22 @@ pub enum HudAction {
     ToggleHelp,
     CycleFpsCap,
     Undo,
+    /// M139: open/close the Galactic Star-Chart modal.
+    ToggleStarChart,
+    /// M139: jump straight to a planet from the star chart.
+    SelectPlanet(u32),
+}
+
+/// M139: one row of the Galactic Star-Chart modal.
+#[derive(Clone, Debug)]
+pub struct StarChartEntry {
+    pub planet: u32,
+    pub theme_name: &'static str,
+    pub difficulty: &'static str,
+    pub stars: u8,
+    pub zero_casualty: bool,
+    pub best_skills: Option<u32>,
+    pub par_skills: u32,
 }
 
 pub struct Hud {
@@ -49,11 +65,15 @@ pub struct Hud {
     pub fps_cap: u32,
     pub hover_text: String,
     pub can_undo: bool,
+    /// M139: Galactic Star-Chart modal visibility.
+    pub show_star_chart: bool,
+    /// M139: per-planet rows for the star chart, refreshed each frame.
+    pub star_chart: Vec<StarChartEntry>,
 }
 
 impl Default for Hud {
     fn default() -> Self {
-        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, hidden: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, show_help: false, auto_status: String::new(), difficulty: "EASY", fps: 0.0, fps_cap: 60, hover_text: String::new(), can_undo: false }
+        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, hidden: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, show_help: false, auto_status: String::new(), difficulty: "EASY", fps: 0.0, fps_cap: 60, hover_text: String::new(), can_undo: false, show_star_chart: false, star_chart: Vec::new() }
     }
 }
 
@@ -82,6 +102,16 @@ fn best_stars_text(stars: u8) -> String {
     if stars == 0 { String::new() } else { format!("BEST {}", "*".repeat(stars.clamp(1, 3) as usize)) }
 }
 
+/// M139: strict-ASCII star rating for the star chart (`***` / `**` / `*` / `---`).
+fn star_rating_text(stars: u8) -> &'static str {
+    match stars.min(3) {
+        3 => "***",
+        2 => "**",
+        1 => "*",
+        _ => "---",
+    }
+}
+
 fn fps_text(fps: f32) -> String {
     if fps == f32::INFINITY {
         "1000 FPS | 1.0 ms".to_string()
@@ -108,6 +138,7 @@ fn help_lines() -> &'static [&'static str] {
         "G: Globe/Surface Glide | K: Auto-Orbit Turntable",
         "H: Hide/Show HUD (Photo Mode) | F12: Save PNG",
         "M: Mute SFX | [ / ]: Prev/Next Planet | R: Retry",
+        "N: Galactic Star-Chart | Esc: Close Overlays",
         "F/C/V: Pod/Bot/Ship | TAB: Next Bot | Space: Pause",
     ]
 }
@@ -124,6 +155,7 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             if ui.add_enabled(hud.planet > 1, egui::Button::new("<")).clicked() { actions.push(HudAction::PrevPlanet); }
             ui.label(format!("Planet #{} ({})", hud.planet, hud.difficulty));
             button(ui, ">", HudAction::NextPlanet, &mut actions);
+            button(ui, "[N] Map", HudAction::ToggleStarChart, &mut actions);
             button(ui, format!("[O] Auto:{}", if hud.auto_solve { "ON" } else { "OFF" }), HudAction::ToggleAutoSolve, &mut actions);
             button(ui, format!("[T] Path:{}", if hud.show_route { "ON" } else { "OFF" }), HudAction::ToggleRoutePreview, &mut actions);
             let sun_label = match hud.sun_mode { SunMode::Day => "DAY", SunMode::Sunset => "DUSK", SunMode::Orbit => "ORB" };
@@ -226,6 +258,38 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
                 }
             });
     }
+    // M139: Galactic Star-Chart modal -- planet roster with medal badges.
+    if hud.show_star_chart && !hud.hidden {
+        egui::Window::new("GALACTIC STAR-CHART")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ui.ctx(), |ui| {
+                ui.label(RichText::new("PLANET  BIOME     DIFF   RATING  BADGES       ACTION").monospace());
+                ui.separator();
+                for entry in &hud.star_chart {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("#{:02}   ", entry.planet));
+                        ui.label(format!("{:<9}", entry.theme_name));
+                        ui.label(format!("{:<6}", entry.difficulty));
+                        ui.label(star_rating_text(entry.stars));
+                        if entry.zero_casualty {
+                            ui.label(RichText::new(" 0-LOSS").color(egui::Color32::from_rgb(130, 235, 195)));
+                        }
+                        if entry.best_skills.is_some_and(|skills| skills <= entry.par_skills) {
+                            ui.label(RichText::new(" PAR").color(egui::Color32::YELLOW));
+                        }
+                        if ui.button(format!("Launch #{}", entry.planet)).clicked() {
+                            actions.push(HudAction::SelectPlanet(entry.planet));
+                        }
+                    });
+                }
+                ui.separator();
+                if ui.button("[Close] (N / Esc)").clicked() {
+                    actions.push(HudAction::ToggleStarChart);
+                }
+            });
+    }
     actions
 }
 
@@ -278,6 +342,45 @@ mod tests {
         assert_eq!(best_stars_text(2), "BEST **");
         assert_eq!(best_stars_text(3), "BEST ***");
         assert_eq!(best_stars_text(9), "BEST ***");
+        assert!(include_str!("hud.rs").is_ascii());
+    }
+
+    #[test]
+    fn star_chart_modal_lists_planets_with_ascii_badges() {
+        assert!(!Hud::default().show_star_chart);
+        assert!(Hud::default().star_chart.is_empty());
+        assert_eq!(star_rating_text(0), "---");
+        assert_eq!(star_rating_text(1), "*");
+        assert_eq!(star_rating_text(2), "**");
+        assert_eq!(star_rating_text(3), "***");
+        assert_eq!(star_rating_text(9), "***");
+        assert!([star_rating_text(0), star_rating_text(1), star_rating_text(2), star_rating_text(3)].iter().all(|text| text.is_ascii()));
+
+        let star_chart: Vec<StarChartEntry> = (1..=12).map(|planet| StarChartEntry {
+            planet,
+            theme_name: crate::voxel::PlanetTheme::ALL[((planet - 1) % crate::voxel::PlanetTheme::ALL.len()) as usize].name(),
+            difficulty: crate::sim::Level::difficulty(planet),
+            stars: ((planet % 4) as u8).min(3),
+            zero_casualty: planet % 2 == 0,
+            best_skills: Some(2 + (planet % 5) as u32),
+            par_skills: crate::sim::planet_par_skills(planet),
+        }).collect();
+        assert_eq!(star_chart.len(), 12);
+        assert!(star_chart.iter().all(|entry| entry.theme_name.is_ascii() && entry.difficulty.is_ascii()));
+
+        let mut hud = Hud { show_star_chart: true, star_chart, ..Hud::default() };
+        let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let ctx = egui::Context::default();
+        // Render smoke test: the modal must draw without panicking.
+        let _actions = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| draw(ui, &sim, &mut hud))
+        });
+        // Badge formatting is strictly ASCII and bounded by par.
+        for entry in &hud.star_chart {
+            let par_met = entry.best_skills.is_some_and(|skills| skills <= entry.par_skills);
+            assert_eq!(par_met, entry.best_skills.unwrap_or(u32::MAX) <= entry.par_skills);
+            assert!(star_rating_text(entry.stars).is_ascii());
+        }
         assert!(include_str!("hud.rs").is_ascii());
     }
 
