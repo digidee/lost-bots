@@ -520,6 +520,61 @@ def build_researcher():
     torus('Telemetry antenna collar', (0, 0.07, 0.65), 0.022, 0.006, P['amber'])
     sphere('Telemetry beacon', (0, 0.07, 0.80), (0.018, 0.018, 0.025), P['cyan'])
 
+    # Sculpted brow and machined optic bezels preserve the original sightlines.
+    brow = [(-0.14, -0.202, 0.578), (0.14, -0.202, 0.578),
+            (0.14, -0.202, 0.596), (0, -0.214, 0.615), (-0.14, -0.202, 0.596),
+            (-0.14, -0.158, 0.578), (0.14, -0.158, 0.578),
+            (0.14, -0.158, 0.596), (0, -0.158, 0.615), (-0.14, -0.158, 0.596)]
+    mesh_obj('Sculpted Titanium visor brow hood', brow,
+             [(0, 1, 2, 3, 4), (5, 9, 8, 7, 6), (0, 5, 6, 1),
+              (1, 6, 7, 2), (2, 7, 8, 3), (3, 8, 9, 4), (4, 9, 5, 0)],
+             P['metal'], 0.004)
+    for s in (-1, 1):
+        torus('Beveled Titanium optic lens bezel', (s * 0.078, -0.204, 0.54),
+              0.044, 0.007, P['metal'], rot=(math.pi / 2, 0, 0))
+    cyl('Rangefinder micro-lens housing', (0, -0.207, 0.54), 0.019, 0.020,
+        P['metal'], vertices=20, rot=(math.pi / 2, 0, 0), bevel=0.003)
+    cyl('Central SolarAmber rangefinder micro-lens', (0, -0.219, 0.54), 0.011, 0.008,
+        P['amber'], vertices=20, rot=(math.pi / 2, 0, 0), bevel=0.002)
+
+    # Compact survey sensors sit inside the tripod's original lateral footprint.
+    for s in (-1, 1):
+        box('Ceramic shoulder sensor pod', (s * 0.21, 0, 0.44),
+            (0.060, 0.12, 0.10), P['light'], 0.018)
+        box('Titanium shoulder sensor cap', (s * 0.237, 0, 0.44),
+            (0.025, 0.09, 0.07), P['metal'], 0.008)
+        for side in (-1, 1):
+            box('Shoulder pod SolarAmber trim chevron',
+                (s * 0.21 + side * 0.013, -0.065, 0.45),
+                (0.034, 0.012, 0.009), P['amber'], 0.002,
+                rot=(0, side * 0.48, 0))
+    box('Recessed chest core gauge socket', (0, -0.143, 0.39),
+        (0.11, 0.025, 0.055), P['dark'], 0.009)
+    box('Recessed IonCyan chest core gauge', (0, -0.158, 0.39),
+        (0.075, 0.010, 0.025), P['cyan'], 0.004)
+
+    box('Dorsal survey backpack chassis', (0, 0.16, 0.44),
+        (0.20, 0.09, 0.18), P['dark'], 0.022)
+    for s in (-1, 1):
+        box('Twin Titanium survey heat-sink fin', (s * 0.065, 0.18, 0.48),
+            (0.018, 0.10, 0.13), P['metal'], 0.004,
+            rot=(0, s * 0.12, 0))
+    cyl('IonCyan dorsal power cell cylinder', (0, 0.218, 0.44), 0.043, 0.14,
+        P['cyan'], vertices=24, bevel=0.005)
+    for z in (0.385, 0.495):
+        torus('Titanium power cell end collar', (0, 0.218, z), 0.044, 0.006, P['metal'])
+
+    # Articulation balls and armored pads occupy the original foot centers.
+    for point in ((0.20, -0.075, 0.17), (-0.20, -0.075, 0.17), (0, 0.165, 0.175)):
+        sphere('Graphite knee articulation sphere', point, (0.038,) * 3, P['dark'])
+    for foot in ((0.25, -0.13, 0.03), (-0.25, -0.13, 0.03), (0, 0.27, 0.03)):
+        box('Beveled Titanium armored footpad', foot, (0.105, 0.105, 0.03),
+            P['metal'], 0.007)
+    rod('Secondary swept Titanium comms whip', (0.045, 0.075, 0.60),
+        (0.075, 0.09, 0.77), 0.007, P['metal'], vertices=12)
+    sphere('Secondary comms whip SolarAmber tip', (0.075, 0.09, 0.775),
+           (0.010, 0.010, 0.012), P['amber'])
+
 
 def build_pod():
     # Orbital Drop Pod: articulated heat shields, twin dampers, and a forward hatch.
@@ -1187,6 +1242,35 @@ def build_portal_gate():
             box('SolarAmber chevron lock insert', (x + tx, -0.214, z + tz),
                 (0.075, 0.018, 0.022), P['amber'], 0.004,
                 rot=(0, -a - math.pi / 2 + side * 0.48, 0))
+        rib_x, rib_z = 0.455 * math.cos(a), 0.72 + 0.455 * math.sin(a)
+        box('Sculpted outer Titanium chevron armor rib', (rib_x, -0.12, rib_z),
+            (0.11, 0.045, 0.028), P['metal'], 0.006,
+            rot=(0, -a - math.pi / 2, 0))
+
+    # Six recessed stabilizer nodes punctuate the inner phase-seal annulus.
+    for i in range(6):
+        a = i * TAU / 6
+        x, z = 0.296 * math.cos(a), 0.72 + 0.296 * math.sin(a)
+        cyl('Recessed phase-stabilizer socket', (x, -0.166, z), 0.026, 0.025,
+            P['dark'], vertices=20, rot=(math.pi / 2, 0, 0), bevel=0.004)
+        cyl('IonCyan phase-stabilizer node', (x, -0.181, z), 0.015, 0.008,
+            P['cyan'], vertices=20, rot=(math.pi / 2, 0, 0), bevel=0.002)
+
+    for s in (-1, 1):
+        box('Heavy Graphite capacitor pylon', (s * 0.43, 0.02, 0.24),
+            (0.11, 0.22, 0.30), P['dark'], 0.018)
+        box('Capacitor pylon Titanium crown', (s * 0.43, 0.02, 0.395),
+            (0.095, 0.18, 0.025), P['metal'], 0.006)
+        for z in (0.14, 0.20, 0.26, 0.32):
+            box('Capacitor SolarAmber charge bar', (s * 0.43, -0.096, z),
+                (0.065, 0.014, 0.022), P['amber'], 0.004)
+
+    box('Crisp Ceramic crown keystone', (0, -0.10, 1.15),
+        (0.14, 0.13, 0.07), P['light'], 0.012)
+    rod('Titanium crown telemetry spire', (0, -0.10, 1.18),
+        (0, -0.10, 1.32), 0.013, P['metal'], vertices=12)
+    cone('Titanium telemetry spire tip', (0, -0.10, 1.335), 0.018, 0.003, 0.05,
+         P['metal'], vertices=12, bevel=0.002)
 
 
 def build_energy_gate():
