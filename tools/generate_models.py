@@ -1593,34 +1593,87 @@ def build_pressure_plate():
 
 
 def build_hazard_trap():
-    # Hexagonal thermal trap with four inward-leaning plasma claws.
+    # Low hexagonal thermal trap with an inward iris and caged corner pylons.
     cyl('Beveled hexagonal base', (0, 0, 0.035), 0.48, 0.07,
         P['dark'], vertices=6, bevel=0.014)
     ring('Titanium hexagonal base ring', (0, 0, 0.080), 0.47, 0.31, 0.050,
          P['metal'], sides=6)
     ring('Recessed thermal core seat', (0, 0, 0.100), 0.25, 0.14, 0.035,
          P['dark'], sides=32)
-    for i in range(4):
-        a = i * TAU / 4
-        verts = [(0.11, -0.070, 0.105), (0.42, -0.125, 0.095),
-                 (0.42, 0.125, 0.095), (0.11, 0.070, 0.105),
-                 (0.105, -0.040, 0.255), (0.105, 0.040, 0.255)]
-        faces = [(0, 1, 2, 3), (4, 5, 2, 1), (0, 4, 1),
-                 (3, 2, 5), (0, 3, 5, 4)]
-        jaw = mesh_obj('Angled metallic emitter jaw', verts, faces, P['metal'], 0.008)
-        jaw.rotation_euler.z = a
-        tip = (0.12 * math.cos(a), 0.12 * math.sin(a), 0.257)
-        sphere('Jaw IonCyan emitter tip', tip, (0.025, 0.025, 0.018), P['cyan'])
-    torus('Recessed magma core torus', (0, 0, 0.120), 0.135, 0.026, P['coral'])
-    torus('Core containment rim', (0, 0, 0.130), 0.175, 0.018, P['dark'])
-    cyl('Central thermal lens', (0, 0, 0.118), 0.095, 0.045,
-        P['coral'], vertices=32, bevel=0.008)
-    cyl('Central amber lens pupil', (0, 0, 0.143), 0.042, 0.010,
-        P['amber'], vertices=24, bevel=0.003)
+
+    # Recessed dual-frequency induction coils beneath the iris blades.
+    for major, z, minor, mat in ((0.185, 0.116, 0.009, P['coral']),
+                                 (0.215, 0.108, 0.007, P['amber'])):
+        torus('Recessed induction coil dark channel', (0, 0, z - 0.006),
+              major, minor + 0.006, P['dark'])
+        torus('Recessed concentric induction coil', (0, 0, z), major, minor, mat)
+    cyl('Central hazard emitter throat', (0, 0, 0.120), 0.105, 0.040,
+        P['dark'], vertices=48, bevel=0.006)
+    cyl('ThermalCoral emitter throat', (0, 0, 0.142), 0.076, 0.014,
+        P['coral'], vertices=40, bevel=0.003)
+    cyl('SolarAmber central iris aperture', (0, 0, 0.150), 0.039, 0.008,
+        P['amber'], vertices=32, bevel=0.002)
+
+    # Six overlapping segmented blades form a partially closed graphite iris.
+    for i in range(6):
+        a = i * TAU / 6
+        verts = [(0.072, -0.038, 0.151), (0.177, -0.055, 0.137),
+                 (0.177, 0.055, 0.137), (0.072, 0.038, 0.151),
+                 (0.073, -0.034, 0.160), (0.174, -0.050, 0.148),
+                 (0.174, 0.050, 0.148), (0.073, 0.034, 0.160)]
+        faces = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4),
+                 (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+        blade = mesh_obj('Segmented Graphite iris shutter blade', verts, faces,
+                         P['dark'], 0.003)
+        blade.rotation_euler.z = a
+        rivet = (0.157 * math.cos(a + 0.27), 0.157 * math.sin(a + 0.27), 0.158)
+        cyl('Iris blade titanium pivot', rivet, 0.008, 0.009, P['metal'],
+            vertices=12, bevel=0.0015)
+
+    # Four inward-leaning discharge electrodes with insulated sleeves and arcs.
     for i in range(4):
         a = i * TAU / 4 + math.pi / 4
-        box('Corner amber hazard pip', (0.385 * math.cos(a), 0.385 * math.sin(a), 0.112),
-            (0.065, 0.035, 0.018), P['amber'], 0.004, rot=(0, 0, a))
+        radial = Vector((math.cos(a), math.sin(a), 0))
+        tangent = Vector((-math.sin(a), math.cos(a), 0))
+        foot = radial * 0.335 + Vector((0, 0, 0.112))
+        tip = radial * 0.155 + Vector((0, 0, 0.238))
+        rod('Titanium plasma-arc discharge electrode', foot, tip, 0.016,
+            P['metal'], vertices=20)
+        sleeve_end = foot * 0.45 + tip * 0.55
+        rod('Graphite electrode insulation sleeve', foot, sleeve_end, 0.022,
+            P['dark'], vertices=20)
+        for offset in (-0.014, 0.014):
+            ring_center = foot * 0.63 + tip * 0.37
+            bead = ring_center + tangent * offset
+            sphere('Electrode ceramic arc insulator', bead,
+                   (0.010, 0.010, 0.010), P['light'])
+        sphere('IonCyan discharge electrode tip', tip + radial * -0.008,
+               (0.019, 0.019, 0.014), P['cyan'])
+        arc_end = radial * 0.090 + Vector((0, 0, 0.176)) + tangent * 0.018
+        rod('Discharge plasma arc', tip, arc_end, 0.004, P['cyan'], vertices=8)
+
+    # Four compact warning pylons remain inside the original hex footprint.
+    for i in range(4):
+        a = i * TAU / 4 + math.pi / 4
+        radial = Vector((math.cos(a), math.sin(a), 0))
+        center = radial * 0.355
+        box('SolarAmber corner caution pylon', (center.x, center.y, 0.155),
+            (0.050, 0.050, 0.135), P['amber'], 0.007, rot=(0, 0, a))
+        for x in (-0.034, 0.034):
+            for y in (-0.034, 0.034):
+                p = center + Vector((x * math.cos(a) - y * math.sin(a),
+                                     x * math.sin(a) + y * math.cos(a), 0))
+                rod('Titanium pylon protective cage upright',
+                    p + Vector((0, 0, 0.087)), p + Vector((0, 0, 0.272)),
+                    0.005, P['metal'], vertices=8)
+        for z in (0.096, 0.272):
+            cage = ring('Titanium pylon protective cage', (center.x, center.y, z),
+                        0.045, 0.038, 0.009, P['metal'], sides=4, rot=(0, 0, a + math.pi / 4))
+        cyl('Caution pylon graphite cap', (center.x, center.y, 0.272), 0.027, 0.012,
+            P['dark'], vertices=12, bevel=0.002)
+        box('Caution pylon upper warning slit',
+            (center.x - radial.x * 0.026, center.y - radial.y * 0.026, 0.205),
+            (0.035, 0.006, 0.012), P['light'], 0.001, rot=(0, 0, a))
 
 
 def build_holo_arrow():
@@ -1643,6 +1696,51 @@ def build_holo_arrow():
     chevron('BotBody middle energy layer', 0.60, 0.135, 0.020, P['body'])
     chevron('Bright IonCyan inner energy core', 0.38, 0.158, 0.018, P['cyan'], 0.004)
     for s in (-1, 1):
+        # Deep Graphite structural ribs bracket the luminous central core.
+        layered('Beveled Graphite core-flanking structural rib',
+                [(s * 0.078, -0.255), (s * 0.235, -0.105),
+                 (s * 0.355, 0.025), (s * 0.330, 0.043),
+                 (s * 0.212, -0.079), (s * 0.060, -0.218)],
+                0.158, 0.014, P['dark'], 0.003)
+        layered('Titanium rib dorsal reinforcement',
+                [(s * 0.115, -0.236), (s * 0.225, -0.112),
+                 (s * 0.326, 0.016), (s * 0.318, 0.025),
+                 (s * 0.216, -0.091)],
+                0.173, 0.006, P['metal'], 0.0015)
+
+        # Sculpted lateral phase-projector pod follows each swept wing.
+        start = Vector((s * 0.265, 0.085, 0.112))
+        end = Vector((s * 0.405, 0.170, 0.112))
+        direction = (end - start).normalized()
+        rotation = direction.to_track_quat('Z', 'Y').to_euler()
+        rod('Titanium lateral phase-projector emitter pod', start, end, 0.026,
+            P['metal'], vertices=24)
+        for t, major, minor, mat in ((0.12, 0.028, 0.005, P['dark']),
+                                     (0.48, 0.029, 0.004, P['cyan']),
+                                     (0.78, 0.028, 0.005, P['dark']),
+                                     (1.02, 0.030, 0.004, P['amber'])):
+            center = start.lerp(end, t)
+            torus('Phase-projector pod induction collar', center, major, minor,
+                  mat, rot=rotation)
+        sphere('Phase-projector pod aft capacitor',
+               (start.x, start.y, start.z), (0.030, 0.030, 0.026), P['dark'])
+        lens = end + direction * 0.012
+        cyl('IonCyan phase-projector emitter lens', lens, 0.019, 0.012,
+            P['cyan'], vertices=24, rot=rotation, bevel=0.002)
+
+        # Four micro prisms total are seated directly on the leading edges.
+        for t in (0.40, 0.72):
+            point = Vector((0, -0.46, 0)).lerp(Vector((s * 0.47, 0.23, 0)), t)
+            edge_direction = Vector((s * 0.47, 0.69, 0)).normalized()
+            center = point + Vector((0, 0, 0.126))
+            cyl('Micro holo-prism graphite socket', center, 0.014, 0.014,
+                P['dark'], vertices=12,
+                rot=edge_direction.to_track_quat('Z', 'Y').to_euler(), bevel=0.002)
+            cone('IonCyan directional holo-projector prism',
+                 center + edge_direction * 0.013, 0.010, 0.002, 0.030,
+                 P['cyan'], vertices=6,
+                 rot=edge_direction.to_track_quat('Z', 'Y').to_euler(), bevel=0.001)
+
         layered('Swept Titanium stabilizer fin',
                 [(s * 0.30, 0.20), (s * 0.46, 0.29), (s * 0.42, 0.06), (s * 0.24, -0.06)],
                 0.025, 0.045, P['metal'], 0.004)
