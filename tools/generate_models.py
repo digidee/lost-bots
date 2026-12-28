@@ -290,6 +290,32 @@ def build_hauler():
         rot=(math.pi / 2, 0, 0))
     cone('IonCyan welding emitter', (0.20, -0.545, 0.245), 0.032, 0.008, 0.055, P['cyan'],
          vertices=20, rot=(-math.pi / 2, 0, 0))
+    # Compact dorsal gantry and cargo rails frame the twin construction pods.
+    for s in (-1, 1):
+        for y in (-0.13, 0.18):
+            rod('Micro-gantry upright', (s * 0.24, y, 0.49),
+                (s * 0.24, y, 0.64), 0.018, P['metal'], vertices=12)
+            sphere('Gantry hinge', (s * 0.24, y, 0.50), (0.026,) * 3, P['dark'])
+        rod('Cargo rack longitudinal rail', (s * 0.24, -0.15, 0.65),
+            (s * 0.24, 0.20, 0.65), 0.018, P['metal'], vertices=12)
+        box('Rack amber marker', (s * 0.24, 0.17, 0.674),
+            (0.035, 0.055, 0.012), P['amber'], 0.003)
+    for y in (-0.13, 0.18):
+        rod('Micro-gantry cross arch', (-0.24, y, 0.64),
+            (0.24, y, 0.64), 0.020, P['metal'], vertices=12)
+    box('Gantry central cargo clamp', (0, 0.025, 0.655),
+        (0.10, 0.20, 0.035), P['dark'], 0.008)
+    for z in (0.27, 0.31, 0.35, 0.39, 0.43):
+        box('Rear heat-vent louver', (0, 0.207, z), (0.27, 0.018, 0.014),
+            P['metal'], 0.003, rot=(-0.25, 0, 0))
+    for s in (-1, 1):
+        rod('Front stabilizer fork mount', (s * 0.13, -0.20, 0.29),
+            (s * 0.14, -0.40, 0.20), 0.023, P['metal'], vertices=12)
+        box('Front stabilizer fork', (s * 0.14, -0.45, 0.18),
+            (0.055, 0.16, 0.035), P['dark'], 0.008,
+            rot=(0.18, 0, 0))
+        box('Stabilizer fork toe', (s * 0.14, -0.515, 0.185),
+            (0.065, 0.035, 0.025), P['metal'], 0.005)
     common_greebles(0.25, 0.20, 0.32, 4)
 
 
@@ -313,6 +339,27 @@ def build_miner():
             rot=(0, a, 0))
     box('Backpack', (0, 0.19, 0.38), (0.23, 0.11, 0.20), P['dark'], 0.025)
     box('Backpack power', (0, 0.25, 0.39), (0.13, 0.012, 0.055), P['amber'], 0.004)
+    box('Armored brow visor guard', (0, -0.229, 0.435), (0.26, 0.035, 0.035),
+        P['dark'], 0.009)
+    for s in (-1, 1):
+        box('Visor guard side cheek', (s * 0.135, -0.207, 0.40),
+            (0.025, 0.055, 0.09), P['metal'], 0.007)
+        rod('Shoulder hydraulic strut', (s * 0.16, -0.075, 0.38),
+            (s * 0.085, -0.215, 0.29), 0.020, P['metal'], vertices=12)
+        rod('Hydraulic graphite sleeve', (s * 0.13, -0.12, 0.355),
+            (s * 0.10, -0.17, 0.325), 0.027, P['dark'], vertices=12)
+        sphere('Strut chassis bearing', (s * 0.16, -0.075, 0.38),
+            (0.030,) * 3, P['dark'])
+        box('Plasma intake vent housing', (s * 0.205, 0.015, 0.36),
+            (0.018, 0.13, 0.11), P['metal'], 0.006)
+        for z in (0.325, 0.36, 0.395):
+            box('Glowing plasma intake vent', (s * 0.217, 0.015, z),
+                (0.009, 0.095, 0.014), P['cyan'], 0.002)
+    for x in (-0.08, -0.04, 0.0, 0.04, 0.08):
+        box('Dorsal heat-sink fin', (x, 0.18, 0.515), (0.014, 0.15, 0.075),
+            P['metal'], 0.003)
+    box('Heat-sink fin base', (0, 0.18, 0.482), (0.21, 0.13, 0.018),
+        P['dark'], 0.004)
 
 
 def build_deep_miner():
@@ -700,48 +747,108 @@ def build_portal_gate():
 
 
 def build_energy_gate():
-    # Twin armored emitters linked by thermal and ion energy rails.
+    # Twin armored emitters with machined bases, capacitor coils, and ion links.
     for s in (-1, 1):
-        box('Emitter foundation', (s * 0.31, 0, 0.055), (0.27, 0.34, 0.11), P['dark'], 0.018)
-        box('Armored emitter', (s * 0.31, 0, 0.43), (0.20, 0.25, 0.76), P['metal'], 0.035)
-        box('Emitter graphite inset', (s * 0.31, -0.14, 0.43), (0.13, 0.035, 0.56), P['dark'], 0.012)
-        box('ThermalCoral rail', (s * 0.26, -0.17, 0.43), (0.025, 0.025, 0.51), P['coral'], 0.005)
-        box('IonCyan rail', (s * 0.36, -0.17, 0.43), (0.018, 0.025, 0.51), P['cyan'], 0.004)
-        for z in (0.20, 0.43, 0.66):
-            sphere('Capacitor node', (s * 0.31, -0.185, z), (0.055, 0.035, 0.055), P['cyan'])
-        cone('Emitter crown', (s * 0.31, 0, 0.87), 0.11, 0.055, 0.14, P['dark'], vertices=8)
-    for z in (0.29, 0.57):
-        box('Energy link', (0, 0.03, z), (0.43, 0.055, 0.035), P['coral'] if z < 0.4 else P['cyan'], 0.008)
+        x = s * 0.30
+        box('Chamfered anchor plinth', (x, 0, 0.06), (0.28, 0.38, 0.12),
+            P['dark'], 0.026)
+        box('Titanium plinth cap', (x, 0, 0.135), (0.21, 0.29, 0.05),
+            P['metal'], 0.014)
+        box('Armored emitter', (x, 0, 0.45), (0.18, 0.22, 0.62), P['metal'], 0.026)
+        box('Emitter graphite inset', (x, -0.12, 0.45), (0.12, 0.035, 0.48),
+            P['dark'], 0.010)
+        rod('Diagonal rear brace strut', (x, 0.12, 0.17),
+            (x + s * 0.09, 0.16, 0.67), 0.023, P['metal'], vertices=12)
+        sphere('Rear brace anchor', (x, 0.12, 0.17), (0.036,) * 3, P['dark'])
+        for z in (0.23, 0.32, 0.41, 0.50, 0.59):
+            torus('Ribbed induction coil', (x, 0, z), 0.105, 0.013, P['metal'])
+        box('Crisp IonCyan plasma emitter rail', (x + s * 0.052, -0.145, 0.45),
+            (0.018, 0.022, 0.43), P['cyan'], 0.003)
+        box('ThermalCoral emitter rail', (x - s * 0.052, -0.145, 0.45),
+            (0.014, 0.018, 0.43), P['coral'], 0.003)
+        for z in (0.25, 0.68):
+            sphere('Capacitor node', (x, -0.15, z), (0.044, 0.026, 0.044), P['cyan'])
+        cone('Emitter crown', (x, 0, 0.83), 0.10, 0.06, 0.12, P['dark'], vertices=8)
+    box('Upper capacitor bridge', (0, 0.01, 0.91), (0.48, 0.17, 0.12),
+        P['metal'], 0.022)
+    box('Bridge graphite inset', (0, -0.083, 0.91), (0.30, 0.025, 0.055),
+        P['dark'], 0.008)
+    box('Bridge IonCyan bus', (0, -0.10, 0.91), (0.25, 0.012, 0.018),
+        P['cyan'], 0.003)
+    for s in (-1, 1):
+        box('Amber warning tip', (s * 0.205, -0.015, 0.985),
+            (0.07, 0.14, 0.035), P['amber'], 0.006)
+    for z in (0.34, 0.62):
+        box('Horizontal plasma laser bar', (0, 0.01, z), (0.43, 0.026, 0.022),
+            P['cyan'], 0.004)
+        box('Laser bar graphite housing', (0, 0.035, z), (0.45, 0.025, 0.04),
+            P['dark'], 0.005)
     for obj in bpy.context.scene.objects:
         obj.location.y += 0.025
 
 
 def build_pressure_plate():
-    # Recessed octagonal floor plate with a raised rim and four corner latches.
-    cyl('Pressure plate foundation', (0, 0, 0.025), 0.48, 0.05, P['dark'], vertices=8, bevel=0.008)
-    cyl('Recessed ceramic panel', (0, 0, 0.058), 0.39, 0.025, P['light'], vertices=8, bevel=0.006)
-    ring('Beveled titanium rim', (0, 0, 0.075), 0.48, 0.39, 0.05, P['metal'])
+    # Low-profile armored pad with stepped traction and four hydraulic guides.
+    cyl('Pressure plate foundation', (0, 0, 0.022), 0.48, 0.044,
+        P['dark'], vertices=8, bevel=0.010)
+    ring('Heavy beveled outer bezel', (0, 0, 0.060), 0.48, 0.365, 0.072,
+         P['metal'], sides=8)
+    cyl('Recessed lower tread plate', (0, 0, 0.048), 0.375, 0.026,
+        P['dark'], vertices=8, bevel=0.006)
+    cyl('Raised ceramic tread insert', (0, 0, 0.067), 0.305, 0.020,
+        P['light'], vertices=8, bevel=0.005)
     for i in range(4):
         a = i * TAU / 4 + math.pi / 4
-        box('Corner latch', (0.325 * math.cos(a), 0.325 * math.sin(a), 0.10),
-            (0.14, 0.075, 0.045), P['metal'], 0.01, rot=(0, 0, a))
-        box('Glowing corner latch', (0.325 * math.cos(a), 0.325 * math.sin(a), 0.127),
-            (0.085, 0.025, 0.012), P['cyan'], 0.003, rot=(0, 0, a))
+        x, y = 0.35 * math.cos(a), 0.35 * math.sin(a)
+        cyl('Corner hydraulic guide pin', (x, y, 0.080), 0.042, 0.10,
+            P['dark'], vertices=16, bevel=0.007)
+        cyl('Hydraulic guide collar', (x, y, 0.126), 0.030, 0.018,
+            P['metal'], vertices=16, bevel=0.004)
+    torus('Glowing IonCyan sensor ring', (0, 0, 0.091), 0.325, 0.012, P['cyan'])
+    torus('Amber outer sensor trace', (0, 0, 0.099), 0.355, 0.007, P['amber'])
+    for y in (0.07, -0.055, -0.18):
+        for s in (-1, 1):
+            box('Directional sensor chevron', (s * 0.040, y + 0.018, 0.083),
+                (0.095, 0.016, 0.009), P['amber'] if y < 0 else P['cyan'],
+                0.002, rot=(0, 0, s * -0.55))
+    for i in range(4):
+        a = i * TAU / 4
+        x, y = 0.425 * math.cos(a), 0.425 * math.sin(a)
+        cyl('Perimeter conduit fitting', (x, y, 0.083), 0.029, 0.070,
+            P['metal'], vertices=12, rot=(0, 0, a), bevel=0.004)
+        cyl('Conduit glowing seal', (x, y, 0.121), 0.016, 0.008,
+            P['cyan'], vertices=12, bevel=0.002)
 
 
 def build_hazard_trap():
-    # Circular iris trap with four heavy spikes around a thermal vent.
-    cyl('Trap circular housing', (0, 0, 0.045), 0.48, 0.09, P['dark'], vertices=48, bevel=0.015)
-    torus('Trap titanium rim', (0, 0, 0.095), 0.41, 0.055, P['metal'])
+    # Hexagonal thermal trap with four inward-leaning plasma claws.
+    cyl('Beveled hexagonal base', (0, 0, 0.035), 0.48, 0.07,
+        P['dark'], vertices=6, bevel=0.014)
+    ring('Titanium hexagonal base ring', (0, 0, 0.080), 0.47, 0.31, 0.050,
+         P['metal'], sides=6)
+    ring('Recessed thermal core seat', (0, 0, 0.100), 0.25, 0.14, 0.035,
+         P['dark'], sides=32)
     for i in range(4):
         a = i * TAU / 4
-        verts = [(0.09, -0.075, 0.10), (0.41, -0.12, 0.095),
-                 (0.41, 0.12, 0.095), (0.09, 0.075, 0.10), (0.12, 0, 0.24)]
-        faces = [(0, 1, 2, 3), (0, 4, 1), (1, 4, 2), (2, 4, 3), (3, 4, 0)]
-        blade = mesh_obj('Iris spike blade', verts, faces, P['metal'], 0.008)
-        blade.rotation_euler.z = a
-    cyl('Central ThermalCoral vent', (0, 0, 0.12), 0.105, 0.07, P['coral'], vertices=32)
-    torus('Vent safety ring', (0, 0, 0.16), 0.12, 0.018, P['dark'])
+        verts = [(0.11, -0.070, 0.105), (0.42, -0.125, 0.095),
+                 (0.42, 0.125, 0.095), (0.11, 0.070, 0.105),
+                 (0.105, -0.040, 0.255), (0.105, 0.040, 0.255)]
+        faces = [(0, 1, 2, 3), (4, 5, 2, 1), (0, 4, 1),
+                 (3, 2, 5), (0, 3, 5, 4)]
+        jaw = mesh_obj('Angled metallic emitter jaw', verts, faces, P['metal'], 0.008)
+        jaw.rotation_euler.z = a
+        tip = (0.12 * math.cos(a), 0.12 * math.sin(a), 0.257)
+        sphere('Jaw IonCyan emitter tip', tip, (0.025, 0.025, 0.018), P['cyan'])
+    torus('Recessed magma core torus', (0, 0, 0.120), 0.135, 0.026, P['coral'])
+    torus('Core containment rim', (0, 0, 0.130), 0.175, 0.018, P['dark'])
+    cyl('Central thermal lens', (0, 0, 0.118), 0.095, 0.045,
+        P['coral'], vertices=32, bevel=0.008)
+    cyl('Central amber lens pupil', (0, 0, 0.143), 0.042, 0.010,
+        P['amber'], vertices=24, bevel=0.003)
+    for i in range(4):
+        a = i * TAU / 4 + math.pi / 4
+        box('Corner amber hazard pip', (0.385 * math.cos(a), 0.385 * math.sin(a), 0.112),
+            (0.065, 0.035, 0.018), P['amber'], 0.004, rot=(0, 0, a))
 
 
 def build_holo_arrow():

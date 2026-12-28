@@ -73,7 +73,7 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 
 ---
 
-## Phase 5: Solar, Architectural, Dynamic Lighting & Role Animation Polish (Milestones 12–41, Completed)
+## Phase 5: Solar, Architectural, Dynamic Lighting & Role Animation Polish (Milestones 12–44, Completed)
 
 - Milestones 12–20 add solar terminator lighting modes, architectural hero GLBs and biome landmarks, multi-objective FAST/SAFE/THRIFTY AI with early exits and an underground Digger/Climber solver, linear-Z contact shadows with metallic raytracing, a tilted 3D Cassini ring system with nebula and moon, ocean bathymetry with holographic cutaway views, and seven role-specific procedural bot poses.
 - Milestones 21–22 add volumetric self-shadowed orbital clouds, sedimentary cliff strata with micro-bevel highlights, and live `AutoSolver::replan_from_sim` adaptation when toggling Auto-Solve after player terrain edits.
@@ -98,3 +98,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 41 fixes repeated Builder/Basher multi-job execution by tracking issued terrain jobs per tile and reapplying skills for existing bots, eliminating Planet 6 Seed 0 casualties and achieving 100.00% zero-casualty survival across `--bench 20 5`.
 - Milestone 42 adds Keplerian differential planetary-ring rotation, soft umbra/penumbra shadows with bounded sunlit ice-crystal glints, and interactive `[H]` photo mode that hides all HUD panels while preserving the full-screen 3D view.
 - Milestone 43 adds one-step binary refinement for terrain reflection hits and bounded daylight sky, solar glint, and analytic planetary-ring reflections with soft planetary shadows.
+- Milestone 44 upgrades the Energy Gate, Pressure Plate, Hazard Trap, Builder Hauler, and Miner hero GLBs with machined armor, hydraulic/induction hardware, low-profile warning lights, and role-specific construction/excavation silhouettes; the regenerated 20-model library totals 182,821 vertices / 308,468 triangles.
