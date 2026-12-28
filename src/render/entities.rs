@@ -363,6 +363,29 @@ fn gate_open_halo(world: &World, tile: TileCoord, tick: u32, frame_alpha: f32) -
     }).collect()
 }
 
+fn gate_closed_curtain(world: &World, tile: TileCoord, tick: u32, frame_alpha: f32) -> Vec<EInst> {
+    let time = tick as f32 + frame_alpha;
+    (0..3).map(|segment| {
+        let shimmer = 0.5 + 0.5 * (time * 4.0 + segment as f32 * 0.8).sin();
+        let color = if segment % 2 == 0 { [0.12, 0.90, 1.0] } else { [1.0, 0.34, 0.22] };
+        let barrier = frame(world, tile, (1, 0), 0.35 + segment as f32 * 0.42, 1.0)
+            * Mat4::from_scale(Vec3::new(0.65, 0.020 + shimmer * 0.010, 0.065));
+        cube(barrier, color, 2.4 + shimmer * 1.2)
+    }).collect()
+}
+
+fn trap_active_flare(world: &World, tile: TileCoord, frame_alpha: f32) -> Vec<EInst> {
+    let pulse = 0.5 + 0.5 * (frame_alpha.clamp(0.0, 1.0) * std::f32::consts::PI).sin();
+    vec![
+        cube(frame(world, tile, (1, 0), 0.34, 1.0)
+            * Mat4::from_scale(Vec3::new(0.13 + pulse * 0.02, 0.055 + pulse * 0.015, 0.13)),
+            [1.0, 0.24, 0.08], 3.2 + pulse * 1.4),
+        cube(frame(world, tile, (1, 0), 0.39, 1.0)
+            * Mat4::from_scale(Vec3::splat(0.065 + pulse * 0.015)),
+            [1.0, 0.68, 0.12], 4.0 + pulse * 1.6),
+    ]
+}
+
 fn pressure_plate_state_ring(world: &World, tile: TileCoord, open: bool, tick: u32, frame_alpha: f32) -> Vec<EInst> {
     let time = tick as f32 + frame_alpha;
     let pulse = 0.5 + 0.5 * (time * 2.5).sin();
@@ -711,10 +734,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
         };
         out.model_glow(id, frame(world, *tile, (1, 0), 0.0, scale), tint, glow);
         if state == TrapState::Active {
-            for plume in 0..4 {
-                let matrix = frame(world, *tile, (1, 0), 0.25 + plume as f32 * 0.24, 0.14);
-                out.cubes.push(cube(matrix, tint, 3.0));
-            }
+            out.cubes.extend(trap_active_flare(world, *tile, frame_alpha));
         }
     }
     for gate in &sim.level.gates {
@@ -736,10 +756,8 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
                 }
             } else {
                 out.model_glow(ModelId::EnergyGate, frame(world, gate.barrier, (1, 0), 0.05, 0.8), [1.0, 0.12, 0.16], 2.5);
-                for segment in 0..3 {
-                    let barrier = frame(world, gate.barrier, (1, 0), 0.35 + segment as f32 * 0.42, 1.0)
-                        * Mat4::from_scale(Vec3::new(0.65, 0.025, 0.065));
-                    out.cubes.push(cube(barrier, [1.0, 0.15, 0.2], 3.0));
+                if revealed(gate.barrier) {
+                    out.cubes.extend(gate_closed_curtain(world, gate.barrier, sim.tick, frame_alpha));
                 }
             }
         }
@@ -1284,5 +1302,55 @@ mod tests {
         sim.level.gates[0].open = false;
         assert!(build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y)
             .cubes.iter().all(|p| p.color[..3] != [0.1, 1.0, 0.45]));
+    }
+
+    #[test]
+    fn closed_gate_curtains_and_active_trap_flares_respect_state_and_reveal() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        sim.bots.clear();
+        sim.level.revealed.clear();
+        let plate = TileCoord::new(Face::PosY, 21, 20);
+        let barrier = TileCoord::new(Face::PosY, 22, 20);
+        let trap_tile = TileCoord::new(Face::PosY, 23, 20);
+        sim.level.gates.push(Gate { plate, barrier, open: false });
+        sim.level.traps.insert(trap_tile, Trap { hazard: Hazard::Spike, period: 4, active_ticks: 1, offset: 0 });
+
+        let curtain_colors = [[0.12, 0.90, 1.0], [1.0, 0.34, 0.22]];
+        let flare_colors = [[1.0, 0.24, 0.08], [1.0, 0.68, 0.12]];
+        let counts = |scene: &SceneInstances, colors: &[[f32; 3]]| {
+            colors.iter().map(|color| scene.cubes.iter().filter(|p| p.color[..3] == *color).count()).collect::<Vec<_>>()
+        };
+
+        sim.level.world.cutaway_mode = crate::voxel::CutawayMode::CoreXRay;
+        let hidden = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert_eq!(counts(&hidden, &curtain_colors), [0, 0]);
+        assert_eq!(counts(&hidden, &flare_colors), [0, 0]);
+
+        sim.level.revealed.extend([barrier, trap_tile]);
+        sim.level.world.cutaway_mode = crate::voxel::CutawayMode::Off;
+        let visible = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert_eq!(counts(&visible, &curtain_colors), [2, 1]);
+        assert_eq!(counts(&visible, &flare_colors), [1, 1]);
+        let curtain = gate_closed_curtain(&sim.level.world, barrier, 0, 0.25);
+        assert!(curtain.iter().zip(gate_closed_curtain(&sim.level.world, barrier, 1, 0.25))
+            .any(|(a, b)| a.color[3] != b.color[3]));
+        let flare = trap_active_flare(&sim.level.world, trap_tile, 0.0);
+        assert!(flare.iter().zip(trap_active_flare(&sim.level.world, trap_tile, 0.5))
+            .any(|(a, b)| a.color[3] != b.color[3]));
+        let center = frame(&sim.level.world, trap_tile, (1, 0), 0.0, 1.0).w_axis.truncate();
+        assert!(flare.iter().all(|p| p.model.w_axis.truncate().distance(center) < 0.75));
+
+        sim.level.gates[0].open = true;
+        let open = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert_eq!(counts(&open, &curtain_colors), [0, 0]);
+        sim.level.gates[0].open = false;
+
+        sim.tick = 1;
+        let dormant = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert_eq!(counts(&dormant, &flare_colors), [0, 0]);
+        sim.tick = 0;
+        sim.level.revealed.remove(&trap_tile);
+        let hidden_trap = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert_eq!(counts(&hidden_trap, &flare_colors), [0, 0]);
     }
 }
