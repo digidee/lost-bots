@@ -20,6 +20,27 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
+fn cli_help_text() -> &'static str {
+    r#"Usage: lost-bots [OPTIONS]
+
+Options:
+  --bench [PLANETS] [SEEDS]  Run the headless optimal-AI benchmark
+  --planet <N>               Select planet
+  --seed <N>                 Select seed
+  --speed <0.1|1|10>         Set simulation speed
+  -h, --help                 Show this help
+
+Environment:
+  LOST_BOTS_SUPERSAMPLE=1|2  Initial render supersampling scale
+  LOST_BOTS_QA_DIR=<dir>     Headless 14-view PNG QA dump directory
+  LOST_BOTS_RAY_TRACING=0|1  Disable or enable ray tracing
+
+Controls:
+  [F1] Controls  [O] Auto-Solve  [G] Globe
+  [K] Auto-Orbit  [H] Photo Mode  [F12] PNG Shot
+"#
+}
+
 struct Config {
     planet: u32,
     seed: u64,
@@ -35,10 +56,6 @@ impl Config {
                 "--planet" => config.planet = args.next().and_then(|v| v.parse().ok()).unwrap_or(config.planet),
                 "--seed" => config.seed = args.next().and_then(|v| v.parse().ok()).unwrap_or(config.seed),
                 "--speed" => config.speed = args.next().and_then(|v| v.parse().ok()).unwrap_or(config.speed),
-                "--help" | "-h" => {
-                    println!("Usage: lost-bots [--planet N] [--seed N] [--speed 0.1|1|10]");
-                    std::process::exit(0);
-                }
                 _ => eprintln!("[cli] ignoring unknown argument {arg}"),
             }
         }
@@ -303,7 +320,15 @@ impl State {
             KeyCode::KeyN | KeyCode::BracketRight => self.action(HudAction::NextPlanet),
             KeyCode::BracketLeft => self.action(HudAction::PrevPlanet),
             KeyCode::Tab => {
-                if let Some(bot) = self.sim.bots.iter().find(|b| b.id > self.selected && b.alive()).or_else(|| self.sim.bots.iter().find(|b| b.alive())) { self.selected = bot.id; }
+                if let Some(bot) = self.sim.bots.iter().find(|b| b.id > self.selected && b.alive()).or_else(|| self.sim.bots.iter().find(|b| b.alive()))
+                    && bot.id != self.selected
+                {
+                    self.selected = bot.id;
+                    self.sound(Sfx::AutoToggle);
+                    if !self.free_camera {
+                        self.camera.glide_to_dir(bot.tile.normal());
+                    }
+                }
             }
             KeyCode::Minus | KeyCode::NumpadSubtract => self.config.speed = 1.0,
             KeyCode::Equal | KeyCode::NumpadAdd => self.config.speed = 10.0,
@@ -575,6 +600,10 @@ impl ApplicationHandler for App {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        print!("{}", cli_help_text());
+        return Ok(());
+    }
     if let Some(index) = args.iter().position(|arg| arg == "--bench") {
         let planets = args.get(index + 1).and_then(|value| value.parse().ok()).unwrap_or(10);
         let seeds = args.get(index + 2).and_then(|value| value.parse().ok()).unwrap_or(1);
@@ -587,6 +616,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     event_loop.set_control_flow(ControlFlow::Poll);
     event_loop.run_app(&mut App { config, state: None })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::cli_help_text;
+
+    #[test]
+    fn help_is_nonempty_ascii_and_documents_core_options() {
+        let help = cli_help_text();
+        assert!(!help.is_empty());
+        assert!(help.is_ascii());
+        assert!(help.contains("--bench"));
+        assert!(help.contains("LOST_BOTS_SUPERSAMPLE"));
+    }
 }
 
 #[cfg(test)]
