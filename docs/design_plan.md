@@ -73,7 +73,7 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 
 ---
 
-## Phase 5: Solar, Architectural, Dynamic Lighting & Role Animation Polish (Milestones 12–38, Completed)
+## Phase 5: Solar, Architectural, Dynamic Lighting & Role Animation Polish (Milestones 12–39, Completed)
 
 - Milestones 12–20 add solar terminator lighting modes, architectural hero GLBs and biome landmarks, multi-objective FAST/SAFE/THRIFTY AI with early exits and an underground Digger/Climber solver, linear-Z contact shadows with metallic raytracing, a tilted 3D Cassini ring system with nebula and moon, ocean bathymetry with holographic cutaway views, and seven role-specific procedural bot poses.
 - Milestones 21–22 add volumetric self-shadowed orbital clouds, sedimentary cliff strata with micro-bevel highlights, and live `AutoSolver::replan_from_sim` adaptation when toggling Auto-Solve after player terrain edits.
@@ -93,3 +93,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 36 packs 16 priority-ordered real-time lights for revealed props and night/underground bots into voxel and entity shaders, with soft HDR falloff and colored water reflections.
 - Milestone 37 adds subtle energy-normalized horizontal anamorphic bloom streaks for cinematic emissive highlights, verified by the 100th unit test.
 - Milestone 38 completes the upgraded 20/20 hero Blender `.glb` library: the Tidal Beacon gains an armored lattice tower, telemetry collars, and lantern, while the Geothermal Harvester adds a hex basalt foundation, ribbed heat sinks, slotted magma core, and curved exhaust manifolds; all 20 assets pass grounding and standalone GLB validation.
+- Milestone 39 adds the live `[M]` SFX ON/OFF toggle in the bottom helper bar, with mid-chime voice clearing and silent muted playback gating covered by a device-free unit test.

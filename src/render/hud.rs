@@ -10,6 +10,7 @@ pub enum HudAction {
     Skill(SkillKind),
     Scanner,
     Cutaway,
+    ToggleMute,
     CycleSunMode,
     ToggleRayTracing,
     Redirect(Redirect),
@@ -28,6 +29,7 @@ pub struct Hud {
     pub selected_id: u64,
     pub speed: f32,
     pub cutaway: &'static str,
+    pub muted: bool,
     pub sun_mode: SunMode,
     pub ray_tracing: bool,
     pub planet: u32,
@@ -41,7 +43,7 @@ pub struct Hud {
 
 impl Default for Hud {
     fn default() -> Self {
-        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, auto_status: String::new(), difficulty: "EASY" }
+        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, auto_status: String::new(), difficulty: "EASY" }
     }
 }
 
@@ -108,6 +110,7 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             }
             button(ui, "[P] Scanner Ping", HudAction::Scanner, &mut actions);
             button(ui, "[X] Cutaway", HudAction::Cutaway, &mut actions);
+            button(ui, format!("[M] SFX:{}", if hud.muted { "OFF" } else { "ON" }), HudAction::ToggleMute, &mut actions);
         });
         ui.horizontal_wrapped(|ui| {
             for (label, redirect) in [("Left", Redirect::Left), ("Right", Redirect::Right), ("Rev", Redirect::Reverse)] {

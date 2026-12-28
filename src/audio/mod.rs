@@ -1,5 +1,6 @@
 //! Small procedural CPAL voice bank; no samples or external audio files.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -32,8 +33,9 @@ struct Voice {
 }
 
 pub struct Audio {
-    _stream: cpal::Stream,
+    _stream: Option<cpal::Stream>,
     voices: Arc<Mutex<Vec<Voice>>>,
+    muted: Arc<AtomicBool>,
 }
 
 fn envelope(t: f32) -> f32 {
@@ -136,10 +138,19 @@ impl Audio {
         let config = device.default_output_config().ok()?.into();
         let voices = Arc::new(Mutex::new(Vec::<Voice>::new()));
         let target = Arc::clone(&voices);
+        let muted = Arc::new(AtomicBool::new(false));
+        let muted_target = Arc::clone(&muted);
         let stream = device
             .build_output_stream(
                 config,
                 move |data: &mut [f32], _| {
+                    if muted_target.load(Ordering::Relaxed) {
+                        data.fill(0.0);
+                        if let Ok(mut voices) = target.lock() {
+                            voices.clear();
+                        }
+                        return;
+                    }
                     let mut voices = match target.lock() {
                         Ok(voices) => voices,
                         Err(_) => return,
@@ -163,12 +174,38 @@ impl Audio {
             .ok()?;
         stream.play().ok()?;
         Some(Self {
-            _stream: stream,
+            _stream: Some(stream),
             voices,
+            muted,
         })
     }
 
+    #[cfg(test)]
+    fn new_for_test() -> Self {
+        Self {
+            _stream: None,
+            voices: Arc::new(Mutex::new(Vec::new())),
+            muted: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.muted.load(Ordering::Relaxed)
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Ordering::Relaxed);
+        if muted
+            && let Ok(mut voices) = self.voices.lock()
+        {
+            voices.clear();
+        }
+    }
+
     pub fn play(&self, sound: Sfx) {
+        if self.is_muted() {
+            return;
+        }
         let Ok(mut voices) = self.voices.lock() else {
             return;
         };
@@ -216,6 +253,25 @@ mod tests {
             assert_eq!(samples.first(), Some(&0.0), "{sound:?} attack");
             assert_eq!(samples.last(), Some(&0.0), "{sound:?} release");
         }
+    }
+
+    #[test]
+    fn mute_toggles_and_gates_voices_without_an_audio_device() {
+        let audio = Audio::new_for_test();
+        assert!(!audio.is_muted());
+        audio.play(Sfx::Deploy);
+        assert_eq!(audio.voices.lock().unwrap().len(), 1);
+
+        audio.set_muted(true);
+        assert!(audio.is_muted());
+        assert!(audio.voices.lock().unwrap().is_empty());
+        audio.play(Sfx::Win);
+        assert!(audio.voices.lock().unwrap().is_empty());
+
+        audio.set_muted(false);
+        assert!(!audio.is_muted());
+        audio.play(Sfx::AutoToggle);
+        assert_eq!(audio.voices.lock().unwrap().len(), 1);
     }
 
     #[test]

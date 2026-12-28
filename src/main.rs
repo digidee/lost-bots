@@ -157,6 +157,15 @@ impl State {
                 }
             }
             HudAction::Cutaway => self.sim.level.world.cutaway_mode = self.sim.level.world.cutaway_mode.next(),
+            HudAction::ToggleMute => {
+                self.hud.muted = !self.hud.muted;
+                if let Some(audio) = &self.audio {
+                    audio.set_muted(self.hud.muted);
+                }
+                if !self.hud.muted {
+                    self.sound(Sfx::AutoToggle);
+                }
+            }
             HudAction::CycleSunMode => {
                 self.renderer.sun_mode = match self.renderer.sun_mode {
                     render::SunMode::Day => render::SunMode::Sunset,
@@ -233,6 +242,7 @@ impl State {
                 self.camera.glide_to_dir(self.sim.level.ship_tile.normal());
             }
             KeyCode::KeyX => self.action(HudAction::Cutaway),
+            KeyCode::KeyM => self.action(HudAction::ToggleMute),
             KeyCode::KeyR => self.action(HudAction::Retry),
             KeyCode::KeyN => self.action(HudAction::NextPlanet),
             KeyCode::Tab => {
