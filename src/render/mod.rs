@@ -1069,6 +1069,8 @@ mod tests {
         assert!(shader.contains("vec3<f32>(0.16, 0.78, 0.96) * frontier * (0.14 + 0.08 * sin(g.params.z * 2.4 + swirl * 6.0))"));
         assert!(shader.contains("if (g.curve.x < 0.5)"));
         assert!(shader.contains("g.curve.x > 2.5"));
+        assert!(shader.contains("let moss_lip"));
+        assert!(shader.contains("let terracotta"));
     }
 
     #[test]

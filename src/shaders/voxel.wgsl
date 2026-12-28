@@ -531,11 +531,22 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     }
 
     // M21: radial sedimentary layers and a restrained sunlit bevel on cliffs.
-    if g.params.w < 0.5 && abs(dot(n, up)) < 0.55 {
+    if g.params.w < 0.5 && abs(dot(n, up)) < 0.55 && surface_revealed > 0.5 {
         let r = length(i.wpos);
         let strata = sin(r * 14.0 + vnoise3(i.wpos * 0.45) * 2.5);
         albedo = albedo * (1.0 + strata * 0.08);
         micro_bevel = select(0.0, 1.0, fract(r / 0.85) > 0.88);
+        // M85: revealed cliff lips and strata stay out of fog and cutaways.
+        if g.model_offset.w < 0.5 {
+            let layer_frac = fract(r / STEP_R);
+            let moss_lip = smoothstep(0.76, 0.94, layer_frac) * smoothstep(5.5, 6.5, (r - BASE_R) / STEP_R);
+            albedo = mix(albedo, vec3<f32>(0.14, 0.34, 0.12), moss_lip * (0.28 + 0.22 * vnoise3(i.wpos * 2.4)));
+        } else if g.model_offset.w > 3.5 {
+            let band = 0.5 + 0.5 * sin(r * 5.2 + vnoise3(i.wpos * 0.5) * 1.4);
+            let terracotta = vec3<f32>(0.68, 0.32, 0.18);
+            let ochre = vec3<f32>(0.76, 0.62, 0.42);
+            albedo = mix(albedo, mix(terracotta, ochre, band), 0.26);
+        }
     }
 
     if g.params.w < 0.5 {
