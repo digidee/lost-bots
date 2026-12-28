@@ -230,6 +230,10 @@ impl State {
                 self.hud.show_route = !self.hud.show_route;
                 self.sound(Sfx::AutoToggle);
             }
+            HudAction::ToggleHelp => {
+                self.hud.show_help = !self.hud.show_help;
+                self.sound(Sfx::AutoToggle);
+            }
         }
     }
 
@@ -237,6 +241,11 @@ impl State {
 
     fn key(&mut self, key: KeyCode) {
         match key {
+            KeyCode::F1 => self.action(HudAction::ToggleHelp),
+            KeyCode::Escape if self.hud.show_help => {
+                self.hud.show_help = false;
+                self.sound(Sfx::AutoToggle);
+            }
             KeyCode::Digit1 | KeyCode::Digit2 | KeyCode::Digit3 | KeyCode::Digit4 | KeyCode::Digit5 | KeyCode::Digit6 | KeyCode::Digit7 | KeyCode::Digit8 => {
                 let index = (key as u8 - KeyCode::Digit1 as u8) as usize;
                 if let Some(skill) = SkillKind::ALL.get(index) { self.action(HudAction::Skill(*skill)); }

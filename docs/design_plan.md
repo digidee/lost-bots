@@ -140,3 +140,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 83 adds distinct tactile procedural skill signatures: metallic Build weld arc, noisy Bash rock fracture, twin-harmonic Block shield, dual-clack Climb grapple, and airy Float gyro rotor, with every skill cue mapped and pairwise waveform coverage.
 - Milestone 84 caches supersampling state and adds a live `[U]` `2x`/`1x` toggle with ASCII confirmation and temporal-history reset unit coverage.
 - Milestone 85 adds fog-safe Terran mossy cliff overhang lips and Arid red-rock sedimentary banding to revealed vertical cliff faces, with shader unit coverage.
+- Milestone 86 adds an interactive strictly-ASCII `[F1]` controls and feature help overlay with centered close button, `[Esc]` dismissal, and bottom-bar hinting, with render unit coverage.

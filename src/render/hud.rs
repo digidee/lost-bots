@@ -21,6 +21,7 @@ pub enum HudAction {
     Retry,
     ToggleAutoSolve,
     ToggleRoutePreview,
+    ToggleHelp,
 }
 
 pub struct Hud {
@@ -39,6 +40,7 @@ pub struct Hud {
     pub best_stars: u8,
     pub auto_solve: bool,
     pub show_route: bool,
+    pub show_help: bool,
     pub auto_status: String,
     pub difficulty: &'static str,
     pub fps: f32,
@@ -46,7 +48,7 @@ pub struct Hud {
 
 impl Default for Hud {
     fn default() -> Self {
-        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, hidden: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, auto_status: String::new(), difficulty: "EASY", fps: 0.0 }
+        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, hidden: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, show_help: false, auto_status: String::new(), difficulty: "EASY", fps: 0.0 }
     }
 }
 
@@ -81,6 +83,21 @@ fn fps_text(fps: f32) -> String {
 
 fn button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, action: HudAction, actions: &mut Vec<HudAction>) {
     if ui.button(text).clicked() { actions.push(action); }
+}
+
+fn help_lines() -> &'static [&'static str] {
+    &[
+        "1-8: Select/Assign Skill (Blocker..Miner)",
+        "O: Auto-Solve (FAST/SAFE/THRIFTY/MINIMAL)",
+        "T: Toggle AI Route & Skill Beacons",
+        "L: Solar Mode (Day / Dusk / Orbit)",
+        "Y: Raytracing ON/OFF | U: Supersample 2x/1x",
+        "X: Cutaway / Core X-Ray | P: Scanner Ping",
+        "G: Globe/Surface Glide | K: Auto-Orbit Turntable",
+        "H: Hide/Show HUD (Photo Mode) | F12: Save PNG",
+        "M: Mute SFX | [ / ]: Prev/Next Planet | R: Retry",
+        "F/C/V: Pod/Bot/Ship | TAB: Next Bot | Space: Pause",
+    ]
 }
 
 pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
@@ -139,7 +156,7 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
         });
         if !hud.scanner_text.is_empty() { ui.label(&hud.scanner_text); }
         if hud.auto_solve && !hud.auto_status.is_empty() { ui.label(&hud.auto_status); }
-        ui.label("LMB drag orbit / click bot  TAB next  F pod  C bot  V ship  G globe  K orbit  F12 shot  WASD pan  wheel zoom");
+        ui.label("LMB drag orbit / click bot  TAB next  F pod  C bot  V ship  G globe  K orbit  F12 shot  WASD pan  wheel zoom  F1 help");
     });
     if sim.status != GameStatus::Running {
         let (title, color) = if sim.status == GameStatus::Won { ("PLANET CLEARED", egui::Color32::GREEN) } else { ("MISSION FAILED", egui::Color32::RED) };
@@ -168,6 +185,20 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
                 });
             });
     }
+    if hud.show_help && !hud.hidden {
+        egui::Window::new("CONTROLS [F1]")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ui.ctx(), |ui| {
+                for line in help_lines() {
+                    ui.label(*line);
+                }
+                if ui.button("[Close]").clicked() {
+                    actions.push(HudAction::ToggleHelp);
+                }
+            });
+    }
     actions
 }
 
@@ -178,6 +209,22 @@ mod tests {
     #[test]
     fn auto_solve_is_enabled_by_default() {
         assert!(Hud::default().auto_solve);
+    }
+
+    #[test]
+    fn help_overlay_is_strictly_ascii_and_renders() {
+        assert!(!Hud::default().show_help);
+        assert!(help_lines().iter().all(|line| !line.is_empty() && line.is_ascii()));
+
+        let mut hud = Hud { show_help: true, ..Hud::default() };
+        let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = draw(ui, &sim, &mut hud);
+            });
+        });
+        assert!(include_str!("hud.rs").is_ascii());
     }
 
     #[test]
