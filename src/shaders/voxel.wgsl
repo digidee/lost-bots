@@ -386,17 +386,33 @@ fn voxel_sky_ao(wpos : vec3<f32>, up : vec3<f32>) -> f32 {
 
 fn apply_mist(col: vec3<f32>, wpos: vec3<f32>, vis: f32, sun_elev: f32, emissive: f32) -> vec3<f32> {
     let fog = 1.0 - smoothstep(0.0, 1.0, vis);
-    if (fog <= 0.001) {
+    if (fog <= 0.001 || g.curve.x > 2.5) {
         return col;
     }
     let p = normalize(wpos) * 14.0 + vec3<f32>(g.params.z * 0.18, -g.params.z * 0.11, g.params.z * 0.14);
     let swirl = 0.5 + 0.5 * sin(p.x * 1.7 + sin(p.y * 1.3 + p.z))
         * sin(p.y * 1.9 + sin(p.z * 1.1 - p.x)) * sin(p.z * 1.5 + p.x * 0.7);
     let cool = vec3<f32>(0.18, 0.25, 0.36) * (0.45 + 0.55 * max(sun_elev, 0.0));
+    let biome_tint = select(
+        select(select(vec3<f32>(0.06, 0.14, 0.18), vec3<f32>(0.10, 0.15, 0.22), g.model_offset.w > 1.5),
+            vec3<f32>(0.11, 0.065, 0.055), g.model_offset.w > 2.5),
+        vec3<f32>(0.16, 0.12, 0.07), g.model_offset.w > 3.5);
+    let daylight = smoothstep(-0.16, 0.16, sun_elev);
+    let tinted = mix(cool, biome_tint * (0.45 + 0.55 * max(sun_elev, 0.0)), daylight);
+    var biome_cool = cool;
+    if (g.model_offset.w >= 0.5) {
+        biome_cool = tinted;
+    }
     let ember = vec3<f32>(0.48, 0.12, 0.025) * (0.65 + 0.35 * max(sun_elev, 0.0));
-    let mist = select(cool, ember, emissive > 0.25) * (0.90 + 0.20 * swirl);
+    let mist = select(biome_cool, ember, emissive > 0.25) * (0.90 + 0.20 * swirl);
     let fog_amount = fog * 0.60 * (1.0 - 0.55 * clamp(emissive, 0.0, 1.0));
-    return mix(col, mist, fog_amount) + col * emissive * fog * 0.30;
+    var misted = mix(col, mist, fog_amount) + col * emissive * fog * 0.30;
+    // M51: a delicate orbital scan traces only the explored frontier.
+    let frontier = smoothstep(0.08, 0.45, vis) * (1.0 - smoothstep(0.55, 0.92, vis));
+    if (g.curve.x < 0.5) {
+        misted = misted + vec3<f32>(0.16, 0.78, 0.96) * frontier * (0.14 + 0.08 * sin(g.params.z * 2.4 + swirl * 6.0));
+    }
+    return misted;
 }
 
 fn ggx_specular(n: vec3<f32>, view_dir: vec3<f32>, sun: vec3<f32>, roughness: f32, f0: f32) -> vec3<f32> {

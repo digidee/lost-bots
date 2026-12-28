@@ -601,6 +601,23 @@ mod tests {
     }
 
     #[test]
+    fn voxel_shader_has_biome_mist_and_survey_frontier() {
+        let shader = include_str!("../shaders/voxel.wgsl");
+        for tint in [
+            "vec3<f32>(0.06, 0.14, 0.18)",
+            "vec3<f32>(0.10, 0.15, 0.22)",
+            "vec3<f32>(0.11, 0.065, 0.055)",
+            "vec3<f32>(0.16, 0.12, 0.07)",
+        ] {
+            assert!(shader.contains(tint));
+        }
+        assert!(shader.contains("let frontier = smoothstep(0.08, 0.45, vis) * (1.0 - smoothstep(0.55, 0.92, vis));"));
+        assert!(shader.contains("vec3<f32>(0.16, 0.78, 0.96) * frontier * (0.14 + 0.08 * sin(g.params.z * 2.4 + swirl * 6.0))"));
+        assert!(shader.contains("if (g.curve.x < 0.5)"));
+        assert!(shader.contains("g.curve.x > 2.5"));
+    }
+
+    #[test]
     fn headless_frame_submits_with_solid_crust_and_xray_pipelines() {
         let gpu = Gpu::headless();
         let mut renderer = Renderer::new(&gpu);

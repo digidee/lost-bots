@@ -105,3 +105,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 48 synchronizes entity Cassini ring shadows with terrain, fixes spherical local-up metallic IBL reflections on every planet face, and adds bounded dynamic point-light GGX specular glints to bots, props, Drop Pod, and Starship.
 - Milestone 49 adds a crisp two-note Rescue chime, muted BotLost thud, and staggered four-note sci-fi major-9th Win fanfare, with oldest-first 16-voice capping and one cue per event type per render frame.
 - Milestone 50 adds bounded volumetric cloud Mie silver-lining and rose-amber terminator scatter, a double-layer day/night atmospheric corona, and average-skills telemetry to the ASCII benchmark summary.
+- Milestone 51 adds biome-tinted fog-of-war mist for all five planets and a subtle animated cyan orbital-survey shimmer along the revealed frontier, with clean CoreXRay cutaways.
