@@ -122,6 +122,7 @@ impl AutoSolver {
                 }).count();
                 if evaluation.0.status == crate::sim::GameStatus::Won
                     && casualties == 0
+                    && evaluation.1 <= 2
                     && evaluation.0.time_left_ticks() * 100 > level.time_limit_ticks * 75
                 {
                     let mut solver = Self::from_plan(route, actions, "FAST");
@@ -645,6 +646,7 @@ fn candidate_rank(
     bool,
     u8,
     Reverse<usize>,
+    bool,
     Reverse<u32>,
     Reverse<u32>,
 ) {
@@ -654,12 +656,14 @@ fn candidate_rank(
         .iter()
         .filter(|bot| matches!(bot.state, BotState::Splatted | BotState::LostToHazard))
         .count();
+    let comfortable_timeout = sim.time_left_ticks() * 100 >= sim.level.time_limit_ticks * 70;
     (
         sim.status == crate::sim::GameStatus::Won,
         sim.victory_stars(),
         Reverse(casualties),
-        Reverse(sim.tick),
+        comfortable_timeout,
         Reverse(*skills),
+        Reverse(sim.tick),
     )
 }
 
@@ -1454,6 +1458,41 @@ mod tests {
             solver.status(),
             casualties
         );
+    }
+
+    #[test]
+    fn thrifty_beats_fast_with_fewer_skills_and_zero_casualties() {
+        let level = crate::voxel::r#gen::generate_level(4, 1);
+        let start = (level.pod_tile, level.initial_direction, 0);
+        let (fast_route, fast_actions) = plan_with_weights(
+            &level,
+            start,
+            PolicyWeights {
+                step_cost: 10,
+                turn_cost: 4,
+                skill_cost: 24,
+                trap_cost: 18,
+                blocker_trap_cost: 60,
+            },
+        );
+        let fast = evaluate_candidate(&level, &fast_route.unwrap(), &fast_actions);
+        let thrifty_solver = AutoSolver::new(&level);
+        assert_eq!(thrifty_solver.policy_name, "THRIFTY");
+        let thrifty = evaluate_candidate(
+            &level,
+            thrifty_solver.route.as_deref().unwrap(),
+            &thrifty_solver.actions,
+        );
+
+        for evaluation in [&fast, &thrifty] {
+            assert_eq!(evaluation.0.status, crate::sim::GameStatus::Won);
+            assert!(evaluation.0.bots.iter().all(|bot| {
+                !matches!(bot.state, BotState::Splatted | BotState::LostToHazard)
+            }));
+            assert!(evaluation.0.time_left_ticks() * 100 >= level.time_limit_ticks * 70);
+        }
+        assert!(thrifty.1 < fast.1);
+        assert!(candidate_rank(&thrifty) > candidate_rank(&fast));
     }
 
     #[test]
