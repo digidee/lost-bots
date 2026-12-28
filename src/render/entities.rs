@@ -687,7 +687,8 @@ fn biome_landmark_candidates(sim: &GameSim) -> Vec<(TileCoord, ModelId, Mat4, [f
     let terran = world.theme == PlanetTheme::Terran;
     let volcanic = world.theme == PlanetTheme::VolcanicIron;
     let arid = world.theme == PlanetTheme::AetherDesert;
-    if !terran && !volcanic && !arid && world.theme != PlanetTheme::Archipelago && world.theme != PlanetTheme::FrozenAlpine {
+    let cryo = world.theme == PlanetTheme::FrozenAlpine;
+    if !terran && !volcanic && !arid && !cryo && world.theme != PlanetTheme::Archipelago {
         return Vec::new();
     }
     let (id, tint, glow) = if terran {
@@ -696,6 +697,8 @@ fn biome_landmark_candidates(sim: &GameSim) -> Vec<(TileCoord, ModelId, Mat4, [f
         (ModelId::GeothermalVent, [1.0, 0.35, 0.05], 1.2)
     } else if arid {
         (ModelId::SolarObelisk, [1.0, 0.78, 0.22], 0.9)
+    } else if cryo {
+        (ModelId::CryoPrism, [0.42, 0.88, 1.0], 0.95)
     } else {
         (ModelId::TidalBeacon, [0.1, 0.75, 1.0], 0.6)
     };
@@ -704,7 +707,7 @@ fn biome_landmark_candidates(sim: &GameSim) -> Vec<(TileCoord, ModelId, Mat4, [f
         let hash = tile.u.wrapping_mul(73_856_093)
             ^ tile.v.wrapping_mul(19_349_663)
             ^ (tile.face as u32).wrapping_mul(83_492_791);
-        let interval = if terran { 31 } else if arid { 29 } else { 37 };
+        let interval = if terran || cryo { 31 } else if arid { 29 } else { 37 };
         if !hash.is_multiple_of(interval)
             || tile == sim.level.ship_tile
             || pod == tile
@@ -724,13 +727,15 @@ fn biome_landmark_candidates(sim: &GameSim) -> Vec<(TileCoord, ModelId, Mat4, [f
             matches!(world.surface_block(tile), Block::Sand | Block::Stone)
         } else if volcanic {
             world.surface_block(tile) == Block::Obsidian
+        } else if cryo {
+            matches!(world.surface_block(tile), Block::Snow | Block::Ice | Block::Stone)
         } else {
             true
         };
         if !surface_valid {
             return false;
         }
-        terran || arid || [(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().any(|(du, dv)| {
+        terran || arid || cryo || [(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().any(|(du, dv)| {
             let adjacent = world.surface_block(step_tile(tile, du, dv));
             if volcanic { adjacent == Block::Lava }
             else { matches!(adjacent, Block::Water | Block::Ice) }
@@ -758,6 +763,7 @@ pub fn revealed_landmark_lights(sim: &GameSim) -> Vec<(Vec3, [f32; 4], f32)> {
             ModelId::GeothermalVent => (0.45, [1.0, 0.45, 0.12, 1.35], 7.5),
             ModelId::SolarObelisk => (1.05, [1.0, 0.76, 0.24, 1.30], 7.5),
             ModelId::AetherSpire => (1.08, [0.20, 0.95, 0.78, 1.25], 7.2),
+            ModelId::CryoPrism => (1.05, [0.44, 0.78, 1.0, 1.30], 7.4),
             _ => continue,
         };
         let position = tile.surface_pos(sim.level.world.height(tile)) + tile.normal() * lift;
@@ -810,6 +816,18 @@ fn biome_landmark_vfx(sim: &GameSim, time: f32) -> Vec<EInst> {
                         * Mat4::from_translation(Vec3::new(0.24, 0.45 + phase * 0.75, 0.0))
                         * Mat4::from_scale(Vec3::splat(0.034));
                     cube(matrix, [0.24, 0.98, 0.80], 2.9)
+                }));
+            }
+            ModelId::CryoPrism => {
+                out.extend((0..2).map(|shard| {
+                    let i = shard as f32;
+                    let angle = time * 0.95 * (1.0 - 2.0 * i);
+                    let y = 0.85 + 0.14 * (time * 1.4 + i * std::f32::consts::PI).sin();
+                    let matrix = base * Mat4::from_rotation_y(angle)
+                        * Mat4::from_translation(Vec3::new(0.25, y, 0.0))
+                        * Mat4::from_scale(Vec3::new(0.045, 0.10, 0.035));
+                    let color = if shard == 0 { [0.36, 0.96, 0.82] } else { [0.66, 0.44, 1.0] };
+                    cube(matrix, color, 3.1)
                 }));
             }
             _ => {}
@@ -1464,9 +1482,10 @@ mod tests {
 
     #[test]
     fn biome_landmarks_are_deterministic_bounded_and_non_gameplay() {
-        for (planet, expected) in [(2, ModelId::TidalBeacon), (3, ModelId::TidalBeacon), (4, ModelId::GeothermalVent)] {
+        for (planet, expected) in [(2, ModelId::TidalBeacon), (3, ModelId::CryoPrism), (4, ModelId::GeothermalVent)] {
             let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(planet, 1));
             let volcanic = sim.level.world.theme == PlanetTheme::VolcanicIron;
+            let cryo = sim.level.world.theme == PlanetTheme::FrozenAlpine;
             let mut all = Vec::new();
             for face in Face::ALL {
                 for u in 0..FACE_N {
@@ -1495,9 +1514,11 @@ mod tests {
                 let hash = tile.u.wrapping_mul(73_856_093)
                     ^ tile.v.wrapping_mul(19_349_663)
                     ^ (tile.face as u32).wrapping_mul(83_492_791);
-                if !hash.is_multiple_of(37) || world.is_water(tile) { return false; }
+                let interval = if cryo { 31 } else { 37 };
+                if !hash.is_multiple_of(interval) || world.is_water(tile) { return false; }
                 if volcanic && world.surface_block(tile) != Block::Obsidian { return false; }
-                [(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().any(|(du, dv)| {
+                if cryo && !matches!(world.surface_block(tile), Block::Snow | Block::Ice | Block::Stone) { return false; }
+                cryo || [(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().any(|(du, dv)| {
                     let block = world.surface_block(step_tile(tile, du, dv));
                     if volcanic { block == Block::Lava } else { matches!(block, Block::Water | Block::Ice) }
                 })
@@ -1535,9 +1556,69 @@ mod tests {
                 }).unwrap();
                 assert!(sim.level.revealed.contains(&tile));
                 assert!(!world.is_water(tile));
-                assert!(tint == [0.1, 0.75, 1.0] && glow == 0.6 || tint == [1.0, 0.35, 0.05] && glow == 1.2);
+                assert!(tint == [0.1, 0.75, 1.0] && glow == 0.6 || tint == [1.0, 0.35, 0.05] && glow == 1.2 || tint == [0.42, 0.88, 1.0] && glow == 0.95);
             }
         }
+    }
+
+    #[test]
+    fn cryo_glacial_prisms_emit_vfx_and_lights() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(3, 1));
+        assert_eq!(sim.level.world.theme, PlanetTheme::FrozenAlpine);
+        let mut all = Vec::new();
+        for face in Face::ALL {
+            for u in 0..FACE_N {
+                for v in 0..FACE_N {
+                    all.push(TileCoord::new(face, u, v));
+                }
+            }
+        }
+        sim.level.revealed = all.iter().copied().collect();
+        let landmarks = biome_landmark_candidates(&sim);
+        assert!(!landmarks.is_empty());
+        assert!(landmarks.iter().all(|(tile, id, _, tint, glow)| {
+            let hash = tile.u.wrapping_mul(73_856_093)
+                ^ tile.v.wrapping_mul(19_349_663)
+                ^ (tile.face as u32).wrapping_mul(83_492_791);
+            hash.is_multiple_of(31)
+                && matches!(sim.level.world.surface_block(*tile), Block::Snow | Block::Ice | Block::Stone)
+                && *id == ModelId::CryoPrism && *tint == [0.42, 0.88, 1.0] && *glow == 0.95
+        }));
+        assert!(landmarks.iter().any(|(tile, ..)| {
+            ![(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().any(|(du, dv)| {
+                matches!(sim.level.world.surface_block(step_tile(*tile, du, dv)), Block::Water | Block::Ice)
+            })
+        }), "expected at least one glacial plateau landmark without water or ice adjacency");
+
+        let lights = revealed_landmark_lights(&sim);
+        assert_eq!(lights.len(), landmarks.len());
+        for ((tile, _, _, _, _), (position, color, radius)) in landmarks.iter().zip(&lights) {
+            let expected = tile.surface_pos(sim.level.world.height(*tile)) + tile.normal() * 1.05;
+            assert!(position.distance(expected) < 1e-4);
+            assert_eq!(*color, [0.44, 0.78, 1.0, 1.30]);
+            assert_eq!(*radius, 7.4);
+        }
+
+        let effects = biome_landmark_vfx(&sim, 0.25);
+        assert_eq!(effects.len(), landmarks.len() * 2);
+        for ((_, _, base, _, _), shards) in landmarks.iter().zip(effects.as_chunks::<2>().0) {
+            for (i, shard) in shards.iter().enumerate() {
+                let local = (base.inverse() * shard.model).w_axis.truncate();
+                let i = i as f32;
+                assert!((local.x * local.x + local.z * local.z - 0.25 * 0.25).abs() < 1e-4);
+                let expected_y = 0.85 + 0.14 * (0.25 * 1.4 + i * std::f32::consts::PI).sin();
+                assert!((local.y - expected_y).abs() < 1e-4);
+                let color = if i == 0.0 { [0.36, 0.96, 0.82, 3.1] } else { [0.66, 0.44, 1.0, 3.1] };
+                assert_eq!(shard.color, color);
+            }
+        }
+        assert!(effects.iter().zip(biome_landmark_vfx(&sim, 1.25))
+            .all(|(a, b)| a.model != b.model));
+
+        sim.level.revealed.clear();
+        assert!(biome_landmark_candidates(&sim).is_empty());
+        assert!(revealed_landmark_lights(&sim).is_empty());
+        assert!(biome_landmark_vfx(&sim, 0.25).is_empty());
     }
 
     #[test]

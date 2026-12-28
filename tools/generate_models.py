@@ -1,4 +1,4 @@
-"""Deterministically build the twenty-two Lost Bots GLB assets in Blender.
+"""Deterministically build the twenty-three Lost Bots GLB assets in Blender.
 
 Usage:
     blender -b --python tools/generate_models.py -- --output assets/models
@@ -18,13 +18,14 @@ import bpy
 from mathutils import Vector
 
 TAU = math.tau
-MODELS = {
+EXPECTED = {
     "bot_hauler.glb", "bot_miner.glb", "bot_deep_miner.glb",
     "bot_researcher.glb", "bot_blocker.glb", "bot_climber.glb",
     "bot_floater.glb", "bot_bomber.glb", "launchpad.glb", "starship_s4.glb",
     "ramp_wedge.glb", "bridge_deck.glb", "tunnel_arch.glb",
     "landmark_tidal_beacon.glb", "landmark_geothermal.glb",
     "landmark_solar_obelisk.glb", "landmark_aether_spire.glb",
+    "landmark_cryo_prism.glb",
     "portal_gate.glb", "energy_gate.glb", "pressure_plate.glb",
     "hazard_trap.glb", "holo_arrow.glb",
 }
@@ -981,6 +982,82 @@ def build_aether_spire():
     sphere('Telemetry needle IonCyan tip', (0, 0, 1.955), (0.013, 0.013, 0.022), P['cyan'])
 
 
+def build_cryo_prism():
+    # Cryogenic observatory: a frosted hex dais, clustered prism spires, and an aurora crown.
+    cyl('Heavy hexagonal Graphite cryo-foundation', (0, 0, 0.09), 0.49, 0.18,
+        P['dark'], vertices=6, bevel=0.018)
+    ring('Frosted Ceramic cryo-foundation deck', (0, 0, 0.155), 0.46, 0.27, 0.05,
+         P['light'], sides=6)
+    ring('Recessed IonCyan cryogenic cooling ring', (0, 0, 0.19), 0.405, 0.345, 0.018,
+         P['cyan'], sides=48)
+    for i in range(6):
+        a = i * TAU / 6
+        radial = Vector((math.cos(a), math.sin(a), 0))
+        foot = radial * 0.425 + Vector((0, 0, 0.035))
+        shoulder = radial * 0.245 + Vector((0, 0, 0.34))
+        rod('Angled Titanium frost-clamp buttress', foot, shoulder, 0.035, P['metal'], vertices=12)
+        box('Titanium frost-clamp anchor shoe', foot, (0.17, 0.12, 0.06),
+            P['metal'], 0.01, rot=(0, 0, a))
+        sphere('Frost-clamp articulation bearing', shoulder, (0.046,) * 3, P['dark'])
+        box('Ceramic buttress frost inset', radial * 0.35 + Vector((0, 0, 0.17)),
+            (0.11, 0.045, 0.09), P['light'], 0.008, rot=(0, 0.48, a))
+
+    # Three fused hexagonal sections expose a luminous core inside the ceramic prism.
+    cone('Lower IonCyan hexagonal cryo-prism', (0, 0, 0.525), 0.22, 0.17, 0.65,
+         P['cyan'], vertices=6, bevel=0.005)
+    cone('Frosted Ceramic central prism shaft', (0, 0, 1.10), 0.17, 0.105, 0.50,
+         P['light'], vertices=6, bevel=0.004)
+    cone('IonCyan prism apex facet', (0, 0, 1.50), 0.105, 0.018, 0.30,
+         P['cyan'], vertices=6, bevel=0.003)
+    for i in range(6):
+        a = i * TAU / 6
+        radial = Vector((math.cos(a), math.sin(a), 0))
+        rod('Titanium prism edge rail', radial * 0.215 + Vector((0, 0, 0.23)),
+            radial * 0.105 + Vector((0, 0, 1.30)), 0.009, P['metal'], vertices=8)
+    for z, radius in ((0.31, 0.235), (1.27, 0.14)):
+        ring('Titanium prism containment collar', (0, 0, z), radius + 0.018,
+             radius - 0.008, 0.035, P['metal'], sides=6)
+        torus('IonCyan collar seal', (0, 0, z + 0.020), radius, 0.007, P['cyan'])
+
+    # Unequal leaning crystals read as a natural cluster rather than a symmetrical spire.
+    for i, (a, height, lean) in enumerate(((0.25, 0.83, 0.12), (2.35, 0.78, 0.16), (4.35, 0.73, 0.10))):
+        base = Vector((0.205 * math.cos(a), 0.205 * math.sin(a), 0.22))
+        direction = Vector((lean * math.cos(a + 0.35), lean * math.sin(a + 0.35), height))
+        tip = base + direction
+        obj = cone('Asymmetric faceted cryo sub-spire', (base + tip) / 2,
+                   0.105 - i * 0.008, 0.012, direction.length,
+                   P['cyan'] if i != 1 else P['light'], vertices=6, bevel=0.004)
+        obj.rotation_euler = direction.to_track_quat('Z', 'Y').to_euler()
+        for z in (0.45, 0.92):
+            t = (z - base.z) / direction.z
+            center = base + direction * t
+            radius = 0.09 - i * 0.007 - t * 0.065
+            collar = torus('Titanium sub-spire containment collar', center,
+                           max(radius, 0.035), 0.012, P['metal'])
+            collar.rotation_euler = direction.to_track_quat('Z', 'Y').to_euler()
+            seal = torus('IonCyan sub-spire collar seal', center + direction.normalized() * 0.009,
+                         max(radius, 0.035), 0.006, P['cyan'])
+            seal.rotation_euler = collar.rotation_euler
+
+    # Three open arcs cradle the levitating resonator without hiding its facets.
+    for i in range(3):
+        a = i * TAU / 3
+        radial = Vector((math.cos(a), math.sin(a), 0))
+        points = [radial * 0.27 + Vector((0, 0, 1.40)),
+                  radial * 0.37 + Vector((0, 0, 1.56)),
+                  radial * 0.31 + Vector((0, 0, 1.78)),
+                  radial * 0.17 + Vector((0, 0, 1.92)),
+                  radial * 0.075 + Vector((0, 0, 1.86))]
+        for start, end in zip(points, points[1:]):
+            rod('Slender curved Titanium collector vane', start, end, 0.016, P['metal'], vertices=12)
+        for point in points[1:-1]:
+            sphere('Collector vane machined elbow', point, (0.021,) * 3, P['metal'])
+    torus('Crisp frost-halo resonator ring', (0, 0, 1.50), 0.265, 0.011, P['cyan'])
+    sphere('Levitating IonCyan aurora resonator orb', (0, 0, 1.76), (0.11, 0.11, 0.11), P['cyan'])
+    sphere('Aurora resonator ceramic heart', (0, 0, 1.775), (0.052, 0.052, 0.052), P['light'])
+    torus('Titanium resonator equatorial gimbal', (0, 0, 1.76), 0.13, 0.008, P['metal'])
+
+
 def build_portal_gate():
     # Octagonal stargate with eight articulated locks and twin base stabilizers.
     for s in (-1, 1):
@@ -1168,6 +1245,7 @@ BUILDERS = {
     'landmark_geothermal.glb': build_geothermal,
     'landmark_solar_obelisk.glb': build_solar_obelisk,
     'landmark_aether_spire.glb': build_aether_spire,
+    'landmark_cryo_prism.glb': build_cryo_prism,
     'portal_gate.glb': build_portal_gate,
     'energy_gate.glb': build_energy_gate,
     'pressure_plate.glb': build_pressure_plate,
@@ -1271,8 +1349,8 @@ def main():
     output = options.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     actual = {p.name for p in output.glob('*.glb')}
-    assert actual <= MODELS, f'Unexpected GLBs: {actual - MODELS}'
-    for filename in sorted(MODELS):
+    assert actual <= EXPECTED, f'Unexpected GLBs: {actual - EXPECTED}'
+    for filename in sorted(EXPECTED):
         obj = export_asset(filename)
         path = output / filename
         bpy.ops.export_scene.gltf(filepath=str(path), export_format='GLB',
@@ -1280,7 +1358,7 @@ def main():
             export_animations=False, export_cameras=False, export_lights=False)
         report = validate_glb(path)
         print('VALIDATED', filename, json.dumps(report), flush=True)
-    print(f'Generated and validated {len(MODELS)} assets in {output}', flush=True)
+    print(f'Generated and validated {len(EXPECTED)} assets in {output}', flush=True)
 
 
 if __name__ == '__main__':

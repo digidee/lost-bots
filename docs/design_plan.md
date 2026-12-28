@@ -151,3 +151,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 94 makes high-planet route feature placement non-panicking with bounded teleporter fallback placement and exhausted-feature degradation, verified across 600 planet/seed combinations.
 - Milestone 95 adds the Arid Solar Obelisk hero landmark with two orbiting golden solar motes and a fog-gated warm point light.
 - Milestone 96 adds the Terran Aether Spire hero landmark with rising emerald-cyan resonance motes and a fog-gated point light.
+- Milestone 97 adds the Cryo Glacial Prism hero landmark with counter-orbiting aurora-ice shards and a fog-gated cryo-violet point light.
