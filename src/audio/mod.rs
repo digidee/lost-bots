@@ -18,7 +18,7 @@ pub enum Sfx {
     Bash,
     Scanner,
     Rescue,
-    Hazard,
+    BotLost,
     Win,
     Loss,
     Teleport,
@@ -110,6 +110,52 @@ fn bomb_detonate() -> Vec<f32> {
         .collect()
 }
 
+fn arpeggio(duration: f32, notes: &[f32], amplitude: f32) -> Vec<f32> {
+    let count = (duration * SAMPLE_RATE).round() as usize;
+    let mut phases = vec![0.0; notes.len()];
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            let sample = notes
+                .iter()
+                .zip(phases.iter_mut())
+                .enumerate()
+                .map(|(note_index, (frequency, phase))| {
+                    let start = note_index as f32 / (notes.len() * 2) as f32;
+                    let note_t = ((t - start) / (1.0 - start)).clamp(0.0, 1.0);
+                    if t < start || note_t >= 1.0 {
+                        return 0.0;
+                    }
+                    *phase += frequency * TAU / SAMPLE_RATE;
+                    let note_envelope = (std::f32::consts::PI * note_t).sin().powi(2);
+                    (*phase + (*phase * 2.0).sin() * 0.18).sin()
+                        * amplitude
+                        * note_envelope
+                })
+                .sum::<f32>();
+            (sample * envelope(t)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+fn bot_lost() -> Vec<f32> {
+    let count = (0.18 * SAMPLE_RATE).round() as usize;
+    let mut phase = 0.0;
+    let mut noise_state = 0x92d6_8ca2_u32;
+    let mut filtered_noise = 0.0;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            let frequency = 130.0 - 85.0 * t;
+            phase += frequency * TAU / SAMPLE_RATE;
+            noise_state = noise_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let white_noise = (noise_state >> 8) as f32 / 16_777_216.0 - 1.0;
+            filtered_noise += (white_noise - filtered_noise) * 0.08;
+            ((phase.sin() * 0.42 + filtered_noise * 0.24) * envelope(t)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
 impl Sfx {
     fn synthesize(self) -> Vec<f32> {
         match self {
@@ -119,9 +165,9 @@ impl Sfx {
             Self::Dig => sweep(0.16, 75.0, 55.0, 0.2),
             Self::Build | Self::Bash => sweep(0.12, 180.0, 260.0, 0.2),
             Self::Scanner => sweep(0.5, 660.0, 1320.0, 0.18),
-            Self::Rescue => sweep(0.7, 660.0, 1540.0, 0.22),
-            Self::Hazard => sweep(0.25, 110.0, 30.0, 0.25),
-            Self::Win => sweep(1.0, 440.0, 1320.0, 0.25),
+            Self::Rescue => arpeggio(0.16, &[880.0, 1_318.51], 0.24),
+            Self::BotLost => bot_lost(),
+            Self::Win => arpeggio(1.0, &[523.25, 659.25, 783.99, 1_174.66], 0.16),
             Self::Loss => sweep(0.8, 220.0, 60.0, 0.22),
             Self::Teleport => teleport(),
             Self::GateOpen => gate_open(),
@@ -209,12 +255,13 @@ impl Audio {
         let Ok(mut voices) = self.voices.lock() else {
             return;
         };
-        if voices.len() < 16 {
-            voices.push(Voice {
-                samples: sound.synthesize(),
-                cursor: 0,
-            });
+        if voices.len() >= 16 {
+            voices.remove(0);
         }
+        voices.push(Voice {
+            samples: sound.synthesize(),
+            cursor: 0,
+        });
     }
 }
 
@@ -233,7 +280,7 @@ mod tests {
             Sfx::Bash,
             Sfx::Scanner,
             Sfx::Rescue,
-            Sfx::Hazard,
+            Sfx::BotLost,
             Sfx::Win,
             Sfx::Loss,
             Sfx::Teleport,
@@ -272,6 +319,17 @@ mod tests {
         assert!(!audio.is_muted());
         audio.play(Sfx::AutoToggle);
         assert_eq!(audio.voices.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rescue_voice_cap_drops_the_oldest_of_thirty_two_chimes() {
+        let audio = Audio::new_for_test();
+        for _ in 0..32 {
+            audio.play(Sfx::Rescue);
+        }
+        let voices = audio.voices.lock().unwrap();
+        assert_eq!(voices.len(), 16);
+        assert!(voices.iter().all(|voice| voice.cursor == 0));
     }
 
     #[test]

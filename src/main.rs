@@ -329,7 +329,7 @@ impl State {
         if self.sim.spawned > self.last_spawned { self.sound(Sfx::Deploy); self.last_spawned = self.sim.spawned; }
         if self.sim.saved > self.last_saved { self.sound(Sfx::Rescue); self.last_saved = self.sim.saved; }
         let dead = self.sim.bots.iter().filter(|b| !b.alive()).count();
-        if dead > self.last_dead { self.sound(Sfx::Hazard); self.last_dead = dead; }
+        if dead > self.last_dead { self.sound(Sfx::BotLost); self.last_dead = dead; }
         if !self.status_sounded && self.sim.status != GameStatus::Running {
             if self.sim.status == GameStatus::Won {
                 self.progress.record_win(self.config.planet, self.sim.victory_stars(), self.sim.saved);
