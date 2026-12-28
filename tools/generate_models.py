@@ -63,6 +63,17 @@ def palette():
         'amber': material('SolarAmber', (0.35, 0.12, 0.015), 0.25, 0.25, (1.0, 0.30, 0.025), 3.5),
         'coral': material('ThermalCoral', (0.35, 0.025, 0.015), 0.2, 0.3, (1.0, 0.07, 0.025), 3.5),
         'cobalt': material('CobaltSolar', (0.008, 0.025, 0.16), 0.65, 0.18),
+        'rubber': material('RubberTreads', (0.008, 0.010, 0.014), 0.05, 0.82),
+        'obsidian': material('ObsidianVisor', (0.004, 0.009, 0.018), 0.42, 0.08),
+        'ceramic': material('HeroCeramic', (0.82, 0.88, 0.91), 0.18, 0.24),
+        'gunmetal': material('GunmetalJoints', (0.055, 0.075, 0.095), 0.78, 0.35),
+        'tungsten': material('Tungsten', (0.30, 0.34, 0.38), 0.88, 0.22),
+        'hero_cobalt': material('ExplorerCobalt', (0.015, 0.075, 0.55), 0.52, 0.22),
+        'orange': material('HazardOrange', (0.95, 0.16, 0.012), 0.28, 0.26),
+        'yellow': material('SafetyYellow', (1.0, 0.62, 0.015), 0.24, 0.25),
+        'emerald': material('GrappleEmerald', (0.012, 0.48, 0.29), 0.42, 0.24),
+        'sky': material('FlightSkyCyan', (0.015, 0.48, 0.68), 0.40, 0.22),
+        'crimson': material('BomberCrimson', (0.72, 0.018, 0.025), 0.35, 0.24),
     }
 
 
@@ -108,8 +119,8 @@ def cone(name, loc, r1, r2, depth, mat, vertices=24, rot=None, bevel=0.004):
     return finish(obj, name, mat, bevel, True)
 
 
-def sphere(name, loc, scale, mat):
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=24, ring_count=12, radius=1, location=loc)
+def sphere(name, loc, scale, mat, segments=24, ring_count=12):
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=segments, ring_count=ring_count, radius=1, location=loc)
     obj = bpy.context.object
     obj.scale = scale
     bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
@@ -807,6 +818,294 @@ def build_researcher():
         (0.075, 0.09, 0.77), 0.007, P['metal'], vertices=12)
     sphere('Secondary comms whip SolarAmber tip', (0.075, 0.09, 0.775),
            (0.010, 0.010, 0.012), P['amber'])
+
+
+def hero_taper(name, z0, z1, bottom, top, depth, mat, y=0.0, bevel=0.012):
+    verts = [(-bottom / 2, y - depth / 2, z0), (bottom / 2, y - depth / 2, z0),
+             (bottom / 2, y + depth / 2, z0), (-bottom / 2, y + depth / 2, z0),
+             (-top / 2, y - depth / 2, z1), (top / 2, y - depth / 2, z1),
+             (top / 2, y + depth / 2, z1), (-top / 2, y + depth / 2, z1)]
+    return mesh_obj(name, verts, [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4),
+                  (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)], mat, bevel)
+
+
+def build_hero_bot_chassis(accent='hero_cobalt', eye=(0.02, 0.90, 1.0), wide=False):
+    """Shared M132 chassis: Blender -Y is forward, boot soles are exactly Z=0."""
+    led = material('RoleLED', eye, 0.15, 0.16, eye, 5.0)
+    # Independent left/right legs: every vertex below 0.28 is outside |X|=0.06.
+    for s in (-1, 1):
+        x = s * (0.155 if wide else 0.15)
+        boot_x = s * (0.18 if wide else 0.15)
+        sphere('Hero hip bearing', (x, 0.015, 0.27), (0.040, 0.040, 0.040), P['gunmetal'])
+        rod('Sculpted thigh armor', (x, 0.01, 0.255), (x, -0.005, 0.17),
+            0.041, P[accent] if wide else P['ceramic'], vertices=20)
+        sphere('Hero knee joint', (x, -0.008, 0.16), (0.039, 0.039, 0.039), P['gunmetal'])
+        cyl('Hero knee cap', (x + s * 0.030, -0.012, 0.16), 0.029, 0.018,
+            P[accent], vertices=20, rot=(0, math.pi / 2, 0), bevel=0.003)
+        rod('Hero shin piston', (x - s * 0.026, 0.036, 0.145),
+            (x - s * 0.026, 0.025, 0.065), 0.012, P['tungsten'], vertices=12)
+        rod('Hero shin actuator sleeve', (x - s * 0.026, 0.036, 0.14),
+            (x - s * 0.026, 0.031, 0.10), 0.018, P['gunmetal'], vertices=12)
+        box('Chamfered rover boot', (boot_x, -0.035, 0.052),
+            (0.155 if wide else 0.14, 0.205, 0.085), P['ceramic'], 0.018)
+        box('Rubber boot sole', (boot_x, -0.035, 0.015), (0.16, 0.215, 0.030),
+            P['rubber'], 0.006)
+        for i in range(5):
+            box('Dark rubber tread', (boot_x, -0.120 + i * 0.043, 0.008),
+                (0.165 if wide else 0.15, 0.024, 0.016), P['rubber'], 0.002)
+        box('Boot toe armor', (boot_x, -0.137, 0.060), (0.125, 0.035, 0.052),
+            P[accent], 0.008)
+
+    # Compact waist and tapered ceramic breastplate remain between the limb masks.
+    cyl('Gunmetal waist joint', (0, 0, 0.30), 0.125, 0.04, P['gunmetal'], vertices=24)
+    hero_taper('Tapered ceramic chest armor', 0.31, 0.61, 0.29, 0.40, 0.22, P['ceramic'])
+    box('Recessed power-core socket', (0, -0.123, 0.455), (0.13, 0.025, 0.13),
+        P['gunmetal'], 0.018)
+    cyl('Recessed glowing chest power core', (0, -0.141, 0.455), 0.043, 0.016,
+        led, vertices=32, rot=(math.pi / 2, 0, 0), bevel=0.004)
+    torus('Power-core metal bezel', (0, -0.148, 0.455), 0.052, 0.008,
+          P['tungsten'], rot=(math.pi / 2, 0, 0))
+    for s in (-1, 1):
+        box('Cobalt chest stripe', (s * 0.125, -0.119, 0.535), (0.035, 0.014, 0.11),
+            P[accent], 0.004, rot=(0, s * -0.16, 0))
+        for i in range(4):
+            box('Side radiator rib', (s * 0.184, 0.01, 0.36 + i * 0.048),
+                (0.022, 0.13, 0.015), P['gunmetal'], 0.003)
+
+    # Rear utility module: dark silhouette, role-color rails, and a rear-mounted
+    # vertical cell that clears the specialized cargo/grapple/power attachments.
+    box('Rear utility backpack', (0, 0.155, 0.46), (0.27, 0.13, 0.25),
+        P['gunmetal'], 0.025)
+    box('Backpack gunmetal cover', (0, 0.225, 0.49), (0.20, 0.025, 0.15),
+        P['gunmetal'], 0.012)
+    box('Rear power-cell socket', (0, 0.385, 0.49), (0.074, 0.018, 0.17),
+        P['gunmetal'], 0.010)
+    box('Power-cell gunmetal stand-off', (0, 0.315, 0.49), (0.060, 0.15, 0.12),
+        P['gunmetal'], 0.008)
+    box('Glowing vertical power-cell core bar', (0, 0.397, 0.49), (0.042, 0.012, 0.14),
+        led, 0.005)
+    for s in (-1, 1):
+        box('Backpack role-accent side trim', (s * 0.117, 0.345, 0.49),
+            (0.014, 0.035, 0.19), P[accent], 0.004)
+        cyl('Micro-thruster nozzle', (s * 0.083, 0.305, 0.345), 0.043, 0.13,
+            P['tungsten'], vertices=20, rot=(math.pi / 2, 0, 0), bevel=0.004)
+        torus('Glowing micro-thruster exhaust ring', (s * 0.083, 0.388, 0.345),
+              0.034, 0.009, led, rot=(math.pi / 2, 0, 0))
+        cyl('Thruster role LED heart', (s * 0.083, 0.389, 0.345), 0.015, 0.008,
+            led, vertices=20, rot=(math.pi / 2, 0, 0), bevel=0.002)
+
+    # Arms begin at |X|=0.22 and stay clear of the torso and leg animation regions.
+    for s in (-1, 1):
+        x = s * 0.28
+        sphere('Rounded accent shoulder pauldron', (x, 0, 0.535), (0.067, 0.075, 0.050), P[accent])
+        sphere('Shoulder joint', (x, 0, 0.515), (0.043, 0.043, 0.043), P['gunmetal'])
+        rod('Gunmetal bicep cylinder', (x, 0, 0.51), (x, -0.005, 0.41),
+            0.034, P['gunmetal'], vertices=20)
+        sphere('Elbow articulation', (x, -0.008, 0.40), (0.039, 0.039, 0.039), P['tungsten'])
+        rod('Armored forearm', (x, -0.012, 0.385), (x, -0.025, 0.285),
+            0.041, P['ceramic'], vertices=20)
+        cyl('Forearm accent cuff', (x, -0.023, 0.30), 0.044, 0.035,
+            P[accent], vertices=20, bevel=0.004)
+        box('Explorer hand palm', (x, -0.032, 0.255), (0.075, 0.065, 0.05),
+            P['gunmetal'], 0.012)
+        for prong in (-1, 1):
+            rod('Dual-prong explorer finger', (x + prong * 0.024, -0.04, 0.245),
+                (x + prong * 0.028, -0.065, 0.215), 0.012, P['tungsten'], vertices=10)
+
+    # Oversized 32-segment helmet with a fixed obsidian visor and expressive LEDs.
+    sphere('High-segment ceramic helmet dome', (0, 0, 0.80), (0.218, 0.177, 0.16), P['ceramic'],
+           segments=32, ring_count=16)
+    # A thick curved ribbon follows the dome from crown to rear, remaining a
+    # strong role-color identifier in both top-down and rear three-quarter views.
+    crest_steps = 24
+    crest_verts = []
+    for lift in (0.002, 0.008):
+        for i in range(crest_steps + 1):
+            y = -0.035 + (0.174 + 0.035) * i / crest_steps
+            for x in (-0.0575, 0.0575):
+                z = 0.80 + (0.16 + lift) * math.sqrt(max(
+                    0.0, 1.0 - (x / 0.218) ** 2 - (y / 0.177) ** 2))
+                crest_verts.append((x, y, z))
+    crest_faces = []
+    layer_size = (crest_steps + 1) * 2
+    for i in range(crest_steps):
+        a = i * 2
+        b = a + 2
+        crest_faces.extend([(a, b, b + 1, a + 1),
+                            (layer_size + a + 1, layer_size + b + 1,
+                             layer_size + b, layer_size + a),
+                            (a, layer_size + a, layer_size + b, b),
+                            (a + 1, b + 1, layer_size + b + 1, layer_size + a + 1)])
+    crest_faces.extend([(0, 1, layer_size + 1, layer_size),
+                        (crest_steps * 2, layer_size + crest_steps * 2,
+                         layer_size + crest_steps * 2 + 1, crest_steps * 2 + 1)])
+    mesh_obj('Bold role-color helmet crown racing stripe', crest_verts, crest_faces,
+             P[accent], 0.002)
+    sphere('Recessed glossy obsidian visor', (0, -0.164, 0.805), (0.177, 0.030, 0.088), P['obsidian'])
+    box('Helmet visor brow', (0, -0.177, 0.884), (0.27, 0.035, 0.026), P[accent], 0.008)
+    for s in (-1, 1):
+        sphere('Bright expressive LED eye', (s * 0.067, -0.192, 0.81),
+               (0.037, 0.012, 0.020), led)
+        cyl('Side comm ear-pod', (s * 0.211, 0, 0.80), 0.052, 0.032,
+            P['gunmetal'], vertices=24, rot=(0, math.pi / 2, 0), bevel=0.005)
+        cyl('Ear-pod accent inset', (s * 0.230, 0, 0.80), 0.028, 0.010,
+            P[accent], vertices=20, rot=(0, math.pi / 2, 0), bevel=0.002)
+    rod('Sleek rear-swept antenna', (0.11, 0.10, 0.90), (0.15, 0.18, 1.02),
+        0.008, P['tungsten'], vertices=10)
+    sphere('Glowing antenna tip', (0.15, 0.18, 1.02), (0.014, 0.014, 0.018), led)
+
+
+def build_hero_researcher():
+    build_hero_bot_chassis('hero_cobalt', (0.02, 0.90, 1.0))
+    cyl('Sensor-dish pedestal', (0, 0.245, 0.57), 0.025, 0.13, P['tungsten'])
+    cone('Ceramic sensor dish', (0, 0.26, 0.63), 0.10, 0.025, 0.045,
+         P['ceramic'], vertices=32, rot=(math.pi / 2, 0, 0), bevel=0.003)
+    torus('Sensor-dish cobalt lip', (0, 0.285, 0.63), 0.087, 0.007,
+          P['hero_cobalt'], rot=(math.pi / 2, 0, 0))
+    sphere('Dish cyan receiver', (0, 0.305, 0.63), (0.022, 0.012, 0.022), P['cyan'])
+    rod('Secondary survey antenna', (-0.11, 0.08, 0.89), (-0.14, 0.16, 1.01),
+        0.006, P['tungsten'], vertices=10)
+    sphere('Secondary antenna tip', (-0.14, 0.16, 1.01), (0.012,) * 3, P['cyan'])
+
+
+def build_hero_blocker():
+    build_hero_bot_chassis('orange', (1.0, 0.40, 0.035), wide=True)
+    box('Heavy forward riot shield', (0, -0.265, 0.43), (0.38, 0.055, 0.43),
+        P['orange'], 0.025)
+    box('Shield dark inset', (0, -0.298, 0.43), (0.30, 0.018, 0.32), P['gunmetal'], 0.012)
+    for i in range(5):
+        box('Amber hazard stripe', (-0.12 + i * 0.06, -0.311, 0.43), (0.032, 0.012, 0.30),
+            P['yellow'], 0.003, rot=(0, -0.32, 0))
+    box('Shield glowing emergency slit', (0, -0.318, 0.43), (0.22, 0.012, 0.035), P['amber'], 0.004)
+    for s in (-1, 1):
+        rod('Shield forward grip', (s * 0.15, -0.18, 0.34), (s * 0.15, -0.27, 0.34),
+            0.018, P['tungsten'])
+        cyl('Shoulder beacon base', (s * 0.28, 0, 0.62), 0.035, 0.035, P['gunmetal'])
+        sphere('Dual flashing amber beacon', (s * 0.28, 0, 0.655), (0.035, 0.035, 0.045), P['amber'])
+
+
+def build_hero_hauler():
+    build_hero_bot_chassis('yellow', (1.0, 0.72, 0.08))
+    box('Safety-yellow industrial brow', (0, -0.184, 0.885), (0.30, 0.045, 0.045), P['yellow'], 0.008)
+    # Right-arm plasma welder with an articulated torch and cyan emitter.
+    rod('Welder hydraulic link', (0.28, -0.03, 0.36), (0.28, -0.17, 0.28),
+        0.018, P['tungsten'])
+    cyl('Plasma-welder body', (0.28, -0.16, 0.255), 0.047, 0.15,
+        P['gunmetal'], vertices=20, rot=(math.pi / 2, 0, 0), bevel=0.006)
+    cone('Plasma-welder nozzle', (0.28, -0.275, 0.255), 0.037, 0.015, 0.09,
+         P['tungsten'], vertices=20, rot=(-math.pi / 2, 0, 0), bevel=0.003)
+    sphere('Plasma welding arc', (0.28, -0.327, 0.255), (0.018, 0.026, 0.018), P['cyan'])
+    for i in range(3):
+        box('Stacked bridge-plank cassette', (0, 0.27, 0.39 + i * 0.085),
+            (0.34, 0.10, 0.065), P['gunmetal'], 0.009)
+        box('Holographic plank guide', (0, 0.326, 0.39 + i * 0.085),
+            (0.27, 0.010, 0.018), P['cyan'], 0.003)
+
+
+def build_hero_miner():
+    build_hero_bot_chassis('orange', (1.0, 0.25, 0.04), wide=True)
+    # Crimson bull-bar protects the helmet without hiding the LED eyes.
+    for s in (-1, 1):
+        rod('Bull-bar side guard', (s * 0.16, -0.17, 0.70), (s * 0.18, -0.19, 0.90),
+            0.018, P['crimson'])
+        box('Hydraulic shoulder plate', (s * 0.29, 0.015, 0.55), (0.15, 0.17, 0.05),
+            P['crimson'], 0.014, rot=(0, s * -0.15, 0))
+    rod('Bull-bar lower rail', (-0.17, -0.19, 0.71), (0.17, -0.19, 0.71), 0.017, P['crimson'])
+    # Heavy twin tungsten augers replace the right exploration hand.
+    cyl('Dual-auger motor', (0.28, -0.16, 0.29), 0.075, 0.16,
+        P['gunmetal'], vertices=24, rot=(math.pi / 2, 0, 0))
+    for s in (-1, 1):
+        x = 0.28 + s * 0.043
+        cone('Tungsten dual drill blade', (x, -0.32, 0.29), 0.035, 0.003, 0.25,
+             P['tungsten'], vertices=20, rot=(-math.pi / 2, 0, 0), bevel=0.002)
+        for y in (-0.24, -0.31, -0.38):
+            torus('Auger crimson heat coil', (x, y, 0.29), 0.027, 0.005,
+                  P['orange'], rot=(math.pi / 2, 0, 0))
+
+
+def build_hero_deep_miner():
+    build_hero_bot_chassis('orange', (1.0, 0.58, 0.04))
+    box('Bright amber headlamp brow', (0, -0.19, 0.885), (0.22, 0.035, 0.032), P['amber'], 0.006)
+    # Angled rotary cutter/pick on the right arm.
+    rod('Plasma-cutter handle', (0.28, -0.04, 0.29), (0.28, -0.22, 0.34), 0.026, P['gunmetal'])
+    cyl('Rotary cutter hub', (0.28, -0.24, 0.35), 0.065, 0.07,
+        P['tungsten'], vertices=24, rot=(math.pi / 2, 0, 0))
+    cone('Rotary plasma pick', (0.28, -0.38, 0.35), 0.055, 0.003, 0.25,
+         P['tungsten'], vertices=20, rot=(-math.pi / 2, 0, 0), bevel=0.002)
+    torus('Cutter amber plasma ring', (0.28, -0.29, 0.35), 0.052, 0.009, P['amber'],
+          rot=(math.pi / 2, 0, 0))
+    box('Ore-core collector pack', (0, 0.27, 0.48), (0.25, 0.12, 0.20), P['gunmetal'], 0.018)
+    for i, (x, z) in enumerate(((-0.07, 0.45), (0.0, 0.51), (0.07, 0.44))):
+        sphere('Glowing collected ore core', (x, 0.345, z), (0.045, 0.030, 0.045),
+               P['amber'] if i != 1 else P['coral'])
+
+
+def build_hero_climber():
+    build_hero_bot_chassis('emerald', (0.05, 1.0, 0.62))
+    box('Articulated grapple backpack', (0, 0.26, 0.48), (0.28, 0.15, 0.22), P['emerald'], 0.025)
+    for s in (-1, 1):
+        cyl('Grapple spool', (s * 0.09, 0.35, 0.50), 0.055, 0.07,
+            P['gunmetal'], vertices=24, rot=(0, math.pi / 2, 0))
+        torus('Grapple teal status ring', (s * 0.13, 0.35, 0.50), 0.040, 0.007,
+              P['cyan'], rot=(0, math.pi / 2, 0))
+        rod('Grapple feed cable', (s * 0.09, 0.34, 0.52), (s * 0.22, 0.10, 0.54),
+            0.009, P['rubber'])
+        # Forearm ice picks and forward-facing serrations.
+        rod('Ice-pick climbing claw', (s * 0.28, -0.06, 0.28), (s * 0.28, -0.25, 0.23),
+            0.018, P['tungsten'])
+        cone('Ice-pick pointed tip', (s * 0.28, -0.29, 0.22), 0.025, 0.002, 0.10,
+             P['tungsten'], vertices=16, rot=(-math.pi / 2, 0, 0), bevel=0.001)
+        x = s * 0.15
+        for toe in (-1, 0, 1):
+            cone('Crampon boot spike', (x + toe * 0.035, -0.145, 0.025),
+                 0.011, 0.001, 0.05, P['tungsten'], vertices=10,
+                 rot=(math.pi / 2, 0, 0), bevel=0.001)
+    box('Helmet headlamp', (0, -0.19, 0.89), (0.11, 0.03, 0.035), P['amber'], 0.006)
+
+
+def build_hero_floater():
+    build_hero_bot_chassis('sky', (0.03, 0.85, 1.0))
+    for s in (-1, 1):
+        mesh_obj('Sleek aerodynamic flight fin', [
+            (s * 0.13, 0.12, 0.77), (s * 0.39, 0.28, 0.73),
+            (s * 0.43, 0.34, 0.60), (s * 0.16, 0.22, 0.66),
+            (s * 0.13, 0.12, 0.79), (s * 0.39, 0.28, 0.75),
+            (s * 0.43, 0.34, 0.62), (s * 0.16, 0.22, 0.68)],
+            [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4),
+             (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)], P['sky'], 0.004)
+        # Two overhead ducted rotors; all moving blades are above glTF Y=0.80.
+        rod('Quad-rotor support mast', (s * 0.13, 0.06, 0.58), (s * 0.27, 0.03, 0.88),
+            0.018, P['tungsten'])
+        torus('Overhead rotor shroud', (s * 0.27, 0.03, 0.92), 0.15, 0.014, P['ceramic'])
+        torus('Sky-cyan rotor intake', (s * 0.27, 0.03, 0.925), 0.125, 0.006, P['cyan'])
+        cyl('Quad-rotor hub', (s * 0.27, 0.03, 0.92), 0.032, 0.05, P['gunmetal'])
+        for a in (0, math.pi / 2):
+            box('Twin overhead rotor blade', (s * 0.27, 0.03, 0.92), (0.23, 0.025, 0.012),
+                P['tungsten'], 0.004, rot=(0, 0, a))
+            box('Rotor accent tip', (s * 0.27 + 0.105 * math.cos(a),
+                 0.03 + 0.105 * math.sin(a), 0.92), (0.025, 0.028, 0.014), P['sky'],
+                 0.003, rot=(0, 0, a))
+
+
+def build_hero_bomber():
+    build_hero_bot_chassis('crimson', (1.0, 0.22, 0.025))
+    # Caged pulsing canister is visible on the chest and backed by a second core.
+    cyl('Plasma canister', (0, -0.175, 0.48), 0.075, 0.20, P['coral'], vertices=32,
+        rot=(math.pi / 2, 0, 0), bevel=0.008)
+    for y in (-0.25, -0.10):
+        torus('Plasma canister containment ring', (0, y, 0.48), 0.080, 0.012,
+              P['tungsten'], rot=(math.pi / 2, 0, 0))
+    for s in (-1, 1):
+        rod('Canister protective cage', (s * 0.085, -0.27, 0.38), (s * 0.085, -0.27, 0.58),
+            0.010, P['gunmetal'])
+    box('Rear plasma reserve', (0, 0.27, 0.48), (0.18, 0.12, 0.20), P['crimson'], 0.025)
+    sphere('Rear pulsing core', (0, 0.345, 0.48), (0.065, 0.025, 0.065), P['coral'])
+    # High-visibility helmet hazard flashes and a tall glowing strobe.
+    for i in range(5):
+        box('Helmet hazard stripe', (-0.12 + i * 0.06, -0.183, 0.89),
+            (0.028, 0.022, 0.035), P['yellow'], 0.003, rot=(0, -0.30, 0))
+    cyl('Warning strobe mast', (0, 0.08, 0.91), 0.022, 0.10, P['gunmetal'])
+    sphere('Tall glowing warning strobe', (0, 0.08, 0.995), (0.035, 0.035, 0.055), P['amber'])
 
 
 def build_pod():
@@ -2075,14 +2374,14 @@ def build_orbital_station():
 
 
 BUILDERS = {
-    'bot_hauler.glb': build_hauler,
-    'bot_miner.glb': build_miner,
-    'bot_deep_miner.glb': build_deep_miner,
-    'bot_researcher.glb': build_researcher,
-    'bot_blocker.glb': build_blocker,
-    'bot_climber.glb': build_climber,
-    'bot_floater.glb': build_floater,
-    'bot_bomber.glb': build_bomber,
+    'bot_hauler.glb': build_hero_hauler,
+    'bot_miner.glb': build_hero_miner,
+    'bot_deep_miner.glb': build_hero_deep_miner,
+    'bot_researcher.glb': build_hero_researcher,
+    'bot_blocker.glb': build_hero_blocker,
+    'bot_climber.glb': build_hero_climber,
+    'bot_floater.glb': build_hero_floater,
+    'bot_bomber.glb': build_hero_bomber,
     'launchpad.glb': build_pod,
     'starship_s4.glb': build_ship,
     'ramp_wedge.glb': build_ramp,
@@ -2221,12 +2520,14 @@ def main():
     args = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
     parser = argparse.ArgumentParser()
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--only', nargs='+', choices=sorted(name for name in EXPECTED if name.startswith('bot_')))
     options = parser.parse_args(args)
+    selected = set(options.only) if options.only else EXPECTED
     output = options.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     actual = {p.name for p in output.glob('*.glb')}
     assert actual <= EXPECTED, f'Unexpected GLBs: {actual - EXPECTED}'
-    for filename in sorted(EXPECTED):
+    for filename in sorted(selected):
         obj = export_asset(filename)
         ensure_box_uvs(obj)
         path = output / filename
@@ -2235,7 +2536,7 @@ def main():
             export_animations=False, export_cameras=False, export_lights=False)
         report = validate_glb(path)
         print('VALIDATED', filename, json.dumps(report), flush=True)
-    print(f'Generated and validated {len(EXPECTED)} assets in {output}', flush=True)
+    print(f'Generated and validated {len(selected)} assets in {output}', flush=True)
 
 
 if __name__ == '__main__':
