@@ -629,6 +629,21 @@ fn biome_landmarks(sim: &GameSim) -> Vec<(ModelId, Mat4, [f32; 3], f32)> {
         .collect()
 }
 
+pub fn revealed_landmark_lights(sim: &GameSim) -> Vec<(Vec3, [f32; 4], f32)> {
+    let mut lights = Vec::new();
+    for (tile, id, _, _, _) in biome_landmark_candidates(sim) {
+        if !sim.level.revealed.contains(&tile) { continue; }
+        let (lift, color, radius) = match id {
+            ModelId::TidalBeacon => (0.85, [0.14, 0.92, 1.0, 1.25], 7.0),
+            ModelId::GeothermalVent => (0.45, [1.0, 0.45, 0.12, 1.35], 7.5),
+            _ => continue,
+        };
+        let position = tile.surface_pos(sim.level.world.height(tile)) + tile.normal() * lift;
+        lights.push((position, color, radius));
+    }
+    lights
+}
+
 fn biome_landmark_vfx(sim: &GameSim, time: f32) -> Vec<EInst> {
     let mut out = Vec::new();
     for (tile, id, base, _, _) in biome_landmark_candidates(sim) {

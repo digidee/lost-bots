@@ -243,6 +243,12 @@ fn collect_dynamic_lights(sim: &GameSim, frame_alpha: f32, sun: Vec3) -> ([[f32;
         colors[count] = [1.0, 0.86, 0.62, 1.4];
         count += 1;
     }
+    for (position, color, radius) in entities::revealed_landmark_lights(sim) {
+        if count == 16 { break; }
+        lights[count] = [position.x, position.y, position.z, radius];
+        colors[count] = color;
+        count += 1;
+    }
     (lights, colors)
 }
 
@@ -973,6 +979,41 @@ mod tests {
         assert_eq!(lights[9][3], 4.8);
         assert_eq!(colors[9], [1.0, 0.86, 0.62, 1.4]);
         assert_eq!(lights[10][3], 0.0);
+    }
+
+    #[test]
+    fn revealed_landmarks_fill_only_remaining_light_slots() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(2, 1));
+        sim.bots.clear();
+        sim.level.teleporters.clear();
+        sim.level.gates.clear();
+        sim.level.revealed.clear();
+        assert!(entities::revealed_landmark_lights(&sim).is_empty());
+
+        sim.level.revealed.extend([sim.level.pod_tile, sim.level.ship_tile]);
+        for index in 0..14 {
+            let tile = TileCoord::new(Face::PosY, 10 + index, 20);
+            let mut bot = crate::sim::Bot::new(index as u64, tile, (1, 0), 7);
+            bot.bomb_ticks = Some(3);
+            sim.bots.push(bot);
+            sim.level.revealed.insert(tile);
+        }
+        let gameplay = collect_dynamic_lights(&sim, 0.5, Vec3::Y);
+
+        let mut with_landmarks = sim;
+        with_landmarks.level.revealed = Face::ALL.into_iter().flat_map(|face| {
+            (0..crate::voxel::FACE_N).flat_map(move |u| {
+                (0..crate::voxel::FACE_N).map(move |v| TileCoord::new(face, u, v))
+            })
+        }).collect();
+        assert!(!entities::revealed_landmark_lights(&with_landmarks).is_empty());
+        assert_eq!(collect_dynamic_lights(&with_landmarks, 0.5, Vec3::Y), gameplay);
+
+        with_landmarks.bots.clear();
+        let (_, colors) = collect_dynamic_lights(&with_landmarks, 0.5, Vec3::Y);
+        assert_eq!(colors[0], [1.0, 0.72, 0.25, 1.3]);
+        assert_eq!(colors[1], [0.25, 0.88, 1.0, 1.8]);
+        assert_eq!(colors[2], [0.14, 0.92, 1.0, 1.25]);
     }
 
     #[test]
