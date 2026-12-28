@@ -87,3 +87,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 30 upgrades the Starship and Stargate hero models with mechanical detail, adds crisp clearcoat and metallic rim highlights, and introduces a close-up victory Starship QA view.
 - Milestone 31 adds the deterministic headless `--bench [PLANETS] [SEEDS]` optimal-AI benchmark CLI, per-run and aggregate ASCII telemetry, and pre-window exit codes for automated solvability checks.
 - Milestone 32 adds wind-carved sand-dune micro-ripples and 16 drifting golden dust motes on Arid planets, plus the 11th headless visual QA view covering all five biomes.
+- Milestone 33 adds deterministic biome-tinted bot footstep dust and ion wake puffs, and strengthens `SAFE` trap-avoidance costs.

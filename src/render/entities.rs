@@ -411,6 +411,31 @@ fn bot_headlight(world: &World, bot: &Bot, frame_alpha: f32, sun: Vec3) -> Optio
         * Mat4::from_scale(Vec3::new(0.14, 0.10, 0.07)), color, 4.0))
 }
 
+fn bot_footstep_wake(world: &World, bot: &Bot, frame_alpha: f32) -> Option<EInst> {
+    if bot.state != BotState::Marching
+        || bot.prev_tile == bot.tile
+        || bot.skills.contains(&SkillKind::Blocker)
+        || bot.depth != 0
+    {
+        return None;
+    }
+    let (color, glow) = match world.theme {
+        PlanetTheme::Terran => ([0.65, 0.56, 0.38], 0.4),
+        PlanetTheme::Archipelago => ([0.55, 0.85, 0.92], 0.6),
+        PlanetTheme::FrozenAlpine => ([0.82, 0.94, 1.0], 0.8),
+        PlanetTheme::VolcanicIron => ([1.0, 0.42, 0.12], 1.4),
+        PlanetTheme::AetherDesert => ([0.95, 0.78, 0.42], 0.6),
+    };
+    let position = bot_position(world, bot, frame_alpha);
+    let base = frame_at(position, position.normalize(), bot.tile, bot.direction, 0.0, 1.0);
+    Some(cube(
+        base * Mat4::from_translation(Vec3::new(0.0, 0.05 + frame_alpha * 0.08, -0.26 - frame_alpha * 0.14))
+            * Mat4::from_scale(Vec3::splat(0.042 * (1.0 - frame_alpha * 0.6))),
+        color,
+        glow,
+    ))
+}
+
 fn bot_model_id(bot: &Bot) -> ModelId {
     if bot.skills.contains(&SkillKind::Bomber) {
         ModelId::BotBomber
@@ -528,6 +553,9 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], scanner_until_tic
             (bot_tint(bot.state), 0.5)
         };
         out.model_glow(id, frame_at(position, up, bot.tile, bot.direction, 0.05, 1.0), tint, glow);
+        if let Some(wake) = bot_footstep_wake(world, bot, frame_alpha) {
+            out.cubes.push(wake);
+        }
         if let Some(headlight) = bot_headlight(world, bot, frame_alpha, sun) {
             out.cubes.push(headlight);
         }
@@ -750,6 +778,48 @@ mod tests {
         bot.skills.insert(SkillKind::Builder);
         assert!(skill_particles(&world, &bot, 0.25, 0.5).iter()
             .any(|p| (p.model.w_axis.truncate() - bot_position(&world, &bot, 0.5)).length() > 0.2));
+    }
+
+    #[test]
+    fn bot_footstep_wake_is_deterministic_and_biome_tinted() {
+        let previous = TileCoord::new(Face::PosY, 20, 20);
+        let next = TileCoord::new(Face::PosY, 21, 20);
+        let mut bot = Bot::new(0, next, (1, 0), 7);
+        bot.state = BotState::Marching;
+        bot.prev_tile = previous;
+        let expected = [
+            (PlanetTheme::Terran, [0.65, 0.56, 0.38], 0.4),
+            (PlanetTheme::Archipelago, [0.55, 0.85, 0.92], 0.6),
+            (PlanetTheme::FrozenAlpine, [0.82, 0.94, 1.0], 0.8),
+            (PlanetTheme::VolcanicIron, [1.0, 0.42, 0.12], 1.4),
+            (PlanetTheme::AetherDesert, [0.95, 0.78, 0.42], 0.6),
+        ];
+        for (theme, color, glow) in expected {
+            let mut world = World::new(1);
+            world.theme = theme;
+            let first = bot_footstep_wake(&world, &bot, 0.25).unwrap();
+            assert_eq!(first, bot_footstep_wake(&world, &bot, 0.25).unwrap());
+            assert_eq!(first.color, [color[0], color[1], color[2], glow]);
+            assert_eq!(first.emissive, [color[0] * glow, color[1] * glow, color[2] * glow, 0.0]);
+            let base = frame_at(bot_position(&world, &bot, 0.25), bot_position(&world, &bot, 0.25).normalize(), bot.tile, bot.direction, 0.0, 1.0);
+            let expected_model = base
+                * Mat4::from_translation(Vec3::new(0.0, 0.07, -0.295))
+                * Mat4::from_scale(Vec3::splat(0.042 * 0.85));
+            assert_eq!(first.model, expected_model);
+        }
+
+        let world = World::new(1);
+        bot.prev_tile = bot.tile;
+        assert!(bot_footstep_wake(&world, &bot, 0.25).is_none());
+        bot.prev_tile = previous;
+        bot.state = BotState::Falling;
+        assert!(bot_footstep_wake(&world, &bot, 0.25).is_none());
+        bot.state = BotState::Marching;
+        bot.skills.insert(SkillKind::Blocker);
+        assert!(bot_footstep_wake(&world, &bot, 0.25).is_none());
+        bot.skills.clear();
+        bot.depth = 1;
+        assert!(bot_footstep_wake(&world, &bot, 0.25).is_none());
     }
 
     #[test]

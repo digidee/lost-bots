@@ -85,8 +85,8 @@ impl AutoSolver {
                     step_cost: 10,
                     turn_cost: 4,
                     skill_cost: 22,
-                    trap_cost: 90,
-                    blocker_trap_cost: 160,
+                    trap_cost: 140,
+                    blocker_trap_cost: 240,
                 },
             ),
             (
