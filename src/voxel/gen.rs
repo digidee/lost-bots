@@ -253,40 +253,57 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
         world.set_height(tile, 7);
         world.overlay.remove(&tile);
     }
-    fn take_index(route: &[TileCoord], used: &mut HashSet<TileCoord>, rng: &mut Rng, range: std::ops::Range<usize>) -> usize {
+    fn try_take_index(route: &[TileCoord], used: &mut HashSet<TileCoord>, rng: &mut Rng, range: std::ops::Range<usize>) -> Option<usize> {
         let candidates: Vec<usize> = range.clone()
             .filter(|&index| !used.contains(&route[index]))
             .collect();
-        assert!(
-            !candidates.is_empty(),
+        if candidates.is_empty() {
+            return None;
+        }
+        let index = candidates[rng.range(0, candidates.len() as u64 - 1) as usize];
+        used.insert(route[index]);
+        Some(index)
+    }
+    #[allow(dead_code)]
+    fn take_index(route: &[TileCoord], used: &mut HashSet<TileCoord>, rng: &mut Rng, range: std::ops::Range<usize>) -> usize {
+        try_take_index(route, used, rng, range.clone()).unwrap_or_else(|| panic!(
             "not enough distinct route feature tiles in {}..{}",
             range.start,
             range.end
-        );
-        let index = candidates[rng.range(0, candidates.len() as u64 - 1) as usize];
-        used.insert(route[index]);
-        index
+        ))
     }
 
     let mut used = HashSet::from([route[0], route[length - 1]]);
     used.extend(turn_tiles.iter().copied());
     used.extend(turn_overshoots.iter().copied());
-    let gap_index = take_index(&route, &mut used, &mut rng, 2..(length / 3) + 1);
-    let wall_index = take_index(&route, &mut used, &mut rng, 2..(length / 2) + 1);
-    let gap = route[gap_index];
-    let wall = route[wall_index];
-    world.set_height(gap, 4);
-    world.overlay.insert(gap, if theme == PlanetTheme::VolcanicIron { Block::Lava } else { Block::Water });
-    world.set_height(wall, 10);
+    let gap_index = try_take_index(&route, &mut used, &mut rng, 2..(length / 3) + 1);
+    let wall_index = try_take_index(&route, &mut used, &mut rng, 2..(length / 2) + 1);
+    if let (Some(gap_index), Some(wall_index)) = (gap_index, wall_index) {
+        let gap = route[gap_index];
+        let wall = route[wall_index];
+        world.set_height(gap, 4);
+        world.overlay.insert(gap, if theme == PlanetTheme::VolcanicIron { Block::Lava } else { Block::Water });
+        world.set_height(wall, 10);
+    }
 
-    if planet >= 3 {
-        let index = take_index(&route, &mut used, &mut rng, 2..length - 1);
+    if planet >= 3
+        && let Some(index) = try_take_index(&route, &mut used, &mut rng, 2..length - 1)
+    {
         world.set_height(route[index], 3);
     }
     let gates = if planet >= 3 {
-        let plate_index = take_index(&route, &mut used, &mut rng, 2..(length / 2) + 1);
-        let barrier_index = take_index(&route, &mut used, &mut rng, plate_index + 1..length - 1);
-        vec![Gate { plate: route[plate_index], barrier: route[barrier_index], open: false }]
+        match try_take_index(&route, &mut used, &mut rng, 2..(length / 2) + 1) {
+            Some(plate_index) => {
+                match try_take_index(&route, &mut used, &mut rng, plate_index + 1..length - 1) {
+                    Some(barrier_index) => vec![Gate { plate: route[plate_index], barrier: route[barrier_index], open: false }],
+                    None => {
+                        used.remove(&route[plate_index]);
+                        Vec::new()
+                    }
+                }
+            }
+            None => Vec::new(),
+        }
     } else {
         Vec::new()
     };
@@ -296,14 +313,23 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
         .max()
         .unwrap_or(0);
     let teleporters = if planet >= 2 {
-        let plate_after = gates.first().map_or(wall_index + 1, |gate| {
+        let plate_after = gates.first().map_or_else(|| wall_index.map_or(1, |index| index + 1), |gate| {
             route.iter().position(|&tile| tile == gate.plate).unwrap() + 1
         });
         let entry_start = plate_after.max(last_turn_index + 1);
-        if entry_start + 1 < length - 2 {
-            let entry_index = take_index(&route, &mut used, &mut rng, entry_start..length - 3);
-            let exit_index = take_index(&route, &mut used, &mut rng, (entry_index + 1).max(length - 3)..length - 1);
-            vec![(route[entry_index], route[exit_index])]
+        if entry_start < length.saturating_sub(3) {
+            if let Some(entry_index) = try_take_index(&route, &mut used, &mut rng, entry_start..length - 3) {
+                let exit_index = try_take_index(&route, &mut used, &mut rng, (entry_index + 1).max(length - 3)..length - 1)
+                    .or_else(|| try_take_index(&route, &mut used, &mut rng, (entry_index + 1)..(length - 1)));
+                if let Some(exit_index) = exit_index {
+                    vec![(route[entry_index], route[exit_index])]
+                } else {
+                    used.remove(&route[entry_index]);
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            }
         } else {
             Vec::new()
         }
@@ -320,7 +346,9 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
     };
     let mut traps = HashMap::new();
     for _ in 0..trap_count {
-        let index = take_index(&route, &mut used, &mut rng, 2..length - 1);
+        let Some(index) = try_take_index(&route, &mut used, &mut rng, 2..length - 1) else {
+            break;
+        };
         let (period, active_ticks) = match planet {
             2 => (13, 1),
             3..=4 => (11, 1),
@@ -623,6 +651,18 @@ mod tests {
             for seed in 0..5 {
                 let level = generate_level(planet, seed);
                 assert!(verify_level_solvability(&level), "planet {planet}, seed {seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn high_planet_feature_placement_never_panics() {
+        for planet in 1..=60 {
+            for seed in 0..10 {
+                let level = generate_level(planet, seed);
+                assert!(level.teleporters.iter().all(|(entry, exit)| {
+                    entry != exit && level.route.contains(entry) && level.route.contains(exit)
+                }), "invalid teleporter on planet {planet}, seed {seed}");
             }
         }
     }
