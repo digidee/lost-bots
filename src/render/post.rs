@@ -440,6 +440,16 @@ impl PostFx {
         }
     }
 
+    pub fn ray_tracing_enabled(&self) -> bool {
+        self.ray.enabled
+    }
+
+    pub fn set_ray_tracing(&mut self, enabled: bool) {
+        self.ray.enabled = enabled;
+        self.ray.prev_view_proj = None;
+        self.ray.frame_index = 0;
+    }
+
     /// (Re)create HDR + half-res bloom targets when the size changes.
     pub fn ensure(&mut self, size: [u32; 2]) {
         if self.size == size && self.hdr.is_some() {
@@ -604,6 +614,24 @@ impl PostFx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ray_tracing_toggle_resets_temporal_history() {
+        let gpu = crate::gpu::Gpu::headless();
+        let mut post = PostFx::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba16Float);
+
+        post.set_ray_tracing(false);
+        assert!(!post.ray_tracing_enabled());
+        assert!(post.ray.prev_view_proj.is_none());
+        assert_eq!(post.ray.frame_index, 0);
+
+        post.ray.prev_view_proj = Some(Mat4::IDENTITY);
+        post.ray.frame_index = 9;
+        post.set_ray_tracing(true);
+        assert!(post.ray_tracing_enabled());
+        assert!(post.ray.prev_view_proj.is_none());
+        assert_eq!(post.ray.frame_index, 0);
+    }
 
     #[test]
     fn ray_uniform_layout_and_resize_reset_temporal_history() {

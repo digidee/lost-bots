@@ -11,6 +11,7 @@ pub enum HudAction {
     Scanner,
     Cutaway,
     CycleSunMode,
+    ToggleRayTracing,
     Redirect(Redirect),
     PrevPlanet,
     NextPlanet,
@@ -28,6 +29,7 @@ pub struct Hud {
     pub speed: f32,
     pub cutaway: &'static str,
     pub sun_mode: SunMode,
+    pub ray_tracing: bool,
     pub planet: u32,
     pub seed: u64,
     pub best_stars: u8,
@@ -39,7 +41,7 @@ pub struct Hud {
 
 impl Default for Hud {
     fn default() -> Self {
-        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", sun_mode: SunMode::Day, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, auto_status: String::new(), difficulty: "EASY" }
+        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, auto_status: String::new(), difficulty: "EASY" }
     }
 }
 
@@ -83,6 +85,7 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             button(ui, format!("[T] Path:{}", if hud.show_route { "ON" } else { "OFF" }), HudAction::ToggleRoutePreview, &mut actions);
             let sun_label = match hud.sun_mode { SunMode::Day => "DAY", SunMode::Sunset => "DUSK", SunMode::Orbit => "ORB" };
             button(ui, format!("[L] {sun_label}"), HudAction::CycleSunMode, &mut actions);
+            button(ui, format!("[Y] RT:{}", if hud.ray_tracing { "ON" } else { "OFF" }), HudAction::ToggleRayTracing, &mut actions);
             ui.label(format!("S:{}", hud.seed));
             button(ui, "Reroll", HudAction::NextSeed, &mut actions);
             if hud.best_stars > 0 { ui.label(format!("BEST {}", "*".repeat(hud.best_stars as usize))); }

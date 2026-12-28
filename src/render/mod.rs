@@ -197,6 +197,14 @@ impl Renderer {
             post, egui_renderer, egui_ctx, sun_mode: SunMode::Day }
     }
 
+    pub fn ray_tracing_enabled(&self) -> bool {
+        self.post.ray_tracing_enabled()
+    }
+
+    pub fn set_ray_tracing(&mut self, enabled: bool) {
+        self.post.set_ray_tracing(enabled);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
