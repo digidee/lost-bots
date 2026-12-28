@@ -25,6 +25,7 @@ use entities::{CUBE_INDICES, EInst};
 use globe::{ring_mesh, uv_sphere_mesh};
 use pipelines::ScenePipelines;
 
+pub const CLOUD_RADIUS: f32 = PLANET_R + 12.8;
 pub const HALO_RADIUS: f32 = PLANET_R + 14.5;
 
 pub fn render_time(tick: u32, frame_alpha: f32) -> f32 {
@@ -598,9 +599,9 @@ impl Renderer {
             if cloud_a > 0.01 {
                 let clouds = HaloUniforms {
                     view_proj: cam.view_proj(aspect),
-                    center: [0.0, 0.0, 0.0, PLANET_R * 1.09],
+                    center: [0.0, 0.0, 0.0, CLOUD_RADIUS],
                     sun_dir: [sun.x, sun.y, sun.z, 1.0],
-                    params: [cloud_a * 0.6, 0.0, time, 0.0],
+                    params: [cloud_a * 0.6, night, time, theme],
                     cam_pos: [eye.x, eye.y, eye.z, 1.0],
                 };
                 self.queue.write_buffer(&self.pipes.cloud_uniform_buf, 0, cast_slice(&[clouds]));
@@ -710,6 +711,11 @@ mod tests {
         }
         assert_eq!(render_time(7, -0.5), render_time(7, 0.0));
         assert_eq!(render_time(7, 1.5), render_time(7, 1.0));
+    }
+
+    #[test]
+    fn cloud_radius_clears_crust_and_stays_below_halo() {
+        const { assert!(CLOUD_RADIUS > PLANET_R + 12.0 && CLOUD_RADIUS < HALO_RADIUS); }
     }
 
     #[test]

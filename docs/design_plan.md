@@ -127,3 +127,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 70 adds the interactive `[K]` cinematic auto-orbit turntable with ASCII ON/OFF status, immediate manual orbit/pan takeover, compatible zoom and globe glides, and unit coverage.
 - Milestone 71 synchronizes raytraced sky and Cassini ring reflections with all five planet themes, passing the biome through the existing ray uniforms and preserving the bounded reflection output, with shader and submission coverage.
 - Milestone 72 interpolates shader time smoothly between 4 Hz simulation ticks across sun, voxel and entity materials, sky, clouds, moon, rings, aurora, and raytraced reflections, with deterministic sub-tick clamping and boundary unit coverage.
+- Milestone 73 lifts the volumetric orbital cloud shell above every continent, passes live night and biome uniforms, adds restrained biome-specific cloud tints and opacity, and preserves unobstructed close-up surface views.

@@ -1,12 +1,12 @@
-// Aether Worlds — M50 volumetric cloud shell with bounded Mie silver-lining
-// and warm terminator scatter (r ≈ 74.5).
+// Aether Worlds - M73 biome-tinted volumetric cloud shell with bounded Mie
+// silver-lining and warm terminator scatter (r = 76.8).
 // Procedural 3-octave sin-noise clouds on the sphere direction, slow time
 
 struct CloudUniforms {
     view_proj: mat4x4<f32>,
     center: vec4<f32>,    // xyz = planet center (galaxy frame), w = radius
     sun_dir: vec4<f32>,   // xyz = direction TOWARD sun
-    params: vec4<f32>,    // x = alpha, y = night (0..1), z = time
+    params: vec4<f32>,    // x = alpha, y = night (0..1), z = time, w = biome
     cam_pos: vec4<f32>,   // xyz = camera eye
 };
 
@@ -63,8 +63,13 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let t = g.params.z * 0.02; // slow drift
     let p = i.nrm * 3.0 + vec3<f32>(t, t * 0.3, -t * 0.7);
     let sun = normalize(g.sun_dir.xyz);
-    let density = cloud_fbm(p, t);
-    if density <= 0.001 { discard; }
+    let base_density = cloud_fbm(p, t);
+    if base_density <= 0.001 { discard; }
+    let theme = g.params.w;
+    var density = base_density;
+    if theme >= 2.5 && theme < 3.5 {
+        density = smoothstep(0.18, 0.72, density) * 0.75;
+    }
     let sun_density = cloud_fbm(p + sun * 0.14, t);
     let powder = 1.0 - exp(-density * 2.5);
     let shadow = exp(-sun_density * 2.2);
@@ -81,7 +86,17 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let twilight = exp(-pow(sd * 4.5, 2.0));
     col = mix(col, vec3<f32>(1.0, 0.56, 0.34), twilight * 0.44);
     let cam_d = length(g.cam_pos.xyz - g.center.xyz);
-    let cloud_fade = smoothstep(95.0, 130.0, cam_d);
-    let a = density * g.params.x * cloud_fade * mix(0.52, 0.30, night) * mix(0.85, 1.0, powder);
+    let cloud_fade = smoothstep(95.0, 145.0, cam_d);
+    var a = density * g.params.x * cloud_fade * mix(0.52, 0.30, night) * mix(0.85, 1.0, powder);
+    if theme >= 1.5 && theme < 2.5 {
+        col *= vec3<f32>(0.88, 0.96, 1.04);
+    } else if theme >= 2.5 && theme < 3.5 {
+        col = mix(col, mix(vec3<f32>(0.16, 0.14, 0.13), vec3<f32>(0.48, 0.31, 0.18), direct), 0.72);
+        a *= 0.65;
+    } else if theme > 3.5 {
+        col *= vec3<f32>(1.06, 0.96, 0.76);
+        a *= 0.55;
+    }
+    a = min(a, 0.34);
     return vec4<f32>(col, a);
 }
