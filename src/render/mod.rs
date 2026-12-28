@@ -520,6 +520,7 @@ impl Renderer {
         }
         let depth_view = self.chunk_cache.ensure_depth(&self.device, render_size);
         let hdr_view = self.post.hdr_view().clone();
+        let theme = sim.level.world.theme as usize as f32;
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("planet"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &hdr_view, depth_slice: None, resolve_target: None,
@@ -528,7 +529,6 @@ impl Renderer {
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
                 timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
             }).forget_lifetime();
-            let theme = sim.level.world.theme as usize as f32;
             self.post.draw_sky(&mut pass, cam.view_proj(aspect).inverse(), sim.tick as f32 / 4.0, night, camera::space_alpha(cam.dist), sun, theme);
             let backing_mode = if cutaway { -2.0 } else { -1.0 };
             let backing_radius = PLANET_R - 0.15;
@@ -653,7 +653,7 @@ impl Renderer {
             }
         }
         let fog_view = self.fog_tex.create_view(&Default::default());
-        self.post.trace_rays(&mut encoder, &depth_view, &fog_view, cam.view_proj(aspect), cam.view_proj(aspect).inverse(), eye, sun, sim.tick as f32 / 4.0, sim.level.world.cutaway_mode == CutawayMode::Off);
+        self.post.trace_rays(&mut encoder, &depth_view, &fog_view, cam.view_proj(aspect), cam.view_proj(aspect).inverse(), eye, sun, sim.tick as f32 / 4.0, theme, sim.level.world.cutaway_mode == CutawayMode::Off);
         let bright = self.post.bloom_a_view().clone();
         let blur_h = self.post.bloom_b_view().clone();
         let blur_v = self.post.bloom_a_view().clone();
@@ -1048,6 +1048,8 @@ mod tests {
         let shader = include_str!("../shaders/raytrace.wgsl");
         assert!(shader.contains("diffuse_gi"));
         assert!(shader.contains("reflection + emissive_gi + diffuse_gi"));
+        assert!(shader.contains("biome_ring_color"));
+        assert!(shader.contains("biome_sky_horizon"));
 
         let gpu = Gpu::headless();
         let mut renderer = Renderer::new(&gpu);

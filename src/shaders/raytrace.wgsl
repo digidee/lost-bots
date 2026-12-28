@@ -97,7 +97,23 @@ fn sample_moon_reflection(origin: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>, tim
     return vec3<f32>(0.82, 0.86, 0.94) * (0.04 + 0.34 * ndl);
 }
 
-fn sample_ring_reflection(origin: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
+fn biome_ring_color(theme: f32) -> vec3<f32> {
+    if theme > 0.5 && theme < 1.5 { return vec3<f32>(0.58, 0.88, 0.98); }
+    if theme > 1.5 && theme < 2.5 { return vec3<f32>(0.78, 0.93, 1.0); }
+    if theme > 2.5 && theme < 3.5 { return vec3<f32>(0.95, 0.45, 0.16); }
+    if theme > 3.5 { return vec3<f32>(0.94, 0.74, 0.46); }
+    return vec3<f32>(0.75, 0.84, 0.96);
+}
+
+fn biome_sky_horizon(theme: f32) -> vec3<f32> {
+    if theme > 0.5 && theme < 1.5 { return vec3<f32>(0.14, 0.40, 0.62); }
+    if theme > 1.5 && theme < 2.5 { return vec3<f32>(0.28, 0.44, 0.64); }
+    if theme > 2.5 && theme < 3.5 { return vec3<f32>(0.52, 0.28, 0.14); }
+    if theme > 3.5 { return vec3<f32>(0.56, 0.44, 0.26); }
+    return vec3<f32>(0.18, 0.34, 0.58);
+}
+
+fn sample_ring_reflection(origin: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>, theme: f32) -> vec3<f32> {
     let ring_n = normalize(vec3<f32>(-0.371572, 0.834565, 0.406737));
     let denom = dot(ray, ring_n);
     if abs(denom) <= 0.001 {
@@ -120,7 +136,7 @@ fn sample_ring_reflection(origin: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>) -> 
     let b = dot(hit, sun);
     let axis_dist = length(hit - sun * b);
     let shadow = select(1.0, smoothstep(63.2, 66.8, axis_dist), b < 0.0);
-    return vec3<f32>(0.75, 0.84, 0.96) * band_alpha * shadow * 0.28;
+    return biome_ring_color(theme) * band_alpha * shadow * 0.28;
 }
 
 @compute @workgroup_size(8, 8)
@@ -264,10 +280,10 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     } else {
         let daylight = smoothstep(-0.12, 0.32, dot(n, sun));
         let sky_gradient = clamp(dot(ray, n), 0.0, 1.0);
-        let sky = mix(vec3<f32>(0.18, 0.34, 0.58), vec3<f32>(0.05, 0.11, 0.24), sky_gradient);
+        let sky = mix(biome_sky_horizon(ru.temporal.z), vec3<f32>(0.05, 0.11, 0.24), sky_gradient);
         let skylight = sky * daylight * 0.10 + vec3<f32>(0.012) * (1.0 - daylight);
         let sun_glint = vec3<f32>(1.0, 0.88, 0.68) * pow(max(dot(ray, sun), 0.0), 28.0) * daylight * 0.24;
-        reflection = (skylight + sun_glint + sample_ring_reflection(origin, ray, sun) + sample_moon_reflection(origin, ray, sun, ru.params.z)) * tint;
+        reflection = (skylight + sun_glint + sample_ring_reflection(origin, ray, sun, ru.temporal.z) + sample_moon_reflection(origin, ray, sun, ru.params.z)) * tint;
     }
     let fresnel = 0.06 + 0.94 * pow(1.0 - max(dot(n, view_dir), 0.0), 5.0);
     reflection = reflection * gloss * mix(0.20, 0.85, fresnel);

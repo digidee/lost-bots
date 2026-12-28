@@ -97,7 +97,7 @@ struct RayUniforms {
     cam_pos: [f32; 4],
     sun_dir: [f32; 4],
     params: [f32; 4], // width, height, time, enabled
-    params2: [f32; 4], // frame index, has history, unused, unused
+    temporal: [f32; 4], // frame index, has history, theme, unused
 }
 
 /// Half-resolution screen-space secondary ray tracer. The height atlas provides
@@ -160,7 +160,7 @@ impl RayTracer {
     fn view(&self) -> &wgpu::TextureView { &self.target.as_ref().expect("ray target").view }
 
     #[allow(clippy::too_many_arguments)]
-    fn dispatch(&mut self, encoder: &mut wgpu::CommandEncoder, hdr: &wgpu::TextureView, depth: &wgpu::TextureView, fog: &wgpu::TextureView, view_proj: Mat4, inv_view_proj: Mat4, eye: glam::Vec3, sun: glam::Vec3, time: f32, size: [u32; 2], enabled: bool) {
+    fn dispatch(&mut self, encoder: &mut wgpu::CommandEncoder, hdr: &wgpu::TextureView, depth: &wgpu::TextureView, fog: &wgpu::TextureView, view_proj: Mat4, inv_view_proj: Mat4, eye: glam::Vec3, sun: glam::Vec3, time: f32, theme: f32, size: [u32; 2], enabled: bool) {
         let target = self.target.as_ref().expect("ray target");
         let history = self.history.as_ref().expect("ray history");
         let u = RayUniforms {
@@ -170,7 +170,7 @@ impl RayTracer {
             cam_pos: [eye.x, eye.y, eye.z, 1.0],
             sun_dir: [sun.x, sun.y, sun.z, 0.0],
             params: [size[0] as f32, size[1] as f32, time, (self.enabled && enabled) as u32 as f32],
-            params2: [self.frame_index as f32, self.prev_view_proj.is_some() as u32 as f32, 0.0, 0.0],
+            temporal: [self.frame_index as f32, self.prev_view_proj.is_some() as u32 as f32, theme, 0.0],
         };
         self.queue.write_buffer(&self.uniform_buf, 0, cast_slice(&[u]));
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -515,9 +515,9 @@ impl PostFx {
     pub fn ray_view(&self) -> &wgpu::TextureView { self.ray.view() }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn trace_rays(&mut self, encoder: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView, fog: &wgpu::TextureView, view_proj: Mat4, inv_view_proj: Mat4, eye: glam::Vec3, sun: glam::Vec3, time: f32, enabled: bool) {
+    pub fn trace_rays(&mut self, encoder: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView, fog: &wgpu::TextureView, view_proj: Mat4, inv_view_proj: Mat4, eye: glam::Vec3, sun: glam::Vec3, time: f32, theme: f32, enabled: bool) {
         let hdr = self.hdr.as_ref().expect("hdr").view.clone();
-        self.ray.dispatch(encoder, &hdr, depth, fog, view_proj, inv_view_proj, eye, sun, time, self.size, enabled);
+        self.ray.dispatch(encoder, &hdr, depth, fog, view_proj, inv_view_proj, eye, sun, time, theme, self.size, enabled);
     }
 
     /// Background pass (drawn FIRST inside the main HDR pass).
@@ -672,7 +672,7 @@ mod tests {
     fn ray_uniform_layout_and_resize_reset_temporal_history() {
         assert_eq!(size_of::<RayUniforms>(), 256);
         assert_eq!(align_of::<RayUniforms>(), 16);
-        assert_eq!(std::mem::offset_of!(RayUniforms, params2), 240);
+        assert_eq!(std::mem::offset_of!(RayUniforms, temporal), 240);
 
         let gpu = crate::gpu::Gpu::headless();
         let sampler = gpu.device.create_sampler(&Default::default());
