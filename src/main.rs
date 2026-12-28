@@ -46,12 +46,12 @@ pub(crate) fn compute_frame_alpha(accumulator: f32) -> f32 {
     accumulator.clamp(0.0, 1.0)
 }
 
-/// Prefer Mailbox (low latency) over Fifo when the surface supports it.
+/// Prefer Fifo (VSync capped to monitor refresh rate) so the GPU stays cool and tear-free.
 fn select_present_mode(caps: &wgpu::SurfaceCapabilities) -> wgpu::PresentMode {
-    if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
-        wgpu::PresentMode::Mailbox
-    } else {
+    if caps.present_modes.contains(&wgpu::PresentMode::Fifo) {
         wgpu::PresentMode::Fifo
+    } else {
+        caps.present_modes.first().copied().unwrap_or(wgpu::PresentMode::Fifo)
     }
 }
 
@@ -122,7 +122,7 @@ impl State {
         let size = window.inner_size();
         if let Some(surface) = &gpu.surface {
             let caps = surface.get_capabilities(&gpu.adapter);
-            let format = caps.formats[0];
+            let format = gpu::select_surface_format(&caps);
             surface.configure(&gpu.device, &wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT, format, width: size.width.max(1), height: size.height.max(1),
                 present_mode: select_present_mode(&caps), alpha_mode: caps.alpha_modes[0], view_formats: vec![], desired_maximum_frame_latency: 2, color_space: wgpu::SurfaceColorSpace::Auto,
@@ -466,7 +466,7 @@ impl ApplicationHandler for State {
                 if let Some(surface) = &self.gpu.surface {
                     let caps = surface.get_capabilities(&self.gpu.adapter);
                     surface.configure(&self.gpu.device, &wgpu::SurfaceConfiguration { usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                        format: caps.formats[0], width: size.width.max(1), height: size.height.max(1), present_mode: select_present_mode(&caps),
+                        format: gpu::select_surface_format(&caps), width: size.width.max(1), height: size.height.max(1), present_mode: select_present_mode(&caps),
                         alpha_mode: caps.alpha_modes[0], view_formats: vec![], desired_maximum_frame_latency: 2, color_space: wgpu::SurfaceColorSpace::Auto });
                 }
                 self.window.request_redraw();
@@ -560,7 +560,7 @@ impl ApplicationHandler for State {
                     wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                         let caps = surface.get_capabilities(&self.gpu.adapter);
                         surface.configure(&self.gpu.device, &wgpu::SurfaceConfiguration {
-                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT, format: caps.formats[0],
+                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT, format: gpu::select_surface_format(&caps),
                             width: size.width, height: size.height, present_mode: select_present_mode(&caps),
                             alpha_mode: caps.alpha_modes[0], view_formats: vec![], desired_maximum_frame_latency: 2, color_space: wgpu::SurfaceColorSpace::Auto,
                         });
@@ -721,17 +721,17 @@ mod present_mode_tests {
     }
 
     #[test]
-    fn select_present_mode_prefers_mailbox() {
-        let caps = make_caps(vec![wgpu::PresentMode::Fifo, wgpu::PresentMode::Mailbox]);
-        assert_eq!(select_present_mode(&caps), wgpu::PresentMode::Mailbox);
-
+    fn select_present_mode_prefers_fifo_vsync() {
         let caps = make_caps(vec![wgpu::PresentMode::Mailbox, wgpu::PresentMode::Fifo]);
-        assert_eq!(select_present_mode(&caps), wgpu::PresentMode::Mailbox);
+        assert_eq!(select_present_mode(&caps), wgpu::PresentMode::Fifo);
+
+        let caps = make_caps(vec![wgpu::PresentMode::Immediate, wgpu::PresentMode::Fifo]);
+        assert_eq!(select_present_mode(&caps), wgpu::PresentMode::Fifo);
     }
 
     #[test]
-    fn select_present_mode_falls_back_to_fifo() {
-        let caps = make_caps(vec![wgpu::PresentMode::Fifo]);
-        assert_eq!(select_present_mode(&caps), wgpu::PresentMode::Fifo);
+    fn select_present_mode_falls_back_when_fifo_absent() {
+        let caps = make_caps(vec![wgpu::PresentMode::Mailbox]);
+        assert_eq!(select_present_mode(&caps), wgpu::PresentMode::Mailbox);
     }
 }

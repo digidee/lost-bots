@@ -131,6 +131,17 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             for (label, speed) in [("||", 0.0), ("/10", 0.1), ("-", 0.5), ("1x", 1.0), ("+", 2.0), ("x10", 10.0)] {
                 button(ui, label, HudAction::Speed(speed), &mut actions);
             }
+            let fps_label = fps_text(hud.fps);
+            if !fps_label.is_empty() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{fps_label} | VSYNC"))
+                            .monospace()
+                            .strong()
+                            .color(egui::Color32::from_rgb(130, 235, 195)),
+                    );
+                });
+            }
         });
     });
     egui::Panel::bottom("skills").show(ui, |ui| {

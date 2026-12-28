@@ -179,7 +179,7 @@ impl Renderer {
         let device = gpu.device.clone();
         let queue = gpu.queue.clone();
         let surface_format = match &gpu.surface {
-            Some(surface) => surface.get_capabilities(&gpu.adapter).formats[0],
+            Some(surface) => crate::gpu::select_surface_format(&surface.get_capabilities(&gpu.adapter)),
             None => wgpu::TextureFormat::Bgra8Unorm,
         };
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {

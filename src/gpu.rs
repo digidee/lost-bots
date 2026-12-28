@@ -101,6 +101,15 @@ fn request(
     }
 }
 
+pub fn select_surface_format(caps: &wgpu::SurfaceCapabilities) -> wgpu::TextureFormat {
+    caps.formats
+        .iter()
+        .copied()
+        .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
+        .or_else(|| caps.formats.iter().copied().find(|f| !f.is_srgb()))
+        .unwrap_or(caps.formats[0])
+}
+
 impl<'window> Gpu<'window> {
     /// Headless context (`--render-test`): no window, no surface.
     #[cfg(test)]
@@ -135,9 +144,11 @@ impl<'window> Gpu<'window> {
         let surface = unsafe { inst.create_surface_unsafe(target) }.expect("create surface");
         let adapter = pick_adapter(&inst);
         let caps = surface.get_capabilities(&adapter);
+        let chosen = select_surface_format(&caps);
         eprintln!(
-            "[gpu] surface formats={} present_modes={:?}",
+            "[gpu] surface formats={} chosen={:?} present_modes={:?}",
             caps.formats.len(),
+            chosen,
             caps.present_modes
         );
         request(inst, adapter, Some(surface))
@@ -160,6 +171,18 @@ mod tests {
         let main = info("NVIDIA GeForce RTX 5070 Ti", DeviceType::DiscreteGpu);
         let second = info("NVIDIA GeForce RTX 3080", DeviceType::DiscreteGpu);
         assert!(adapter_score(&main) > adapter_score(&second));
+    }
+
+    #[test]
+    fn select_surface_format_prefers_non_srgb_unorm_to_prevent_double_gamma() {
+        let caps = wgpu::SurfaceCapabilities {
+            formats: vec![wgpu::TextureFormat::Bgra8UnormSrgb, wgpu::TextureFormat::Bgra8Unorm],
+            format_capabilities: vec![],
+            present_modes: vec![wgpu::PresentMode::Fifo],
+            alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
+            usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        };
+        assert_eq!(select_surface_format(&caps), wgpu::TextureFormat::Bgra8Unorm);
     }
 
     #[test]

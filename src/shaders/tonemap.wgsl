@@ -205,12 +205,12 @@ fn fs_composite(i : VSOut) -> @location(0) vec4<f32> {
     let bloom = textureSample(bloom_tex, bloom_smp, i.uv).rgb;
     var c = (hdr + bloom * pu.params.z) * pu.params.w;
     c = aces(c);
-    // Restrained split-tone grade: saturated mids, teal shadows, warm highlights.
+    // Vivid split-tone filmic grade: rich saturated mids, crisp contrast, subtle teal shadows & warm highlights.
     let graded_luma = luma(c);
-    c = max(mix(vec3<f32>(graded_luma), c, vec3<f32>(1.08)), vec3<f32>(0.0));
-    c = (c - vec3<f32>(0.16)) * 1.03 + vec3<f32>(0.16);
-    c = c + vec3<f32>(-0.004, 0.008, 0.014) * (1.0 - smoothstep(0.04, 0.42, graded_luma));
-    c = c + vec3<f32>(0.010, 0.005, -0.003) * smoothstep(0.45, 0.90, graded_luma);
+    c = max(mix(vec3<f32>(graded_luma), c, vec3<f32>(1.18)), vec3<f32>(0.0));
+    c = max((c - vec3<f32>(0.18)) * 1.08 + vec3<f32>(0.18), vec3<f32>(0.0));
+    c = c + vec3<f32>(-0.005, 0.009, 0.016) * (1.0 - smoothstep(0.04, 0.42, graded_luma));
+    c = c + vec3<f32>(0.012, 0.006, -0.004) * smoothstep(0.45, 0.90, graded_luma);
     // Subtle cinematic edge falloff; the center remains untouched.
     let d = length(i.uv - vec2<f32>(0.5)) * 1.414;
     let vig = 1.0 - smoothstep(0.55, 1.35, d) * 0.18;
