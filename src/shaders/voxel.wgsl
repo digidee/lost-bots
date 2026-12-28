@@ -735,6 +735,27 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         albedo = pbr.albedo * pbr.crevice_ao;
         micro_bevel = max(micro_bevel, triplanar_micro_bevel(i.wpos, cam_dist));
     }
+    var material_emissive = i.emissive;
+    if (g.params.w < 0.5 && surface_revealed > 0.5) {
+        let engineering_uv = fract(fog_atlas_uv(i.wpos) * vec2<f32>(384.0, 64.0));
+        let vein = 1.0 - smoothstep(0.018, 0.055, abs(fract(engineering_uv.x * 1.7 + engineering_uv.y * 0.8) - 0.5));
+        let chevron = 1.0 - smoothstep(0.025, 0.075, abs(fract((engineering_uv.x + abs(engineering_uv.y - 0.5)) * 2.0) - 0.5));
+        if (surface_texel.b > 35.5 / 255.0 && surface_texel.b < 36.5 / 255.0) {
+            pbr.roughness = 0.94;
+            pbr.f0 = 0.025;
+            albedo = mix(albedo, vec3<f32>(1.0, 0.42, 0.10), vein * 0.72);
+            material_emissive = max(material_emissive, vein * 1.35);
+        } else if (surface_texel.b > 63.5 / 255.0 && surface_texel.b < 64.5 / 255.0) {
+            pbr.roughness = 0.16;
+            pbr.f0 = 0.72;
+            albedo = mix(albedo, vec3<f32>(0.24, 0.92, 1.0), chevron * 0.70);
+            material_emissive = max(material_emissive, chevron * 1.15);
+        } else if (surface_texel.b > 95.5 / 255.0 && surface_texel.b < 96.5 / 255.0) {
+            pbr.roughness = 0.72;
+            albedo = mix(albedo, vec3<f32>(1.0, 0.48, 0.08), vein * 0.88);
+            material_emissive = max(material_emissive, 0.35 + vein * 1.55);
+        }
+    }
     let material_n = pbr.normal;
     let ndl = max(dot(material_n, sun), 0.0);
 
@@ -860,7 +881,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     }
 
     // Emissive glow (AetherCore / Uranium / lanterns / lava) — stronger at night.
-    col = col + albedo * i.emissive * mix(0.55, 2.4, local_night);
+    col = col + albedo * material_emissive * mix(0.55, 2.4, local_night);
 
     if (cut_rim > 0.01) {
         let rim_col = select(vec3<f32>(0.98, 0.64, 0.22), vec3<f32>(0.24, 0.92, 1.0), g.curve.x >= 2.5);

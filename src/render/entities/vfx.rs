@@ -1,6 +1,6 @@
 use glam::{Mat3, Mat4, Vec3};
 
-use crate::sim::{Bot, BotState, GameSim, GameStatus, SkillKind};
+use crate::sim::{Bot, BotState, GameSim, GameStatus, SkillKind, VoxelEventKind};
 use crate::voxel::{surface_pos_for, sphere_to_tile, PlanetTheme, TileCoord, World};
 use crate::render::models::ModelId;
 use super::bots::{bot_frame, bot_position};
@@ -69,6 +69,85 @@ pub fn skill_active_accents(world: &World, bot: &Bot, tick: u32, frame_alpha: f3
             color, 1.8 + flicker)
     }).collect()
 }
+pub fn voxel_event_vfx(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    let mut out = Vec::new();
+    for event in &sim.level.voxel_events {
+        let age = sim.tick.saturating_sub(event.tick);
+        if age > 12 {
+            continue;
+        }
+        let t = ((age as f32 + frame_alpha.clamp(0.0, 1.0)) / 12.0).clamp(0.0, 1.0);
+        let base = frame(world, event.tile, (1, 0), 0.04, 1.0);
+        match event.kind {
+            VoxelEventKind::Build => {
+                for side in 0..4 {
+                    let angle = side as f32 * std::f32::consts::FRAC_PI_2;
+                    let color = if side % 2 == 0 { [0.15, 0.90, 1.0] } else { [1.0, 0.68, 0.16] };
+                    out.push(cube(base * Mat4::from_rotation_y(angle)
+                        * Mat4::from_translation(Vec3::new(0.38, 0.0, 0.0))
+                        * Mat4::from_scale(Vec3::new(0.18, 0.025, 0.035)), color, 3.4));
+                }
+                for beam in 0..4 {
+                    let angle = beam as f32 * std::f32::consts::FRAC_PI_2 + 0.78;
+                    let offset = Vec3::new(angle.cos() * 0.28, 0.12 + t * 0.72, angle.sin() * 0.28);
+                    out.push(cube(base * Mat4::from_translation(offset)
+                        * Mat4::from_scale(Vec3::new(0.07, 0.06 + t * 0.12, 0.07)),
+                        [0.25, 0.95, 1.0], 3.8 - t));
+                }
+            }
+            VoxelEventKind::Debris => {
+                for shard in 0..8 {
+                    let angle = shard as f32 / 8.0 * std::f32::consts::TAU;
+                    let radius = 0.08 + t * (0.38 + (shard % 3) as f32 * 0.06);
+                    let offset = Vec3::new(angle.cos() * radius,
+                        0.12 + t * 0.95 - t * t * 0.85, angle.sin() * radius);
+                    out.push(cube(base * Mat4::from_rotation_y(angle + t * 5.0)
+                        * Mat4::from_translation(offset)
+                        * Mat4::from_scale(Vec3::splat(0.075 - t * 0.025)),
+                        [0.55, 0.42, 0.30], 0.5 + (1.0 - t)));
+                }
+            }
+            VoxelEventKind::Blast => {
+                for segment in 0..16 {
+                    let angle = segment as f32 / 16.0 * std::f32::consts::TAU;
+                    out.push(cube(base * Mat4::from_rotation_y(angle)
+                        * Mat4::from_translation(Vec3::new(0.08 + t * 1.15, 0.02, 0.0))
+                        * Mat4::from_scale(Vec3::new(0.18, 0.035, 0.07)),
+                        [1.0, 0.38 + 0.35 * (1.0 - t), 0.06], 4.0 - t * 1.8));
+                }
+                for spark in 0..10 {
+                    let angle = spark as f32 / 10.0 * std::f32::consts::TAU;
+                    let radius = 0.12 + t * 0.50;
+                    let offset = Vec3::new(angle.cos() * radius, 0.10 + t * (0.65 + (spark % 3) as f32 * 0.15), angle.sin() * radius);
+                    out.push(cube(base * Mat4::from_translation(offset)
+                        * Mat4::from_scale(Vec3::splat(0.035)), [1.0, 0.72, 0.16], 4.0));
+                }
+            }
+            VoxelEventKind::Collapse => {
+                for chunk in 0..6 {
+                    let angle = chunk as f32 / 6.0 * std::f32::consts::TAU;
+                    let radius = 0.05 + t * 0.32;
+                    let offset = Vec3::new(angle.cos() * radius, 0.10 - t * t * 0.85, angle.sin() * radius);
+                    out.push(cube(base * Mat4::from_rotation_y(angle + t * 7.0)
+                        * Mat4::from_rotation_x(t * 4.0)
+                        * Mat4::from_translation(offset)
+                        * Mat4::from_scale(Vec3::new(0.12, 0.08, 0.10)),
+                        [0.82, 0.52, 0.20], 0.8));
+                }
+                for dust in 0..6 {
+                    let angle = dust as f32 / 6.0 * std::f32::consts::TAU + 0.4;
+                    let radius = 0.10 + t * 0.45;
+                    let offset = Vec3::new(angle.cos() * radius, 0.05 + t * 0.22, angle.sin() * radius);
+                    out.push(cube(base * Mat4::from_translation(offset)
+                        * Mat4::from_scale(Vec3::splat(0.10 + t * 0.12)),
+                        [0.65, 0.48, 0.28], (1.0 - t) * 0.7));
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn ship_launch_offset(position: Vec3, won: bool, frame_alpha: f32) -> Vec3 {
     if !won { return Vec3::ZERO; }
     let t = frame_alpha.clamp(0.0, 1.0);

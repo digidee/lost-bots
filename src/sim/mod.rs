@@ -89,6 +89,12 @@ impl SkillKind {
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoxelEventKind { Build, Debris, Blast, Collapse }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VoxelEvent { pub tile: TileCoord, pub kind: VoxelEventKind, pub tick: u32 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Hazard {
     Spike,
@@ -221,6 +227,8 @@ pub struct Level {
     pub revealed: HashSet<TileCoord>,
     pub built_tiles: HashSet<TileCoord>,
     pub tunnel_tiles: HashSet<TileCoord>,
+    pub fragile_uses: HashMap<TileCoord, u8>,
+    pub voxel_events: Vec<VoxelEvent>,
     /// Constructive route retained for diagnostics and generation tests.
     #[cfg(test)]
     pub route: Vec<TileCoord>,
@@ -436,23 +444,44 @@ impl GameSim {
         match skill {
             SkillKind::Builder => {
                 let mut current = tile;
+                let mut built = Vec::new();
                 for _ in 0..4 {
                     current = step_tile_with_dir(current, direction.0, direction.1).0;
                     self.level.built_tiles.insert(current);
+                    built.push(current);
                 }
                 build_forward(&mut self.level.world, tile, direction);
+                for built_tile in built {
+                    self.level.fragile_uses.remove(&built_tile);
+                    self.level.voxel_events.push(VoxelEvent { tile: built_tile, kind: VoxelEventKind::Build, tick: self.tick });
+                }
             }
             SkillKind::Basher => {
                 let mut current = tile;
+                let mut debris = Vec::new();
                 for _ in 0..5 {
                     current = step_tile_with_dir(current, direction.0, direction.1).0;
                     self.level.tunnel_tiles.insert(current);
+                    let floor = self.level.world.height(tile).min(self.level.world.height(current));
+                    if self.level.world.surface_block(current) == Block::CrackedRock
+                        || self.level.world.height(current) > floor
+                    {
+                        debris.push(current);
+                    }
                 }
                 bash_forward(&mut self.level.world, tile, direction);
+                for debris_tile in debris {
+                    self.level.voxel_events.push(VoxelEvent { tile: debris_tile, kind: VoxelEventKind::Debris, tick: self.tick });
+                }
             }
             SkillKind::Digger => {
+                if self.level.world.overlay.get(&tile) == Some(&Block::CrackedRock) {
+                    self.level.world.overlay.remove(&tile);
+                    self.level.world.mark_dirty(tile);
+                }
                 if dig_down(&mut self.level.world, tile, depth.saturating_add(1)) {
                     self.level.tunnel_tiles.insert(tile);
+                    self.level.voxel_events.push(VoxelEvent { tile, kind: VoxelEventKind::Debris, tick: self.tick });
                     self.bots.iter_mut().find(|b| b.id == id).unwrap().depth = depth + 1;
                 }
             }
@@ -465,6 +494,21 @@ impl GameSim {
                 }
             }
             SkillKind::Miner => {
+                let mut mined = tile;
+                for step in 1..=3u8 {
+                    mined = step_tile_with_dir(mined, direction.0, direction.1).0;
+                    let next_depth = depth.saturating_add(step);
+                    if next_depth > MAX_UNDERGROUND_DEPTH
+                        || matches!(self.level.world.underground_cell(mined, next_depth), UndergroundCell::Solid(Block::Bedrock))
+                    {
+                        break;
+                    }
+                    if self.level.world.overlay.get(&mined) == Some(&Block::CrackedRock) {
+                        self.level.world.overlay.remove(&mined);
+                        self.level.world.mark_dirty(mined);
+                    }
+                    self.level.voxel_events.push(VoxelEvent { tile: mined, kind: VoxelEventKind::Debris, tick: self.tick });
+                }
                 let carved = mine_forward(&mut self.level.world, tile, direction, depth);
                 let mut current = tile;
                 for _ in 0..carved {
@@ -564,6 +608,7 @@ impl GameSim {
     }
 
     pub fn tick(&mut self) {
+        self.level.voxel_events.retain(|event| self.tick.saturating_sub(event.tick) <= 12);
         if self.status != GameStatus::Running {
             return;
         }
@@ -607,8 +652,14 @@ impl GameSim {
             if self.level.world.height(*tile) > target {
                 self.level.world.set_height(*tile, target);
             }
+            if matches!(self.level.world.overlay.get(tile), Some(Block::CrackedRock | Block::Fragile)) {
+                self.level.world.overlay.remove(tile);
+                self.level.fragile_uses.remove(tile);
+                self.level.world.mark_dirty(*tile);
+            }
             self.level.traps.remove(tile);
         }
+        self.level.voxel_events.push(VoxelEvent { tile: center, kind: VoxelEventKind::Blast, tick: self.tick });
         self.level.world.underground.overrides.insert((center, 1), UndergroundCell::Tunnel);
         self.level.world.mark_dirty(center);
         self.level.tunnel_tiles.insert(center);
@@ -767,7 +818,24 @@ impl GameSim {
             self.saved += 1;
         }
         self.level.reveal_around(bot.tile, FOG_RADIUS);
+        if bot.depth == 0 && self.level.world.surface_block(next) == Block::Fragile {
+            self.cross_fragile(next);
+        }
         self.put_bot(bot);
+    }
+
+    fn cross_fragile(&mut self, tile: TileCoord) {
+        let uses = self.level.fragile_uses.entry(tile).or_insert(0);
+        *uses = uses.saturating_add(1);
+        if *uses < 2 {
+            return;
+        }
+        self.level.world.overlay.remove(&tile);
+        self.level.fragile_uses.remove(&tile);
+        self.level.world.set_height(tile, crate::voxel::SEA_LEVEL - 1);
+        let fluid = if self.level.world.theme == crate::voxel::PlanetTheme::VolcanicIron { Block::Lava } else { Block::Water };
+        self.level.world.overlay.insert(tile, fluid);
+        self.level.voxel_events.push(VoxelEvent { tile, kind: VoxelEventKind::Collapse, tick: self.tick });
     }
 
     fn put_bot(&mut self, bot: Bot) {
@@ -796,8 +864,10 @@ pub fn build_forward(world: &mut World, tile: TileCoord, dir: (i32, i32)) -> usi
     for _ in 0..4 {
         let (next, _) = step_tile_with_dir(current, dir.0, dir.1);
         let h = world.height(tile);
+        let previous = world.surface_block(next);
         world.set_height(next, h.clamp(1, MAX_H));
-        world.overlay.insert(next, Block::Stone);
+        let bridge = matches!(previous, Block::Water | Block::Lava | Block::Fragile);
+        world.overlay.insert(next, if bridge { Block::Bridge } else { Block::Stone });
         built += 1;
         current = next;
     }
@@ -814,6 +884,10 @@ pub fn bash_forward(world: &mut World, tile: TileCoord, dir: (i32, i32)) -> usiz
         if world.height(next) > floor {
             world.set_height(next, floor);
             carved += 1;
+        }
+        if world.overlay.get(&next) == Some(&Block::CrackedRock) {
+            world.overlay.remove(&next);
+            world.mark_dirty(next);
         }
         current = next;
     }
@@ -884,6 +958,8 @@ mod tests {
             revealed: HashSet::new(),
             built_tiles: HashSet::new(),
             tunnel_tiles: HashSet::new(),
+            fragile_uses: HashMap::new(),
+            voxel_events: Vec::new(),
             route: (20..=24).map(|u| TileCoord::new(Face::PosY, u, 20)).collect(),
         }
     }
@@ -1020,6 +1096,67 @@ mod tests {
         assert_eq!(Redirect::Left.apply(EAST), NORTH);
         assert_eq!(Redirect::Reverse.apply(EAST), WEST);
         assert_eq!(Redirect::Left.next(), Redirect::Right);
+    }
+
+    #[test]
+    fn builder_bridges_liquids_and_permanently_reinforces_fragile() {
+        for (block, height) in [(Block::Water, 4), (Block::Lava, 7), (Block::Fragile, 7)] {
+            let mut level = flat_level();
+            let target = TileCoord::new(Face::PosY, 21, 20);
+            level.world.set_height(target, height);
+            level.world.overlay.insert(target, block);
+            level.fragile_uses.insert(target, 1);
+            let mut g = GameSim::new(level);
+            assert!(g.assign_skill(0, SkillKind::Builder));
+            assert_eq!(g.level.world.surface_block(target), Block::Bridge);
+            assert_eq!(g.level.world.height(target), 7);
+            assert!(!g.level.fragile_uses.contains_key(&target));
+            assert!(g.level.voxel_events.iter().any(|event| event.tile == target
+                && event.kind == VoxelEventKind::Build));
+        }
+    }
+
+    #[test]
+    fn fragile_collapses_after_two_crossings_without_killing_crossers() {
+        let mut level = flat_level();
+        let target = TileCoord::new(Face::PosY, 21, 20);
+        level.world.overlay.insert(target, Block::Fragile);
+        let mut g = GameSim::new(level);
+        g.bots.push(Bot::new(1, g.level.pod_tile, EAST, 7));
+        g.tick();
+        assert!(!g.level.fragile_uses.contains_key(&target));
+        assert_eq!(g.level.world.surface_block(target), Block::Water);
+        assert!(g.level.world.height(target) < crate::voxel::SEA_LEVEL);
+        assert!(g.bots.iter().all(|bot| bot.alive()));
+        assert!(g.level.voxel_events.iter().any(|event| event.tile == target
+            && event.kind == VoxelEventKind::Collapse));
+
+        g.bots.push(Bot::new(2, g.level.pod_tile, EAST, 7));
+        g.tick();
+        assert_eq!(g.bot(2).unwrap().state, BotState::LostToHazard);
+    }
+
+    #[test]
+    fn basher_and_bomber_clear_cracked_rock_and_emit_events() {
+        let mut level = flat_level();
+        let target = TileCoord::new(Face::PosY, 21, 20);
+        level.world.set_height(target, 10);
+        level.world.overlay.insert(target, Block::CrackedRock);
+        let mut g = GameSim::new(level);
+        assert!(g.assign_skill(0, SkillKind::Basher));
+        assert_ne!(g.level.world.surface_block(target), Block::CrackedRock);
+        assert!(g.level.voxel_events.iter().any(|event| event.tile == target
+            && event.kind == VoxelEventKind::Debris));
+
+        let mut level = flat_level();
+        level.world.overlay.insert(target, Block::CrackedRock);
+        level.world.overlay.insert(TileCoord::new(Face::PosY, 19, 20), Block::Fragile);
+        let mut g = GameSim::new(level);
+        g.bots[0].bomb_ticks = Some(1);
+        g.tick();
+        assert_ne!(g.level.world.surface_block(target), Block::CrackedRock);
+        assert_ne!(g.level.world.surface_block(TileCoord::new(Face::PosY, 19, 20)), Block::Fragile);
+        assert!(g.level.voxel_events.iter().any(|event| event.kind == VoxelEventKind::Blast));
     }
 
     #[test]

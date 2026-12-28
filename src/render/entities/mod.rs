@@ -144,6 +144,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
     out.cubes.extend(route_preview_markers(world, sim, route_preview));
     out.cubes.extend(skill_preview_markers(world, sim, skill_preview, super::render_time(sim.tick, frame_alpha)));
     out.cubes.extend(ambient_particles(sim, frame_alpha, sun));
+    out.cubes.extend(voxel_event_vfx(world, sim, frame_alpha));
     out.cubes.extend(victory_fireworks(world, sim, frame_alpha));
     out.cubes.extend(ship_liftoff_plume(world, sim, frame_alpha));
     out.cubes.extend(ship_liftoff_shockwave(world, sim, frame_alpha));
@@ -319,8 +320,29 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::{Gate, Hazard, Trap};
+    use crate::sim::{Gate, Hazard, Trap, VoxelEvent, VoxelEventKind};
     use crate::voxel::{Face, FACE_N};
+
+    #[test]
+    fn voxel_events_emit_all_effect_kinds_and_expire_after_twelve_ticks() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(2, 1));
+        let tile = TileCoord::new(Face::PosY, 20, 20);
+        sim.level.voxel_events = [VoxelEventKind::Build, VoxelEventKind::Debris,
+            VoxelEventKind::Blast, VoxelEventKind::Collapse]
+            .into_iter()
+            .map(|kind| VoxelEvent { tile, kind, tick: 7 })
+            .collect();
+        sim.tick = 7;
+        let effects = voxel_event_vfx(&sim.level.world, &sim, 0.5);
+        assert_eq!(effects.len(), 8 + 8 + 26 + 12);
+        assert!(effects.iter().all(|effect| effect.model.is_finite()));
+        let scene = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.5, Vec3::Y);
+        assert!(effects.iter().all(|effect| scene.cubes.contains(effect)));
+        sim.tick = 19;
+        assert!(!voxel_event_vfx(&sim.level.world, &sim, 0.5).is_empty());
+        sim.tick = 20;
+        assert!(voxel_event_vfx(&sim.level.world, &sim, 0.5).is_empty());
+    }
 
     #[test]
     fn orbital_satellite_models_and_beacons_orbit_and_animate() {

@@ -276,14 +276,21 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
     let mut used = HashSet::from([route[0], route[length - 1]]);
     used.extend(turn_tiles.iter().copied());
     used.extend(turn_overshoots.iter().copied());
-    let gap_index = try_take_index(&route, &mut used, &mut rng, 2..(length / 3) + 1);
-    let wall_index = try_take_index(&route, &mut used, &mut rng, 2..(length / 2) + 1);
-    if let (Some(gap_index), Some(wall_index)) = (gap_index, wall_index) {
-        let gap = route[gap_index];
-        let wall = route[wall_index];
-        world.set_height(gap, 4);
-        world.overlay.insert(gap, if theme == PlanetTheme::VolcanicIron { Block::Lava } else { Block::Water });
-        world.set_height(wall, 10);
+    let gap_index = take_index(&route, &mut used, &mut rng, 2..(length / 3) + 1);
+    let wall_index = take_index(&route, &mut used, &mut rng, 2..(length / 2) + 1);
+    let fragile_index = if planet >= 2 {
+        Some(take_index(&route, &mut used, &mut rng, (wall_index + 1).min(length - 1)..length - 1))
+    } else {
+        None
+    };
+    let gap = route[gap_index];
+    let wall = route[wall_index];
+    world.set_height(gap, 4);
+    world.overlay.insert(gap, if theme == PlanetTheme::VolcanicIron { Block::Lava } else { Block::Water });
+    world.set_height(wall, 10);
+    world.overlay.insert(wall, Block::CrackedRock);
+    if let Some(index) = fragile_index {
+        world.overlay.insert(route[index], Block::Fragile);
     }
 
     if planet >= 3
@@ -313,7 +320,7 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
         .max()
         .unwrap_or(0);
     let teleporters = if planet >= 2 {
-        let plate_after = gates.first().map_or_else(|| wall_index.map_or(1, |index| index + 1), |gate| {
+        let plate_after = gates.first().map_or_else(|| wall_index + 1, |gate| {
             route.iter().position(|&tile| tile == gate.plate).unwrap() + 1
         });
         let entry_start = plate_after.max(last_turn_index + 1);
@@ -409,6 +416,8 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
         revealed: HashSet::new(),
         built_tiles: HashSet::new(),
         tunnel_tiles: HashSet::new(),
+        fragile_uses: HashMap::new(),
+        voxel_events: Vec::new(),
         #[cfg(test)]
         route,
     }
@@ -508,7 +517,7 @@ pub fn verify_level_solvability(level: &Level) -> bool {
                 let from_h = level.world.height(state.tile);
                 let to_h = level.world.height(next);
             let hazard = level.world.is_water(next)
-                || matches!(level.world.surface_block(next), Block::Lava);
+                || matches!(level.world.surface_block(next), Block::Lava | Block::Fragile);
             if !hazard {
                 if to_h > from_h {
                     if state.remaining[skill_index(SkillKind::Climber)] > 0 {
@@ -527,7 +536,7 @@ pub fn verify_level_solvability(level: &Level) -> bool {
             if state.remaining[skill_index(SkillKind::Builder)] > 0 {
                 enqueue(State { tile: next, ..spend(state, SkillKind::Builder) });
             }
-            if state.remaining[skill_index(SkillKind::Basher)] > 0 {
+            if !hazard && state.remaining[skill_index(SkillKind::Basher)] > 0 {
                 enqueue(State { tile: next, ..spend(state, SkillKind::Basher) });
             }
             }
@@ -650,6 +659,14 @@ mod tests {
         for planet in 1..=20 {
             for seed in 0..5 {
                 let level = generate_level(planet, seed);
+                assert!(level.route.iter().any(|tile| {
+                    matches!(level.world.surface_block(*tile), Block::Water | Block::Lava)
+                        && level.world.height(*tile) == 4
+                }));
+                assert!(level.route.iter().any(|tile| level.world.surface_block(*tile) == Block::CrackedRock));
+                if planet >= 2 {
+                    assert!(level.route.iter().any(|tile| level.world.surface_block(*tile) == Block::Fragile));
+                }
                 assert!(verify_level_solvability(&level), "planet {planet}, seed {seed}");
             }
         }

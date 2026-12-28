@@ -113,14 +113,14 @@ mod fog_cache_tests {
 pub(crate) fn material_atlas_texel(sim: &GameSim, tile: TileCoord, discovered: bool) -> [u8; 4] {
     let world = &sim.level.world;
     let surface = world.surface_block(tile);
-    let material = if surface == Block::Lava {
-        255
-    } else if matches!(surface, Block::Ice | Block::Snow) {
-        170
-    } else if world.is_water(tile) {
-        85
-    } else {
-        0
+    let material = match surface {
+        Block::Lava => 255,
+        Block::Ice | Block::Snow => 170,
+        Block::CrackedRock => 36,
+        Block::Bridge => 64,
+        Block::Fragile => 96,
+        _ if world.is_water(tile) => 85,
+        _ => 0,
     };
     let emissive = if surface == Block::Lava {
         255

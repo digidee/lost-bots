@@ -307,7 +307,7 @@ pub fn plan_search(
         let old_height = current.elev;
         let new_height = level.world.height(raw_next);
         let hazard = level.world.is_water(raw_next)
-            || matches!(level.world.surface_block(raw_next), Block::Lava);
+            || matches!(level.world.surface_block(raw_next), Block::Lava | Block::Fragile);
         let wall = new_height > old_height;
         let dangerous_drop = old_height > new_height && old_height - new_height > SAFE_DROP;
 
@@ -434,7 +434,7 @@ pub fn overshoot_fix_skill(
 ) -> Result<Option<SkillKind>, ()> {
     let new_height = level.world.height(overshoot);
     let hazard = level.world.is_water(overshoot)
-        || matches!(level.world.surface_block(overshoot), Block::Lava);
+        || matches!(level.world.surface_block(overshoot), Block::Lava | Block::Fragile);
     let wall = new_height > old_height;
     let drop = old_height > new_height && old_height - new_height > SAFE_DROP;
     if !hazard && !wall && !drop {

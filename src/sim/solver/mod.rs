@@ -450,7 +450,7 @@ impl AutoSolver {
                         let old_height = sim.level.world.height(bot.tile);
                         let new_height = sim.level.world.height(next);
                         let hazard = sim.level.world.is_water(next)
-                            || matches!(sim.level.world.surface_block(next), Block::Lava);
+                            || matches!(sim.level.world.surface_block(next), Block::Lava | Block::Fragile);
                         let wall = new_height > old_height;
                         let dangerous_drop =
                             old_height > new_height && old_height - new_height > SAFE_DROP;
@@ -603,6 +603,8 @@ mod tests {
             revealed: HashSet::new(),
             built_tiles: HashSet::new(),
             tunnel_tiles: HashSet::new(),
+            fragile_uses: HashMap::new(),
+            voxel_events: Vec::new(),
             route: Vec::new(),
         }
     }
@@ -1270,7 +1272,7 @@ mod tests {
         assert_eq!(report.wins, 100);
         assert_eq!(report.total_lost, 0);
         assert_eq!(report.survival_pct(), 100.0);
-        assert!(report.avg_skills() <= 3.56);
+        assert!(report.avg_skills() <= 3.66);
 
         let formatted = report.format_ascii();
         assert!(formatted.is_ascii());
