@@ -356,20 +356,48 @@ def build_climber():
 
 def build_floater():
     # Ceramic aerial chassis with shrouded fans and compact aero surfaces.
-    sphere('Tinted streamlined hull', (0, -0.02, 0.39), (0.23, 0.32, 0.17), P['body'])
-    sphere('Ceramic dorsal fairing', (0, 0.03, 0.49), (0.18, 0.25, 0.10), P['light'])
+    # Hull and outriggers remain below the glTF p.y > 0.50 rotor cutoff.
+    sphere('Tinted streamlined hull', (0, -0.02, 0.39), (0.23, 0.32, 0.11), P['body'])
+    sphere('Ceramic dorsal fairing', (0, 0.03, 0.44), (0.18, 0.25, 0.06), P['light'])
     box('IonCyan flight visor', (0, -0.285, 0.42), (0.24, 0.035, 0.045), P['cyan'], 0.012)
+    brow = [(-0.125, -0.318, 0.450), (0.125, -0.318, 0.450),
+            (0.125, -0.318, 0.466), (0, -0.326, 0.482), (-0.125, -0.318, 0.466),
+            (-0.125, -0.284, 0.450), (0.125, -0.284, 0.450),
+            (0.125, -0.284, 0.466), (0, -0.292, 0.482), (-0.125, -0.284, 0.466)]
+    mesh_obj('Sculpted Titanium visor brow hood', brow,
+             [(0, 1, 2, 3, 4), (5, 9, 8, 7, 6), (0, 5, 6, 1),
+              (1, 6, 7, 2), (2, 7, 8, 3), (3, 8, 9, 4), (4, 9, 5, 0)],
+             P['metal'], 0.004)
     for s in (-1, 1):
-        rod('Rotor outrigger', (s * 0.13, 0.07, 0.46),
-            (s * 0.31, 0.09, 0.53), 0.035, P['light'])
+        rod('Rotor outrigger', (s * 0.13, 0.07, 0.44),
+            (s * 0.31, 0.09, 0.48), 0.020, P['light'])
+        # All spinning geometry stays above the glTF p.y > 0.50 threshold.
         torus('Tilt-rotor ceramic ring', (s * 0.34, 0.09, 0.57), 0.16, 0.026, P['light'])
         torus('Ducted-fan stator outer shroud', (s * 0.34, 0.09, 0.57), 0.151, 0.014, P['dark'])
         torus('IonCyan rotor rim', (s * 0.34, 0.09, 0.57), 0.125, 0.010, P['cyan'])
         torus('IonCyan ducted intake ring', (s * 0.34, 0.09, 0.546), 0.137, 0.006, P['cyan'])
-        cyl('IonCyan thruster core', (s * 0.34, 0.09, 0.57), 0.045, 0.055, P['cyan'], vertices=24)
+        cyl('IonCyan rotor hub', (s * 0.34, 0.09, 0.57), 0.045, 0.055, P['cyan'], vertices=24)
+        ring('Beveled Titanium pitch-control collar', (s * 0.34, 0.09, 0.570), 0.055, 0.040, 0.016,
+             P['metal'], sides=16)
         for a in (0, math.pi / 2):
             box('Rotor blade', (s * 0.34, 0.09, 0.57), (0.21, 0.025, 0.012),
                 P['metal'], 0.004, rot=(0, 0, a))
+            for end in (-1, 1):
+                dx = 0.130 * math.cos(a) * end
+                dy = 0.130 * math.sin(a) * end
+                box('Titanium rotor blade tip winglet', (s * 0.34 + dx, 0.09 + dy, 0.580),
+                    (0.034, 0.018, 0.008), P['metal'], 0.003, rot=(0, end * s * 0.35, a))
+        # A fixed ventral shroud and four struts remain below the rotor shader cutoff.
+        torus('Sculpted Titanium shrouded coaxial stabilizer ring',
+              (s * 0.34, 0.09, 0.480), 0.174, 0.010, P['metal'])
+        torus('Graphite stabilizer ring inner bevel',
+              (s * 0.34, 0.09, 0.480), 0.158, 0.004, P['dark'])
+        for a in (0, math.pi / 2, math.pi, 3 * math.pi / 2):
+            radial = Vector((math.cos(a), math.sin(a), 0))
+            rod('Titanium coaxial shroud stabilizer strut',
+                Vector((s * 0.34, 0.09, 0.480)) + radial * 0.105,
+                Vector((s * 0.34, 0.09, 0.480)) + radial * 0.174,
+                0.006, P['metal'], vertices=10)
         torus('Side intake dark housing', (s * 0.205, -0.035, 0.38), 0.082, 0.016,
               P['dark'], rot=(0, math.pi / 2, 0))
         torus('Side glowing cyan vent ring', (s * 0.222, -0.035, 0.38), 0.063, 0.009,
@@ -384,6 +412,12 @@ def build_floater():
         mesh_obj('Rear stabilizer fin', [(s * 0.08, 0.20, 0.40), (s * 0.28, 0.37, 0.43),
                  (s * 0.26, 0.38, 0.23), (s * 0.08, 0.23, 0.29)],
                  [(0, 1, 2, 3)], P['light'], 0.008)
+        box('Graphite lateral micro-stabilizer gyro pod', (s * 0.215, 0.115, 0.405),
+            (0.045, 0.105, 0.065), P['dark'], 0.014, rot=(0, 0, s * 0.15))
+        box('IonCyan gyro balance LED', (s * 0.240, 0.100, 0.415),
+            (0.009, 0.052, 0.012), P['cyan'], 0.003)
+        cyl('Gyro pod Titanium pivot', (s * 0.215, 0.115, 0.443), 0.022, 0.030,
+            P['metal'], vertices=16)
     for s in (-1, 1):
         rod('Shock-absorber landing strut', (s * 0.10, 0.02, 0.29),
             (s * 0.17, 0.05, 0.055), 0.022, P['metal'])
@@ -391,6 +425,8 @@ def build_floater():
             (s * 0.15, 0.045, 0.12), 0.032, P['dark'], vertices=16)
         for z, x, y in ((0.13, 0.147, 0.044), (0.16, 0.142, 0.041), (0.19, 0.136, 0.038)):
             torus('Landing shock spring coil', (s * x, y, z), 0.030, 0.006, P['metal'])
+        box('Graphite landing-skid shock damper', (s * 0.17, -0.015, 0.060),
+            (0.048, 0.075, 0.055), P['dark'], 0.010, rot=(0.28, 0, 0))
         box('Shock-absorber landing skid', (s * 0.17, 0.05, 0.0175),
             (0.055, 0.21, 0.035), P['dark'], 0.008)
         box('Skid titanium wear strip', (s * 0.17, 0.05, 0.038),
@@ -449,7 +485,20 @@ def build_hauler():
         box('Pod status', (x + s * 0.095, 0, 0.40), (0.012, 0.17, 0.025), P['amber'], 0.004)
         for y in (-0.13, 0.13):
             leg(s, (x, y, 0.25), (s * 0.30, y * 1.35, 0.055), 0.035)
+            # Recessed wheel and tread cowls stay inside the original side tracks.
+            cyl('Graphite armored side wheel', (s * 0.300, y, 0.120), 0.065, 0.035,
+                P['dark'], vertices=24, rot=(0, math.pi / 2, 0))
+            torus('Graphite tread cowl rim', (s * 0.320, y, 0.120), 0.068, 0.009,
+                  P['dark'], rot=(0, math.pi / 2, 0))
+            box('Graphite armored tread cowl', (s * 0.324, y, 0.160),
+                (0.022, 0.135, 0.055), P['dark'], 0.010)
+            for tread in (-0.040, 0, 0.040):
+                box('Recessed Graphite tread block', (s * 0.320, y + tread, 0.056),
+                    (0.030, 0.028, 0.016), P['dark'], 0.003)
     box('Front bumper', (0, -0.225, 0.28), (0.32, 0.055, 0.10), P['metal'], 0.018)
+    for z in (0.245, 0.320):
+        box('Beveled SolarAmber front safety bumper bar', (0, -0.260, z),
+            (0.34, 0.018, 0.022), P['amber'], 0.005)
     for x in (-0.11, 0.11):
         cyl('Headlamp', (x, -0.257, 0.30), 0.028, 0.018, P['amber'], rot=(math.pi / 2, 0, 0))
     rod('Articulated welding upper arm', (0.20, -0.16, 0.40),
@@ -457,6 +506,15 @@ def build_hauler():
     sphere('Welding elbow', (0.30, -0.31, 0.34), (0.048,) * 3, P['dark'])
     rod('Articulated welding forearm', (0.30, -0.31, 0.34),
         (0.20, -0.45, 0.25), 0.029, P['metal'])
+    rod('Sculpted Titanium builder-arm hydraulic piston', (0.17, -0.18, 0.415),
+        (0.27, -0.34, 0.355), 0.012, P['metal'], vertices=16)
+    rod('Graphite hydraulic piston sleeve', (0.17, -0.18, 0.415),
+        (0.225, -0.265, 0.380), 0.019, P['dark'], vertices=16)
+    sphere('Hydraulic arm shoulder bearing', (0.17, -0.18, 0.415), (0.025,) * 3, P['dark'])
+    rod('Titanium forearm hydraulic piston', (0.32, -0.30, 0.365),
+        (0.22, -0.44, 0.265), 0.010, P['metal'], vertices=16)
+    rod('Graphite forearm damper sleeve', (0.32, -0.30, 0.365),
+        (0.275, -0.36, 0.325), 0.016, P['dark'], vertices=16)
     cyl('Welding torch nozzle', (0.20, -0.48, 0.245), 0.045, 0.10, P['dark'],
         rot=(math.pi / 2, 0, 0))
     cone('IonCyan welding emitter', (0.20, -0.545, 0.245), 0.032, 0.008, 0.055, P['cyan'],
@@ -476,6 +534,14 @@ def build_hauler():
             (0.24, y, 0.64), 0.020, P['metal'], vertices=12)
     box('Gantry central cargo clamp', (0, 0.025, 0.655),
         (0.10, 0.20, 0.035), P['dark'], 0.008)
+    cyl('Dorsal IonCyan material-fabricator holo-emitter core', (0, 0.025, 0.610),
+        0.042, 0.070, P['cyan'], vertices=24, bevel=0.004)
+    for s in (-1, 1):
+        rod('Titanium holo-emitter guard rail', (s * 0.057, -0.055, 0.575),
+            (s * 0.057, 0.105, 0.575), 0.006, P['metal'], vertices=10)
+        for y in (-0.055, 0.105):
+            rod('Holo-emitter guard-rail upright', (s * 0.057, y, 0.575),
+                (s * 0.057, y, 0.645), 0.006, P['metal'], vertices=10)
     for z in (0.27, 0.31, 0.35, 0.39, 0.43):
         box('Rear heat-vent louver', (0, 0.207, z), (0.27, 0.018, 0.014),
             P['metal'], 0.003, rot=(-0.25, 0, 0))
