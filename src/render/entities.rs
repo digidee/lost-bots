@@ -164,6 +164,33 @@ fn skill_particles(world: &World, bot: &Bot, frame_alpha: f32, phase: f32) -> Ve
     }).collect()
 }
 
+fn skill_active_accents(world: &World, bot: &Bot, tick: u32, frame_alpha: f32) -> Vec<EInst> {
+    let builder = bot.skills.contains(&SkillKind::Builder);
+    let excavator = [SkillKind::Basher, SkillKind::Digger, SkillKind::Miner]
+        .into_iter()
+        .any(|skill| bot.skills.contains(&skill));
+    if !builder && !excavator {
+        return Vec::new();
+    }
+    let position = bot_position(world, bot, frame_alpha);
+    let base = frame_at(position, position.normalize(), bot.tile, bot.direction, 0.0, 1.0);
+    let time = tick as f32 + frame_alpha;
+    let color = if builder { [0.15, 0.85, 1.0] } else { [1.0, 0.62, 0.12] };
+    (0..2).map(|i| {
+        let seed = bot.id as f32 * 0.618_034 + i as f32 * 0.37;
+        let flicker = 0.5 + 0.5 * (time * 8.0 + seed).sin();
+        let offset = if builder {
+            Vec3::new((i as f32 - 0.5) * 0.07, 0.16 + i as f32 * 0.05,
+                0.38 + 0.06 * flicker)
+        } else {
+            Vec3::new((i as f32 - 0.5) * 0.08, -0.10 - i as f32 * 0.06,
+                0.24 + 0.05 * flicker)
+        };
+        cube(base * Mat4::from_translation(offset) * Mat4::from_scale(Vec3::splat(0.025 + 0.01 * flicker)),
+            color, 1.8 + flicker)
+    }).collect()
+}
+
 fn ship_launch_offset(position: Vec3, won: bool, frame_alpha: f32) -> Vec3 {
     if !won { return Vec3::ZERO; }
     let t = frame_alpha.clamp(0.0, 1.0);
@@ -336,6 +363,22 @@ fn gate_open_halo(world: &World, tile: TileCoord, tick: u32, frame_alpha: f32) -
     }).collect()
 }
 
+fn pressure_plate_state_ring(world: &World, tile: TileCoord, open: bool, tick: u32, frame_alpha: f32) -> Vec<EInst> {
+    let time = tick as f32 + frame_alpha;
+    let pulse = 0.5 + 0.5 * (time * 2.5).sin();
+    let color = if open { [0.10, 1.0, 0.65] } else { [1.0, 0.55, 0.08] };
+    let glow = if open { 2.8 } else { 1.8 + pulse * 1.2 };
+    let base = frame(world, tile, (1, 0), 0.045, 1.0);
+    (0..16).map(|i| {
+        let angle = i as f32 / 16.0 * std::f32::consts::TAU;
+        let scale = if open { 1.0 } else { 0.85 + pulse * 0.3 };
+        let matrix = base * Mat4::from_rotation_y(angle)
+            * Mat4::from_translation(Vec3::new(0.48, 0.0, 0.0))
+            * Mat4::from_scale(Vec3::new(0.10, 0.018, 0.045) * scale);
+        cube(matrix, color, glow)
+    }).collect()
+}
+
 fn scanner_beacon(world: &World, sim: &GameSim, scanner_until_tick: u32) -> Vec<(ModelId, EInst)> {
     if sim.tick > scanner_until_tick || scanner_until_tick == 0 {
         return Vec::new();
@@ -365,13 +408,13 @@ fn portal_ring(world: &World, tile: TileCoord, color: [f32; 3], phase: f32) -> V
 }
 
 fn portal_sparks(world: &World, tile: TileCoord, color: [f32; 3], phase: f32) -> Vec<EInst> {
+    let phase = phase.fract();
+    let base = frame(world, tile, (1, 0), 0.0, 1.0);
     (0..4).map(|i| {
         let angle = i as f32 / 4.0 * std::f32::consts::TAU + phase * std::f32::consts::TAU;
-        let radius = 0.16 + 0.025 * (phase * std::f32::consts::TAU).sin();
-        let offset = (tile.face.u_axis() * angle.cos() + tile.face.v_axis() * angle.sin()) * radius;
-        let matrix = Mat4::from_translation(frame(world, tile, (1, 0), 0.18, 1.0).w_axis.truncate() + offset)
-            * frame(world, tile, (1, 0), 0.0, 1.0) * Mat4::from_scale(Vec3::splat(0.035));
-        cube(matrix, color, 2.4)
+        let radius = 0.20 - 0.06 * phase;
+        let offset = Vec3::new(angle.cos() * radius, 0.08 + phase * 0.62, angle.sin() * radius);
+        cube(base * Mat4::from_translation(offset) * Mat4::from_scale(Vec3::splat(0.035)), color, 2.4)
     }).collect()
 }
 
@@ -597,6 +640,9 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], scanner_until_tic
             let phase = ((sim.tick as f32 + frame_alpha) * 0.75) % 1.0;
             out.cubes.extend(skill_particles(world, bot, frame_alpha, phase));
         }
+        if bot.state == BotState::Marching && revealed(bot.tile) {
+            out.cubes.extend(skill_active_accents(world, bot, sim.tick, frame_alpha));
+        }
         if bot.id == selected_id {
             out.cubes.extend(selection_ring(position, bot));
         }
@@ -649,6 +695,9 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], scanner_until_tic
     }
     for gate in &sim.level.gates {
         let xray = world.cutaway_mode == crate::voxel::CutawayMode::CoreXRay;
+        if revealed(gate.plate) {
+            out.cubes.extend(pressure_plate_state_ring(world, gate.plate, gate.open, sim.tick, frame_alpha));
+        }
         if revealed(gate.plate) || xray {
             let tint = if gate.open { [0.15, 1.0, 0.4] } else { [1.0, 0.55, 0.08] };
             out.model_glow(ModelId::PressurePlate, frame(world, gate.plate, (1, 0), 0.02, 1.0), tint, if gate.open { 3.5 } else { 2.0 });
@@ -682,10 +731,14 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], scanner_until_tic
         let phase = ((sim.tick as f32 + frame_alpha) * 0.5) % 1.0;
         if revealed(entry) || xray {
             out.cubes.extend(portal_ring(world, entry, [0.12, 0.9, 1.0], phase));
+        }
+        if revealed(entry) {
             out.cubes.extend(portal_sparks(world, entry, [0.12, 0.9, 1.0], phase));
         }
         if revealed(exit) || xray {
             out.cubes.extend(portal_ring(world, exit, [1.0, 0.2, 0.9], 1.0 - phase));
+        }
+        if revealed(exit) {
             out.cubes.extend(portal_sparks(world, exit, [1.0, 0.2, 0.9], 1.0 - phase));
         }
     }
@@ -799,6 +852,76 @@ mod tests {
         bot.skills.insert(SkillKind::Builder);
         assert!(skill_particles(&world, &bot, 0.25, 0.5).iter()
             .any(|p| (p.model.w_axis.truncate() - bot_position(&world, &bot, 0.5)).length() > 0.2));
+    }
+
+    #[test]
+    fn revealed_portal_and_plate_accents_are_bounded_deterministic_and_fog_safe() {
+        let world = World::new(1);
+        let entry = TileCoord::new(Face::PosY, 20, 20);
+        let motes = portal_sparks(&world, entry, [0.12, 0.9, 1.0], 0.125);
+        assert_eq!(motes.len(), 4);
+        assert_eq!(motes, portal_sparks(&world, entry, [0.12, 0.9, 1.0], 0.125));
+        let center = frame(&world, entry, (1, 0), 0.0, 1.0).w_axis.truncate();
+        assert!(motes.iter().all(|mote| mote.model.w_axis.truncate().distance(center) < 0.75));
+        assert!(motes.iter().zip(portal_sparks(&world, entry, [0.12, 0.9, 1.0], 0.75))
+            .any(|(a, b)| a.model != b.model));
+
+        let plate = TileCoord::new(Face::PosY, 22, 20);
+        let closed = pressure_plate_state_ring(&world, plate, false, 0, 0.25);
+        assert_eq!(closed.len(), 16);
+        assert!(closed.iter().all(|ring| ring.color[..3] == [1.0, 0.55, 0.08]));
+        assert!(closed.iter().zip(pressure_plate_state_ring(&world, plate, false, 2, 0.25))
+            .any(|(a, b)| a.color[3] != b.color[3]));
+        let open = pressure_plate_state_ring(&world, plate, true, 0, 0.25);
+        assert!(open.iter().all(|ring| ring.color == [0.10, 1.0, 0.65, 2.8]));
+        assert_eq!(open, pressure_plate_state_ring(&world, plate, true, 2, 0.25));
+
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        sim.bots.clear();
+        sim.level.revealed.clear();
+        sim.level.teleporters = vec![(entry, TileCoord::new(Face::PosY, 21, 20))];
+        sim.level.gates = vec![Gate { plate, barrier: TileCoord::new(Face::PosY, 23, 20), open: false }];
+        sim.level.world.cutaway_mode = crate::voxel::CutawayMode::CoreXRay;
+        let hidden = build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert!(hidden.cubes.iter().all(|p| !motes.contains(p) && !closed.contains(p)));
+        sim.level.revealed.extend([entry, plate]);
+        sim.level.world.cutaway_mode = crate::voxel::CutawayMode::Off;
+        let visible = build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert!(motes.iter().all(|mote| visible.cubes.contains(mote)));
+        assert!(closed.iter().all(|ring| visible.cubes.contains(ring)));
+    }
+
+    #[test]
+    fn active_skill_accents_are_deterministic_and_require_revealed_marching_bots() {
+        let world = World::new(1);
+        let tile = TileCoord::new(Face::PosY, 20, 20);
+        let mut bot = Bot::new(0, tile, (1, 0), 7);
+        bot.skills.insert(SkillKind::Builder);
+        let builder = skill_active_accents(&world, &bot, 0, 0.25);
+        assert_eq!(builder.len(), 2);
+        assert_eq!(builder, skill_active_accents(&world, &bot, 0, 0.25));
+        assert!(builder.iter().all(|spark| spark.color[..3] == [0.15, 0.85, 1.0]));
+        for skill in [SkillKind::Basher, SkillKind::Digger, SkillKind::Miner] {
+            bot.skills.clear();
+            bot.skills.insert(skill);
+            let sparks = skill_active_accents(&world, &bot, 3, 0.25);
+            assert_eq!(sparks.len(), 2);
+            assert!(sparks.iter().all(|spark| spark.color[..3] == [1.0, 0.62, 0.12]));
+        }
+
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        bot.skills.clear();
+        bot.skills.insert(SkillKind::Builder);
+        sim.bots = vec![bot];
+        sim.level.revealed.clear();
+        let hidden = build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert!(hidden.cubes.iter().all(|spark| !builder.contains(spark)));
+        sim.level.revealed.insert(tile);
+        let visible = build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert!(builder.iter().all(|spark| visible.cubes.contains(spark)));
+        sim.bots[0].state = BotState::Falling;
+        let falling = build_scene(&sim, &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert!(falling.cubes.iter().all(|spark| !builder.contains(spark)));
     }
 
     #[test]
