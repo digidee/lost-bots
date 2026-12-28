@@ -1,6 +1,6 @@
 use glam::Vec3;
 
-use crate::sim::{GameSim, GameStatus};
+use crate::sim::{GameSim, GameStatus, Hazard};
 use crate::voxel::TileCoord;
 use super::entities;
 
@@ -49,6 +49,11 @@ pub fn collect_dynamic_lights(sim: &GameSim, frame_alpha: f32, sun: Vec3) -> ([[
     for gate in &sim.level.gates {
         let color = if gate.open { [0.15, 1.0, 0.45] } else { [1.0, 0.72, 0.12] };
         add_tile_light(gate.plate, 0.25, color, 4.0, 0.9);
+    }
+    for (&tile, trap) in &sim.level.traps {
+        if trap.hazard == Hazard::TeslaPylon && trap.active(sim.tick) {
+            add_tile_light(tile, 0.75, [0.14, 0.90, 1.0], 5.0, 1.6);
+        }
     }
 
     for bot in &sim.bots {

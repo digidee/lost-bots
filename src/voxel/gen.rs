@@ -6,7 +6,7 @@ use std::cmp::Reverse;
 #[cfg(test)]
 use std::collections::BinaryHeap;
 
-use crate::sim::{Gate, Level, SkillKind, Trap, EAST};
+use crate::sim::{Gate, GateKind, Hazard, Level, SkillKind, Trap, EAST};
 #[cfg(test)]
 use crate::sim::CARDINALS;
 use crate::voxel::block::Block;
@@ -302,7 +302,12 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
         match try_take_index(&route, &mut used, &mut rng, 2..(length / 2) + 1) {
             Some(plate_index) => {
                 match try_take_index(&route, &mut used, &mut rng, plate_index + 1..length - 1) {
-                    Some(barrier_index) => vec![Gate { plate: route[plate_index], barrier: route[barrier_index], open: false }],
+                    Some(barrier_index) => {
+                        let barrier = route[barrier_index];
+                        world.set_height(barrier, 4);
+                        world.overlay.insert(barrier, if theme == PlanetTheme::VolcanicIron { Block::Lava } else { Block::Water });
+                        vec![Gate { plate: route[plate_index], barrier, kind: GateKind::RaiseBridge, open: false }]
+                    }
                     None => {
                         used.remove(&route[plate_index]);
                         Vec::new()
@@ -352,7 +357,7 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
         _ => 9,
     };
     let mut traps = HashMap::new();
-    for _ in 0..trap_count {
+    for trap_index in 0..trap_count {
         let Some(index) = try_take_index(&route, &mut used, &mut rng, 2..length - 1) else {
             break;
         };
@@ -362,10 +367,21 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
             5..=7 => (9, 1),
             _ => (7, 1),
         };
+        let hazards = match planet {
+            1 => vec![Hazard::Spike, Hazard::Vent],
+            2 => vec![Hazard::Crusher, Hazard::Spike, Hazard::Vent],
+            3 => vec![Hazard::Geyser, Hazard::Crusher, Hazard::Spike, Hazard::Vent],
+            _ => vec![Hazard::TeslaPylon, Hazard::Geyser, Hazard::Crusher, Hazard::Spike, Hazard::Vent],
+        };
+        let hazard = if trap_index == 0 {
+            hazards[0]
+        } else {
+            hazards[rng.range(0, hazards.len() as u64 - 1) as usize]
+        };
         traps.insert(
             route[index],
             Trap {
-                hazard: if rng.next() & 1 == 0 { crate::sim::Hazard::Spike } else { crate::sim::Hazard::Vent },
+                hazard,
                 period,
                 active_ticks,
                 offset: rng.range(0, period as u64 - 1) as u32,
@@ -515,9 +531,14 @@ pub fn verify_level_solvability(level: &Level) -> bool {
             });
             if !gate_blocked {
                 let from_h = level.world.height(state.tile);
-                let to_h = level.world.height(next);
-            let hazard = level.world.is_water(next)
-                || matches!(level.world.surface_block(next), Block::Lava | Block::Fragile);
+                let raised_bridge = level.gates.iter().enumerate().any(|(index, gate)| {
+                    gate.kind == GateKind::RaiseBridge
+                        && next == gate.barrier
+                        && state.gates_open & (1 << index) != 0
+                });
+                let to_h = if raised_bridge { from_h.max(crate::voxel::SEA_LEVEL + 1) } else { level.world.height(next) };
+            let hazard = !raised_bridge && (level.world.is_water(next)
+                || matches!(level.world.surface_block(next), Block::Lava | Block::Fragile));
             if !hazard {
                 if to_h > from_h {
                     if state.remaining[skill_index(SkillKind::Climber)] > 0 {

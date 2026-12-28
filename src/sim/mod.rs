@@ -99,6 +99,9 @@ pub struct VoxelEvent { pub tile: TileCoord, pub kind: VoxelEventKind, pub tick:
 pub enum Hazard {
     Spike,
     Vent,
+    Geyser,
+    TeslaPylon,
+    Crusher,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,9 +132,16 @@ impl Trap {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GateKind {
+    Barrier,
+    RaiseBridge,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gate {
     pub plate: TileCoord,
     pub barrier: TileCoord,
+    pub kind: GateKind,
     pub open: bool,
 }
 
@@ -246,9 +256,6 @@ impl Level {
             5..=7 => "HARD",
             _ => "EXPERT",
         }
-    }
-    pub fn trap_active(&self, tile: TileCoord, tick: u32) -> bool {
-        self.traps.get(&tile).is_some_and(|t| t.active(tick))
     }
     pub fn reveal_around(&mut self, center: TileCoord, radius: u32) {
         self.reveal_around_impl(center, radius);
@@ -459,8 +466,10 @@ impl GameSim {
             SkillKind::Basher => {
                 let mut current = tile;
                 let mut debris = Vec::new();
+                let mut acted = vec![tile];
                 for _ in 0..5 {
                     current = step_tile_with_dir(current, direction.0, direction.1).0;
+                    acted.push(current);
                     self.level.tunnel_tiles.insert(current);
                     let floor = self.level.world.height(tile).min(self.level.world.height(current));
                     if self.level.world.surface_block(current) == Block::CrackedRock
@@ -470,11 +479,13 @@ impl GameSim {
                     }
                 }
                 bash_forward(&mut self.level.world, tile, direction);
+                self.destroy_pylons(&acted, VoxelEventKind::Debris);
                 for debris_tile in debris {
                     self.level.voxel_events.push(VoxelEvent { tile: debris_tile, kind: VoxelEventKind::Debris, tick: self.tick });
                 }
             }
             SkillKind::Digger => {
+                self.destroy_pylons(&[tile], VoxelEventKind::Debris);
                 if self.level.world.overlay.get(&tile) == Some(&Block::CrackedRock) {
                     self.level.world.overlay.remove(&tile);
                     self.level.world.mark_dirty(tile);
@@ -641,6 +652,39 @@ impl GameSim {
         }
     }
 
+    fn destroy_pylons(&mut self, tiles: &[TileCoord], event_kind: VoxelEventKind) {
+        for &tile in tiles {
+            if self.level.traps.get(&tile).is_some_and(|trap| trap.hazard == Hazard::TeslaPylon) {
+                self.level.traps.remove(&tile);
+                self.level.voxel_events.push(VoxelEvent { tile, kind: event_kind, tick: self.tick });
+            }
+        }
+    }
+
+    fn resolve_surface_hazard(&self, bot: &mut Bot) -> BotState {
+        if self.level.world.is_water(bot.tile)
+            || matches!(self.level.world.surface_block(bot.tile), Block::Lava)
+        {
+            return BotState::LostToHazard;
+        }
+        let Some(trap) = self.level.traps.get(&bot.tile).copied() else {
+            return BotState::Marching;
+        };
+        if !trap.active(self.tick) {
+            return BotState::Marching;
+        }
+        match trap.hazard {
+            Hazard::Geyser if bot.is_floater() => BotState::Marching,
+            Hazard::Geyser => {
+                bot.direction = (-bot.direction.0, -bot.direction.1);
+                BotState::Marching
+            }
+            Hazard::Spike | Hazard::Vent | Hazard::TeslaPylon | Hazard::Crusher => {
+                BotState::LostToHazard
+            }
+        }
+    }
+
     fn detonate(&mut self, id: u64, mut bot: Bot) {
         let center = bot.tile;
         let target = bot.elev.min(7);
@@ -648,6 +692,7 @@ impl GameSim {
         for dir in CARDINALS {
             affected.push(step_tile_with_dir(center, dir.0, dir.1).0);
         }
+        self.destroy_pylons(&affected, VoxelEventKind::Blast);
         for tile in &affected {
             if self.level.world.height(*tile) > target {
                 self.level.world.set_height(*tile, target);
@@ -694,13 +739,8 @@ impl GameSim {
             if bot.fall_ticks == 0 {
                 bot.state = if bot.fall_distance > SAFE_DROP && !bot.is_floater() {
                     BotState::Splatted
-                } else if self.level.world.is_water(bot.tile)
-                    || matches!(self.level.world.surface_block(bot.tile), Block::Lava)
-                    || self.level.trap_active(bot.tile, self.tick)
-                {
-                    BotState::LostToHazard
                 } else {
-                    BotState::Marching
+                    self.resolve_surface_hazard(&mut bot)
                 };
             }
             self.put_bot(bot);
@@ -735,7 +775,9 @@ impl GameSim {
             bot.miner_steps -= 1;
         }
         if bot.depth == 0
-            && self.level.gates.iter().any(|gate| !gate.open && gate.barrier == next)
+            && self.level.gates.iter().any(|gate| {
+                gate.kind == GateKind::Barrier && !gate.open && gate.barrier == next
+            })
         {
             bot.direction = (-bot.direction.0, -bot.direction.1);
             self.put_bot(bot);
@@ -784,6 +826,17 @@ impl GameSim {
             for gate in &mut self.level.gates {
                 if !gate.open && gate.plate == next {
                     gate.open = true;
+                    if gate.kind == GateKind::RaiseBridge {
+                        let plate_height = self.level.world.height(next).max(crate::voxel::SEA_LEVEL + 1);
+                        self.level.world.set_height(gate.barrier, plate_height);
+                        self.level.world.overlay.insert(gate.barrier, Block::Bridge);
+                        self.level.world.mark_dirty(gate.barrier);
+                        self.level.voxel_events.push(VoxelEvent {
+                            tile: gate.barrier,
+                            kind: VoxelEventKind::Build,
+                            tick: self.tick,
+                        });
+                    }
                     self.level.revealed.insert(gate.barrier);
                 }
             }
@@ -808,14 +861,11 @@ impl GameSim {
             bot.state = BotState::Falling;
             bot.fall_distance = old_h - bot.elev;
             bot.fall_ticks = bot.fall_distance;
-        } else if bot.depth == 0 && (self.level.world.is_water(bot.tile)
-            || matches!(self.level.world.surface_block(bot.tile), Block::Lava)
-            || self.level.trap_active(bot.tile, self.tick))
-        {
-            bot.state = BotState::LostToHazard;
         } else if bot.depth == 0 && bot.tile == self.level.ship_tile {
             bot.state = BotState::Rescued;
             self.saved += 1;
+        } else if bot.depth == 0 {
+            bot.state = self.resolve_surface_hazard(&mut bot);
         }
         self.level.reveal_around(bot.tile, FOG_RADIUS);
         if bot.depth == 0 && self.level.world.surface_block(next) == Block::Fragile {
@@ -1196,6 +1246,7 @@ mod tests {
         level.gates.push(Gate {
             plate: TileCoord::new(Face::PosY, 21, 20),
             barrier: TileCoord::new(Face::PosY, 22, 20),
+            kind: GateKind::Barrier,
             open: false,
         });
         let mut g = GameSim::new(level);
@@ -1214,6 +1265,86 @@ mod tests {
         assert!(g.level.gates[0].open);
         for _ in 0..5 { g.tick(); }
         assert_eq!(g.bot(0).unwrap().tile, g.level.gates[0].barrier);
+    }
+
+    #[test]
+    fn geyser_reverses_surface_bots_but_floaters_pass() {
+        let mut level = flat_level();
+        let tile = TileCoord::new(Face::PosY, 21, 20);
+        level.traps.insert(tile, Trap { hazard: Hazard::Geyser, period: 4, active_ticks: 1, offset: 3 });
+        let mut g = GameSim::new(level.clone());
+        g.tick();
+        assert_eq!(g.bot(0).unwrap().state, BotState::Marching);
+        assert_eq!(g.bot(0).unwrap().direction, WEST);
+
+        let mut g = GameSim::new(level);
+        assert!(g.assign_skill(0, SkillKind::Floater));
+        g.tick();
+        assert_eq!(g.bot(0).unwrap().state, BotState::Marching);
+        assert_eq!(g.bot(0).unwrap().direction, EAST);
+    }
+
+    #[test]
+    fn tesla_pylons_are_destroyed_by_blasts_and_excavation() {
+        for skill in [SkillKind::Digger, SkillKind::Basher] {
+            let mut level = flat_level();
+            let pylon = if skill == SkillKind::Digger { level.pod_tile } else { level.route[1] };
+            level.traps.insert(pylon, Trap { hazard: Hazard::TeslaPylon, period: 4, active_ticks: 1, offset: 3 });
+            let mut g = GameSim::new(level);
+            assert!(g.assign_skill(0, skill));
+            assert!(!g.level.traps.contains_key(&pylon));
+            assert!(g.level.voxel_events.iter().any(|event| event.tile == pylon
+                && event.kind == VoxelEventKind::Debris));
+        }
+
+        let mut level = flat_level();
+        let pylon = TileCoord::new(Face::PosY, 21, 20);
+        level.traps.insert(pylon, Trap { hazard: Hazard::TeslaPylon, period: 4, active_ticks: 1, offset: 3 });
+        let mut g = GameSim::new(level);
+        g.bots[0].bomb_ticks = Some(1);
+        g.tick();
+        assert!(!g.level.traps.contains_key(&pylon));
+        assert!(g.level.voxel_events.iter().any(|event| event.tile == pylon
+            && event.kind == VoxelEventKind::Blast));
+    }
+
+    #[test]
+    fn tesla_and_crusher_are_lethal_only_on_active_surface_tiles() {
+        for hazard in [Hazard::TeslaPylon, Hazard::Crusher] {
+            let mut level = flat_level();
+            let tile = TileCoord::new(Face::PosY, 21, 20);
+            level.traps.insert(tile, Trap { hazard, period: 4, active_ticks: 1, offset: 3 });
+            let mut g = GameSim::new(level);
+            g.tick();
+            assert_eq!(g.bot(0).unwrap().state, BotState::LostToHazard);
+
+            let mut level = flat_level();
+            level.traps.insert(tile, Trap { hazard, period: 4, active_ticks: 1, offset: 3 });
+            let mut g = GameSim::new(level);
+            g.bots[0].depth = 1;
+            assert!(g.assign_skill(0, SkillKind::Digger));
+            g.tick();
+            assert_eq!(g.bot(0).unwrap().state, BotState::Marching);
+        }
+    }
+
+    #[test]
+    fn raise_bridge_plate_builds_bridge_and_emits_build_event() {
+        let mut level = flat_level();
+        let plate = TileCoord::new(Face::PosY, 21, 20);
+        let barrier = TileCoord::new(Face::PosY, 22, 20);
+        level.world.set_height(plate, 3);
+        level.world.set_height(barrier, 4);
+        level.world.overlay.insert(barrier, Block::Water);
+        level.gates.push(Gate { plate, barrier, kind: GateKind::RaiseBridge, open: false });
+        let mut g = GameSim::new(level);
+        g.tick();
+        assert!(g.level.gates[0].open);
+        assert_eq!(g.level.world.height(barrier), crate::voxel::SEA_LEVEL + 1);
+        assert_eq!(g.level.world.surface_block(barrier), Block::Bridge);
+        assert!(g.level.revealed.contains(&barrier));
+        assert!(g.level.voxel_events.iter().any(|event| event.tile == barrier
+            && event.kind == VoxelEventKind::Build && event.tick == g.tick));
     }
 
     #[test]

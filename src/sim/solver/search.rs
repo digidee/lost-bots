@@ -91,6 +91,14 @@ pub fn path_blocks(
     false
 }
 
+fn raised_bridge(level: &Level, gates_open: u8, tile: TileCoord) -> bool {
+    level.gates.iter().enumerate().any(|(index, gate)| {
+        gate.kind == crate::sim::GateKind::RaiseBridge
+            && gate.barrier == tile
+            && gates_open & (1 << index) != 0
+    })
+}
+
 pub fn plan_with_weights(
     level: &Level,
     start: State,
@@ -251,6 +259,7 @@ pub fn plan_search(
                 overshoot,
                 current.elev,
                 current.remaining,
+                raised_bridge(level, current.gates_open, overshoot),
             );
             for redirect in [Redirect::Left, Redirect::Right, Redirect::Reverse] {
                 if current.remaining[0] == 0 {
@@ -305,9 +314,10 @@ pub fn plan_search(
         }
         let next_tile = teleport_exit(level, raw_next);
         let old_height = current.elev;
-        let new_height = level.world.height(raw_next);
-        let hazard = level.world.is_water(raw_next)
-            || matches!(level.world.surface_block(raw_next), Block::Lava | Block::Fragile);
+        let bridge_raised = raised_bridge(level, current.gates_open, raw_next);
+        let new_height = if bridge_raised { old_height.max(crate::voxel::SEA_LEVEL + 1) } else { level.world.height(raw_next) };
+        let hazard = !bridge_raised && (level.world.is_water(raw_next)
+            || matches!(level.world.surface_block(raw_next), Block::Lava | Block::Fragile));
         let wall = new_height > old_height;
         let dangerous_drop = old_height > new_height && old_height - new_height > SAFE_DROP;
 
@@ -408,6 +418,7 @@ pub fn plan_search(
                     overshoot,
                     previous.elev,
                     previous.remaining,
+                    raised_bridge(level, previous.gates_open, overshoot),
                 ) {
                     actions.insert(previous.state, SolverAction::Skill { tile, skill });
                 }
@@ -431,10 +442,11 @@ pub fn overshoot_fix_skill(
     overshoot: TileCoord,
     old_height: u8,
     remaining: [u8; 7],
+    raised_bridge: bool,
 ) -> Result<Option<SkillKind>, ()> {
-    let new_height = level.world.height(overshoot);
-    let hazard = level.world.is_water(overshoot)
-        || matches!(level.world.surface_block(overshoot), Block::Lava | Block::Fragile);
+    let new_height = if raised_bridge { old_height.max(crate::voxel::SEA_LEVEL + 1) } else { level.world.height(overshoot) };
+    let hazard = !raised_bridge && (level.world.is_water(overshoot)
+        || matches!(level.world.surface_block(overshoot), Block::Lava | Block::Fragile));
     let wall = new_height > old_height;
     let drop = old_height > new_height && old_height - new_height > SAFE_DROP;
     if !hazard && !wall && !drop {

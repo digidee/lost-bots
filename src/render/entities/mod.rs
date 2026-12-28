@@ -265,6 +265,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
             out.cubes.extend(trap_active_flare(world, *tile, frame_alpha));
         }
     }
+    out.cubes.extend(dynamic_trap_vfx(world, sim, frame_alpha));
     for gate in &sim.level.gates {
         let xray = world.cutaway_mode == crate::voxel::CutawayMode::CoreXRay;
         if revealed(gate.plate) {
@@ -290,6 +291,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
             }
         }
     }
+    out.cubes.extend(gate_conduit_traces(world, sim, frame_alpha));
     for &(entry, exit) in &sim.level.teleporters {
         let xray = world.cutaway_mode == crate::voxel::CutawayMode::CoreXRay;
         if revealed(entry) || xray {
@@ -320,7 +322,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::{Gate, Hazard, Trap, VoxelEvent, VoxelEventKind};
+    use crate::sim::{Gate, GateKind, Hazard, Trap, VoxelEvent, VoxelEventKind};
     use crate::voxel::{Face, FACE_N};
 
     #[test]
@@ -650,7 +652,7 @@ mod tests {
         sim.bots.clear();
         sim.level.revealed.clear();
         sim.level.teleporters = vec![(entry, TileCoord::new(Face::PosY, 21, 20))];
-        sim.level.gates = vec![Gate { plate, barrier: TileCoord::new(Face::PosY, 23, 20), open: false }];
+        sim.level.gates = vec![Gate { plate, barrier: TileCoord::new(Face::PosY, 23, 20), kind: GateKind::Barrier, open: false }];
         sim.level.world.cutaway_mode = crate::voxel::CutawayMode::CoreXRay;
         let hidden = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         assert!(hidden.cubes.iter().all(|p| !motes.contains(p) && !closed.contains(p)));
@@ -1147,7 +1149,7 @@ mod tests {
             sim.level.built_tiles.insert(candidates[8]);
             sim.level.tunnel_tiles.insert(candidates[1]);
             sim.level.traps.insert(candidates[2], Trap { hazard: Hazard::Vent, period: 8, active_ticks: 1, offset: 0 });
-            sim.level.gates.push(Gate { plate: candidates[3], barrier: candidates[4], open: false });
+            sim.level.gates.push(Gate { plate: candidates[3], barrier: candidates[4], kind: GateKind::Barrier, open: false });
             sim.level.teleporters.push((candidates[5], candidates[6]));
             sim.level.ship_tile = candidates[7];
             sim.level.pod_tile = candidates[9];
@@ -1430,7 +1432,7 @@ mod tests {
         let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
         sim.bots.clear();
         let barrier = TileCoord::new(Face::PosY, 22, 20);
-        sim.level.gates.push(Gate { plate: TileCoord::new(Face::PosY, 21, 20), barrier, open: true });
+        sim.level.gates.push(Gate { plate: TileCoord::new(Face::PosY, 21, 20), barrier, kind: GateKind::Barrier, open: true });
         sim.level.revealed.insert(barrier);
         let first = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
         let second = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
@@ -1442,6 +1444,45 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_trap_and_gate_conduit_vfx_are_wired_and_respect_reveal() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(4, 1));
+        sim.bots.clear();
+        sim.level.traps.clear();
+        sim.level.gates.clear();
+        sim.level.revealed.clear();
+        let tiles = [
+            TileCoord::new(Face::PosY, 20, 20),
+            TileCoord::new(Face::PosY, 21, 20),
+            TileCoord::new(Face::PosY, 22, 20),
+        ];
+        for (tile, hazard) in tiles.into_iter().zip([
+            Hazard::Geyser,
+            Hazard::TeslaPylon,
+            Hazard::Crusher,
+        ]) {
+            sim.level.traps.insert(tile, Trap { hazard, period: 4, active_ticks: 1, offset: 0 });
+        }
+        let plate = TileCoord::new(Face::PosY, 23, 20);
+        let barrier = TileCoord::new(Face::PosY, 24, 20);
+        sim.level.gates.push(Gate { plate, barrier, kind: GateKind::RaiseBridge, open: false });
+        sim.level.revealed.extend(tiles);
+        sim.level.revealed.insert(plate);
+
+        let trap_vfx = dynamic_trap_vfx(&sim.level.world, &sim, 0.25);
+        let conduit_vfx = gate_conduit_traces(&sim.level.world, &sim, 0.25);
+        assert!(trap_vfx.len() >= 3);
+        assert!(!conduit_vfx.is_empty());
+        let visible = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert!(trap_vfx.iter().all(|effect| visible.cubes.contains(effect)));
+        assert!(conduit_vfx.iter().all(|effect| visible.cubes.contains(effect)));
+
+        sim.level.revealed.clear();
+        let hidden = build_scene(&sim, &[], &[], 0, &HashMap::new(), u64::MAX, 0.25, Vec3::Y);
+        assert!(trap_vfx.iter().all(|effect| !hidden.cubes.contains(effect)));
+        assert!(conduit_vfx.iter().all(|effect| !hidden.cubes.contains(effect)));
+    }
+
+    #[test]
     fn closed_gate_curtains_and_active_trap_flares_respect_state_and_reveal() {
         let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
         sim.bots.clear();
@@ -1449,7 +1490,7 @@ mod tests {
         let plate = TileCoord::new(Face::PosY, 21, 20);
         let barrier = TileCoord::new(Face::PosY, 22, 20);
         let trap_tile = TileCoord::new(Face::PosY, 23, 20);
-        sim.level.gates.push(Gate { plate, barrier, open: false });
+        sim.level.gates.push(Gate { plate, barrier, kind: GateKind::Barrier, open: false });
         sim.level.traps.insert(trap_tile, Trap { hazard: Hazard::Spike, period: 4, active_ticks: 1, offset: 0 });
 
         let curtain_colors = [[0.12, 0.90, 1.0], [1.0, 0.34, 0.22]];

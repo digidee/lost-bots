@@ -355,8 +355,8 @@ fn material_emissive_atlas_packing() {
     sim.level.world.overlay.insert(tiles[3], Block::Lava);
     sim.level.teleporters = vec![(tiles[4], tiles[5])];
     sim.level.gates = vec![
-        crate::sim::Gate { plate: tiles[4], barrier: tiles[6], open: false },
-        crate::sim::Gate { plate: tiles[4], barrier: tiles[7], open: true },
+        crate::sim::Gate { plate: tiles[4], barrier: tiles[6], kind: crate::sim::GateKind::Barrier, open: false },
+        crate::sim::Gate { plate: tiles[4], barrier: tiles[7], kind: crate::sim::GateKind::Barrier, open: true },
     ];
     sim.level.pod_tile = tiles[8];
     sim.level.ship_tile = tiles[9];
@@ -383,8 +383,8 @@ fn collect_dynamic_lights_prioritizes_props_and_night_headlights() {
     sim.level.ship_tile = tile(Face::PosY, 2);
     sim.level.teleporters = vec![(tile(Face::PosY, 3), tile(Face::PosY, 4))];
     sim.level.gates = vec![
-        crate::sim::Gate { plate: tile(Face::PosY, 5), barrier: tile(Face::PosY, 6), open: false },
-        crate::sim::Gate { plate: tile(Face::PosY, 7), barrier: tile(Face::PosY, 8), open: true },
+        crate::sim::Gate { plate: tile(Face::PosY, 5), barrier: tile(Face::PosY, 6), kind: crate::sim::GateKind::Barrier, open: false },
+        crate::sim::Gate { plate: tile(Face::PosY, 7), barrier: tile(Face::PosY, 8), kind: crate::sim::GateKind::Barrier, open: true },
     ];
     for u in 1..=9 { sim.level.revealed.insert(tile(Face::PosY, u)); }
 

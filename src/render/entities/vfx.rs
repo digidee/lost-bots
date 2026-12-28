@@ -1,9 +1,10 @@
 use glam::{Mat3, Mat4, Vec3};
 
-use crate::sim::{Bot, BotState, GameSim, GameStatus, SkillKind, VoxelEventKind};
+use crate::sim::{Bot, BotState, GameSim, GameStatus, Hazard, SkillKind, TrapState, VoxelEventKind};
 use crate::voxel::{surface_pos_for, sphere_to_tile, PlanetTheme, TileCoord, World};
 use crate::render::models::ModelId;
 use super::bots::{bot_frame, bot_position};
+use super::frame_at_forward;
 use super::{cube, frame, frame_at, EInst, SCANNER_DURATION_TICKS, SCANNER_RADIUS_TILES};
 
 pub fn skill_particles(world: &World, bot: &Bot, frame_alpha: f32, phase: f32) -> Vec<EInst> {
@@ -530,4 +531,143 @@ pub fn skill_preview_markers(
             )
         })
         .collect()
+}
+
+pub fn dynamic_trap_vfx(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    let mut out = Vec::new();
+    let time = sim.tick as f32 + frame_alpha;
+    for (&tile, trap) in &sim.level.traps {
+        if !sim.level.revealed.contains(&tile) {
+            continue;
+        }
+        let state = trap.state(sim.tick);
+        let base = frame(world, tile, (1, 0), 0.0, 1.0);
+        match trap.hazard {
+            Hazard::Geyser => {
+                let color = match world.theme {
+                    PlanetTheme::Terran => [0.42, 0.95, 0.58],
+                    PlanetTheme::Archipelago => [0.20, 0.88, 1.0],
+                    PlanetTheme::FrozenAlpine => [0.72, 0.90, 1.0],
+                    PlanetTheme::VolcanicIron => [1.0, 0.48, 0.12],
+                    PlanetTheme::AetherDesert => [1.0, 0.80, 0.38],
+                };
+                let count = match state {
+                    TrapState::Safe => 3,
+                    TrapState::Warning => 8,
+                    TrapState::Active => 14,
+                };
+                let height = match state {
+                    TrapState::Safe => 0.34,
+                    TrapState::Warning => 0.72,
+                    TrapState::Active => 1.55,
+                };
+                for wisp in 0..count {
+                    let phase = (wisp as f32 / count as f32 + time * 0.32).fract();
+                    let angle = wisp as f32 * 2.399_963 + time * (2.0 + phase * 2.0);
+                    let radius = 0.08 + phase * 0.22;
+                    let offset = Vec3::new(angle.cos() * radius, 0.06 + phase * height, angle.sin() * radius);
+                    let glow = match state {
+                        TrapState::Safe => 0.45,
+                        TrapState::Warning => 1.8 + phase * 1.8,
+                        TrapState::Active => 2.8 + phase * 2.2,
+                    };
+                    out.push(cube(base * Mat4::from_translation(offset)
+                        * Mat4::from_scale(Vec3::new(0.055, 0.075 + phase * 0.11, 0.055)), color, glow));
+                }
+            }
+            Hazard::TeslaPylon => {
+                for segment in 0..4 {
+                    out.push(cube(base * Mat4::from_translation(Vec3::new(0.0, 0.12 + segment as f32 * 0.22, 0.0))
+                        * Mat4::from_scale(Vec3::new(0.16 - segment as f32 * 0.025, 0.12, 0.16)),
+                        [0.075, 0.085, 0.12], 0.15));
+                }
+                if state != TrapState::Safe {
+                    for bolt in 0..7 {
+                        let spin = if bolt % 2 == 0 { 3.0 } else { -2.0 };
+                        let angle = bolt as f32 * 2.399_963 + time * spin;
+                        let y = 0.30 + bolt as f32 * 0.13;
+                        let radius = 0.10 + 0.09 * (time * 11.0 + bolt as f32).sin().abs();
+                        let offset = Vec3::new(angle.cos() * radius, y, angle.sin() * radius);
+                        let color = if bolt % 2 == 0 { [0.12, 0.92, 1.0] } else { [0.62, 0.30, 1.0] };
+                        out.push(cube(base * Mat4::from_rotation_y(angle) * Mat4::from_translation(offset)
+                            * Mat4::from_scale(Vec3::new(0.035, 0.12, 0.035)), color, 3.4));
+                    }
+                }
+            }
+            Hazard::Crusher => {
+                let tremble = if state == TrapState::Warning { (time * 38.0).sin() * 0.025 } else { 0.0 };
+                let lift = match state {
+                    TrapState::Safe => 0.95,
+                    TrapState::Warning => 0.82 + tremble,
+                    TrapState::Active => 0.10,
+                };
+                let color = if state == TrapState::Warning { [0.22, 0.18, 0.15] } else { [0.12, 0.14, 0.17] };
+                let glow = if state == TrapState::Warning { 1.4 + 0.8 * (time * 12.0).sin().abs() } else { 0.0 };
+                out.push(cube(base * Mat4::from_translation(Vec3::new(tremble, lift, -tremble))
+                    * Mat4::from_scale(Vec3::new(0.72, 0.20, 0.72)), color, glow));
+                if state != TrapState::Safe {
+                    out.push(cube(base * Mat4::from_translation(Vec3::new(0.0, lift - 0.11, 0.0))
+                        * Mat4::from_scale(Vec3::new(0.60, 0.018, 0.60)),
+                        if state == TrapState::Warning { [1.0, 0.55, 0.08] } else { [0.80, 0.25, 0.10] },
+                        if state == TrapState::Warning { 2.8 } else { 1.2 }));
+                }
+            }
+            Hazard::Spike | Hazard::Vent => {}
+        }
+    }
+    out
+}
+
+fn conduit_path(from: TileCoord, to: TileCoord) -> Vec<TileCoord> {
+    let mut queue = std::collections::VecDeque::from([from]);
+    let mut parents = std::collections::HashMap::from([(from, from)]);
+    while let Some(tile) = queue.pop_front() {
+        if tile == to {
+            let mut path = vec![to];
+            let mut cursor = to;
+            while cursor != from {
+                cursor = parents[&cursor];
+                path.push(cursor);
+            }
+            path.reverse();
+            return path;
+        }
+        if parents.len() >= 6_000 {
+            break;
+        }
+        for dir in crate::sim::CARDINALS {
+            let (next, _) = crate::voxel::step_tile_with_dir(tile, dir.0, dir.1);
+            if parents.contains_key(&next) {
+                continue;
+            }
+            parents.insert(next, tile);
+            queue.push_back(next);
+        }
+    }
+    Vec::new()
+}
+
+pub fn gate_conduit_traces(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    let mut out = Vec::new();
+    let time = sim.tick as f32 + frame_alpha;
+    for gate in &sim.level.gates {
+        if !sim.level.revealed.contains(&gate.plate) {
+            continue;
+        }
+        let path = conduit_path(gate.plate, gate.barrier);
+        for pair in path.windows(2) {
+            let (from, to) = (pair[0], pair[1]);
+            let position = surface_pos_for(from, world.height(from));
+            let forward = surface_pos_for(to, world.height(to)) - position;
+            let pulse = 0.5 + 0.5 * (time * 4.0 + from.index() as f32 * 0.3).sin();
+            let color = if gate.open {
+                if from.index() % 2 == 0 { [0.12, 1.0, 0.55] } else { [0.12, 0.85, 1.0] }
+            } else {
+                [1.0, 0.55 + pulse * 0.20, 0.08]
+            };
+            out.push(cube(frame_at_forward(position, from.normal(), forward, 0.035, 1.0)
+                * Mat4::from_scale(Vec3::new(0.16, 0.012, 0.035)), color, if gate.open { 3.2 } else { 1.4 + pulse }));
+        }
+    }
+    out
 }

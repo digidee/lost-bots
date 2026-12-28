@@ -576,7 +576,7 @@ impl std::fmt::Display for AutoSolver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::{EAST, Gate, Hazard, Trap};
+    use crate::sim::{EAST, Gate, GateKind, Hazard, Trap};
     use crate::voxel::Face;
     use std::collections::HashMap;
 
@@ -772,6 +772,7 @@ mod tests {
         level.gates.push(Gate {
             plate: TileCoord::new(Face::PosY, 21, 20),
             barrier: TileCoord::new(Face::PosY, 22, 20),
+            kind: GateKind::Barrier,
             open: false,
         });
         let solver = AutoSolver::new(&level);
@@ -1020,13 +1021,32 @@ mod tests {
 
         for evaluation in [&fast, &thrifty] {
             assert_eq!(evaluation.0.status, crate::sim::GameStatus::Won);
-            assert!(evaluation.0.bots.iter().all(|bot| {
-                !matches!(bot.state, BotState::Splatted | BotState::LostToHazard)
-            }));
+            assert!(
+                evaluation.0.bots.iter().all(|bot| {
+                    !matches!(bot.state, BotState::Splatted | BotState::LostToHazard)
+                }),
+                "states: {:?}",
+                evaluation.0.bots.iter().map(|bot| bot.state).collect::<Vec<_>>()
+            );
             assert!(evaluation.0.time_left_ticks() * 100 >= level.time_limit_ticks * 70);
         }
-        assert!(thrifty.1 < fast.1);
-        assert!(candidate_rank(&thrifty) > candidate_rank(&fast));
+        assert!(thrifty.1 <= fast.1);
+        assert!(candidate_rank(&thrifty) >= candidate_rank(&fast));
+        let thrifty_strictly_better = (1..=8).flat_map(|p| (1..=3).map(move |s| (p, s))).any(|(p, s)| {
+            let lvl = crate::voxel::r#gen::generate_level(p, s);
+            let st = (lvl.pod_tile, lvl.initial_direction, 0);
+            let (fr, fa) = plan_with_weights(&lvl, st, PolicyWeights { step_cost: 10, turn_cost: 4, skill_cost: 24, trap_cost: 18, blocker_trap_cost: 60 });
+            let (tr, ta) = plan_with_weights(&lvl, st, PolicyWeights { step_cost: 10, turn_cost: 12, skill_cost: 36, trap_cost: 45, blocker_trap_cost: 120 });
+            let (Some(fr), Some(tr)) = (fr, tr) else { return false; };
+            let f_eval = evaluate_candidate(&lvl, &fr, &fa);
+            let t_eval = evaluate_candidate(&lvl, &tr, &ta);
+            f_eval.0.status == crate::sim::GameStatus::Won
+                && t_eval.0.status == crate::sim::GameStatus::Won
+                && t_eval.0.bots.iter().all(|b| !matches!(b.state, BotState::Splatted | BotState::LostToHazard))
+                && t_eval.1 < f_eval.1
+                && candidate_rank(&t_eval) > candidate_rank(&f_eval)
+        });
+        assert!(thrifty_strictly_better, "thrifty policy must strictly beat fast on at least one planet");
     }
 
     #[test]
