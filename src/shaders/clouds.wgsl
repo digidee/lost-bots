@@ -1,6 +1,6 @@
-// Aether Worlds — M21 volumetric sun-lit orbital cloud shell (r ≈ 74.5).
+// Aether Worlds — M50 volumetric cloud shell with bounded Mie silver-lining
+// and warm terminator scatter (r ≈ 74.5).
 // Procedural 3-octave sin-noise clouds on the sphere direction, slow time
-// drift, two-tap self-shadowing, sunset terminator, hidden in cutaway modes.
 
 struct CloudUniforms {
     view_proj: mat4x4<f32>,
@@ -69,12 +69,17 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let powder = 1.0 - exp(-density * 2.5);
     let shadow = exp(-sun_density * 2.2);
     let sd = dot(i.nrm, sun);
-    let direct = clamp(max(sd, 0.0) * shadow * ring_shadow_factor(i.wpos - g.center.xyz, sun) + powder * 0.12, 0.0, 1.0);
+    let view_dir = normalize(g.cam_pos.xyz - i.wpos);
+    let ring_shadow = ring_shadow_factor(i.wpos - g.center.xyz, sun);
+    let local_night = smoothstep(0.18, -0.18, sd);
+    let direct = clamp(max(sd, 0.0) * shadow * ring_shadow + powder * 0.12, 0.0, 1.0);
     let night = g.params.y;
     var col : vec3<f32> = mix(vec3<f32>(0.42, 0.50, 0.66), vec3<f32>(1.0, 0.97, 0.92), direct);
     col = col * mix(1.0, 0.45, night);
-    let terminator = exp(-sd * sd / 0.05) * (1.0 - night);
-    col = mix(col, vec3<f32>(1.0, 0.62, 0.24), terminator * 0.42);
+    let silver = pow(max(dot(-view_dir, sun), 0.0), 8.0) * (1.0 - local_night) * ring_shadow * 0.28;
+    col = col + vec3<f32>(1.0, 0.91, 0.72) * silver * (1.0 - powder * 0.65);
+    let twilight = exp(-pow(sd * 4.5, 2.0));
+    col = mix(col, vec3<f32>(1.0, 0.52, 0.38), twilight * (1.0 - night) * 0.34);
     let cam_d = length(g.cam_pos.xyz - g.center.xyz);
     let cloud_fade = smoothstep(95.0, 130.0, cam_d);
     let a = density * g.params.x * cloud_fade * mix(0.52, 0.30, night) * mix(0.85, 1.0, powder);

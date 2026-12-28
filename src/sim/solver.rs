@@ -502,6 +502,7 @@ pub struct BenchReport {
     pub wins: u64,
     pub total_saved: usize,
     pub total_lost: usize,
+    pub total_skills: u64,
     total_time_left_pct: u64,
 }
 
@@ -521,6 +522,10 @@ impl BenchReport {
         } else {
             self.total_time_left_pct as f64 / self.runs as f64
         }
+    }
+
+    pub fn avg_skills(&self) -> f32 {
+        self.total_skills as f32 / self.runs.max(1) as f32
     }
 
     pub fn format_ascii(&self) -> String {
@@ -554,13 +559,14 @@ impl BenchReport {
         }
         writeln!(
             output,
-            "TOTAL  runs={} wins={} saved={} lost={} survival={:.2}% avg_time_left={:.2}%",
+            "TOTAL  runs={} wins={} saved={} lost={} survival={:.2}% avg_time_left={:.2}% avg_skills={:.2}",
             self.runs,
             self.wins,
             self.total_saved,
             self.total_lost,
             self.survival_pct(),
-            self.avg_time_left_pct()
+            self.avg_time_left_pct(),
+            self.avg_skills()
         )
         .unwrap();
         output
@@ -574,6 +580,7 @@ pub fn run_benchmark(planets: u32, seeds: u64) -> BenchReport {
         wins: 0,
         total_saved: 0,
         total_lost: 0,
+        total_skills: 0,
         total_time_left_pct: 0,
     };
     for planet in 1..=planets {
@@ -598,6 +605,7 @@ pub fn run_benchmark(planets: u32, seeds: u64) -> BenchReport {
             report.wins += u64::from(won);
             report.total_saved += sim.saved;
             report.total_lost += lost;
+            report.total_skills += u64::from(solver.skills_assigned);
             report.total_time_left_pct += u64::from(sim.time_left_ticks() * 100 / time_limit);
             report.results.push(BenchRun {
                 planet,
@@ -1590,7 +1598,9 @@ mod tests {
         let report = run_benchmark(5, 2);
         assert_eq!(report.wins, 10);
         assert!(report.survival_pct() >= 99.0);
-        assert!(report.format_ascii().is_ascii());
+        let report = report.format_ascii();
+        assert!(report.contains("avg_skills="));
+        assert!(report.is_ascii());
     }
 
     #[test]
