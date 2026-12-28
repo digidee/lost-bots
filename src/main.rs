@@ -246,6 +246,12 @@ impl State {
             KeyCode::KeyT => self.action(HudAction::ToggleRoutePreview),
             KeyCode::KeyL => self.action(HudAction::CycleSunMode),
             KeyCode::KeyY => self.action(HudAction::ToggleRayTracing),
+            KeyCode::KeyU => {
+                let ss = self.renderer.toggle_supersample();
+                self.sound(Sfx::AutoToggle);
+                self.hud.scanner_text = format!("SUPERSAMPLE {ss}X");
+                self.scanner_until = self.sim.tick + render::entities::SCANNER_DURATION_TICKS;
+            }
             KeyCode::F12 => {
                 let filename = format!("screenshots/lost_bots_p{}_s{}_t{}.png", self.config.planet, self.config.seed, self.sim.tick);
                 let size = self.window.inner_size();

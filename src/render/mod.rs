@@ -165,6 +165,7 @@ pub struct Renderer {
     pub egui_renderer: egui_wgpu::Renderer,
     pub egui_ctx: egui::Context,
     pub sun_mode: SunMode,
+    pub supersample: u32,
 }
 
 fn material_atlas_texel(sim: &GameSim, tile: TileCoord, discovered: bool) -> [u8; 4] {
@@ -323,7 +324,8 @@ impl Renderer {
             entity_vbuf, entity_ibuf, inst_buf, inst_bg, models_bg, model_lib, model_batches: Vec::new(), packed: Vec::new(),
             globe_vbuf, globe_ibuf, globe_icount,
             ring_vbuf, ring_ibuf, ring_icount,
-            post, egui_renderer, egui_ctx, sun_mode: SunMode::Day }
+            post, egui_renderer, egui_ctx, sun_mode: SunMode::Day,
+            supersample: std::env::var("LOST_BOTS_SUPERSAMPLE").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(2).clamp(1, 2) }
     }
 
     pub fn ray_tracing_enabled(&self) -> bool {
@@ -336,6 +338,12 @@ impl Renderer {
 
     pub fn reset_temporal_history(&mut self) {
         self.post.reset_temporal_history();
+    }
+
+    pub fn toggle_supersample(&mut self) -> u32 {
+        self.supersample = if self.supersample == 2 { 1 } else { 2 };
+        self.reset_temporal_history();
+        self.supersample
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -455,7 +463,7 @@ impl Renderer {
         let time = render_time(sim.tick, frame_alpha);
         let discovered: Vec<u8> = (0..6 * FACE_TILES).map(|i| if sim.level.revealed.contains(&TileCoord::new(Face::ALL[i / FACE_TILES], (i % FACE_TILES) as u32 / 64, (i % 64) as u32)) { 255 } else { 0 }).collect();
         self.chunk_cache.sync(&mut sim.level.world);
-        let render_scale = std::env::var("LOST_BOTS_SUPERSAMPLE").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(2).clamp(1, 2);
+        let render_scale = self.supersample.clamp(1, 2);
         let render_size = [size[0].saturating_mul(render_scale).max(1), size[1].saturating_mul(render_scale).max(1)];
         self.post.ensure(render_size);
         let aspect = size[0] as f32 / size[1].max(1) as f32;
@@ -828,6 +836,19 @@ mod tests {
         renderer.reset_temporal_history();
 
         assert!(renderer.post.temporal_history_is_reset());
+    }
+
+    #[test]
+    fn toggle_supersample_alternates_and_resets_temporal_history() {
+        let gpu = Gpu::headless();
+        let mut renderer = Renderer::new(&gpu);
+        renderer.supersample = 2;
+
+        for expected in [1, 2] {
+            renderer.post.set_temporal_history_for_test();
+            assert_eq!(renderer.toggle_supersample(), expected);
+            assert!(renderer.post.temporal_history_is_reset());
+        }
     }
 
     #[test]
