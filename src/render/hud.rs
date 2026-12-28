@@ -165,9 +165,31 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             ui.label(format!("S:{}", hud.seed));
             button(ui, "Reroll", HudAction::NextSeed, &mut actions);
             ui.label(format!("{} | {:02}:{:02} | SAVED {}/{} | OUT {} | TOT {}", sim.level.world.theme.name(), seconds / 60, seconds % 60, sim.saved, sim.level.quota, out, sim.spawned));
-            ui.label(format!("{:.1}x CUT:{}", hud.speed, hud.cutaway));
-            for (label, speed) in [("||", 0.0), ("/10", 0.1), ("-", 0.5), ("1x", 1.0), ("+", 2.0), ("x10", 10.0)] {
-                button(ui, label, HudAction::Speed(speed), &mut actions);
+            ui.label(format!("CUT:{}", hud.cutaway));
+            ui.separator();
+            for (label, speed) in [("PAUSE", 0.0), ("0.5x", 0.5), ("1x", 1.0), ("2x", 2.0), ("4x", 4.0), ("10x", 10.0)] {
+                let active = (hud.speed - speed).abs() < 0.05;
+                let text = if active {
+                    let fg = if speed == 0.0 {
+                        egui::Color32::from_rgb(20, 14, 6)
+                    } else {
+                        egui::Color32::from_rgb(8, 20, 26)
+                    };
+                    RichText::new(label).monospace().strong().color(fg)
+                } else {
+                    RichText::new(label).monospace()
+                };
+                let mut btn = egui::Button::new(text).corner_radius(4.0);
+                if active {
+                    btn = btn.fill(if speed == 0.0 {
+                        egui::Color32::from_rgb(245, 180, 55)
+                    } else {
+                        egui::Color32::from_rgb(72, 215, 245)
+                    });
+                }
+                if ui.add(btn).clicked() {
+                    actions.push(HudAction::Speed(speed));
+                }
             }
             let fps_label = fps_text(hud.fps);
             let cap_label = if hud.fps_cap == 0 { "VSYNC".to_string() } else { format!("CAP:{}", hud.fps_cap) };
