@@ -65,6 +65,28 @@ fn fbm3(p : vec3<f32>) -> f32 {
     return sum;
 }
 
+fn ring_shadow_factor(wpos : vec3<f32>, sun : vec3<f32>) -> f32 {
+    let ring_n = normalize(vec3<f32>(-0.371572, 0.834565, 0.406737));
+    let denom = dot(sun, ring_n);
+    if abs(denom) < 0.001 {
+        return 1.0;
+    }
+    let t = -dot(wpos, ring_n) / denom;
+    if t <= 0.0 {
+        return 1.0;
+    }
+    let hit = wpos + sun * t;
+    let hr = length(hit);
+    if hr <= 92.0 || hr >= 148.0 {
+        return 1.0;
+    }
+    let r = (hr - 92.0) / 56.0;
+    let edge = smoothstep(0.0, 0.08, r) * (1.0 - smoothstep(0.90, 1.0, r));
+    let cassini = 1.0 - smoothstep(0.61, 0.63, r) * (1.0 - smoothstep(0.66, 0.68, r));
+    let bands = 0.52 + 0.32 * sin(r * 46.0) + 0.16 * sin(r * 118.0);
+    return 1.0 - clamp(edge * cassini * bands * 0.46, 0.0, 0.46);
+}
+
 // Return crater height in x and its gradient in the unit-sphere tangent plane.
 // Each hash cell contributes one circular bowl and a narrow raised rim.
 fn crater_field(p : vec3<f32>, scale : f32) -> vec4<f32> {
@@ -136,14 +158,22 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let planet_dir = normalize(-i.wpos);
     let planetshine = max(dot(bumped_n, planet_dir), 0.0) * (1.0 - smoothstep(-0.08, 0.24, dot(n, sun)));
     let view_dir = normalize(g.cam_pos.xyz - i.wpos);
-    let eclipse = shadow;
+    let eclipse = shadow * ring_shadow_factor(i.wpos, sun);
     let blood_tint = vec3<f32>(0.58, 0.17, 0.065);
     let blood_eclipse = (1.0 - eclipse) * (0.28 + 0.72 * max(dot(bumped_n, sun), 0.0));
     let eclipse_rim = pow(1.0 - max(dot(n, view_dir), 0.0), 3.6) * (1.0 - eclipse) * 0.24;
     let limb = pow(1.0 - max(dot(n, view_dir), 0.0), 3.4) * smoothstep(-0.08, 0.35, dot(n, sun)) * eclipse * 0.22;
     let backlit_rim = pow(1.0 - max(dot(n, view_dir), 0.0), 4.2) * (0.28 + 0.72 * pow(max(dot(-view_dir, sun), 0.0), 2.0)) * eclipse * 0.36;
-    var color = surface * (direct * shadow + vec3<f32>(0.10, 0.15, 0.24) * planetshine) + regolith * limb
+    let magma_noise = fbm3(n * 7.2 + vec3<f32>(1.7, -2.3, 0.9));
+    let caldera = smoothstep(0.64, 0.82, magma_noise) * smoothstep(-0.08, -0.34, broad_craters.x)
+        * select(0.0, 1.0, g.params.w > 2.5 && g.params.w < 3.5);
+    let pulse = 0.82 + 0.18 * sin(g.params.z * 1.4 + magma_noise * 12.0);
+    let magma_glow = vec3<f32>(1.0, 0.34, 0.06) * caldera * pulse * mix(0.85, 0.32, direct * eclipse);
+    let stripe = pow(1.0 - abs(sin(n.x * 16.0 + n.z * 11.0 + terrain * 5.5)), 12.0);
+    let south_belt = smoothstep(0.10, -0.55, n.y) * select(0.0, 1.0, g.params.w > 1.5 && g.params.w < 2.5);
+    let cryo_rift = vec3<f32>(0.24, 0.82, 1.0) * stripe * south_belt * 0.28;
+    var color = surface * (direct * eclipse + vec3<f32>(0.10, 0.15, 0.24) * planetshine) + regolith * limb
         + mix(regolith, vec3<f32>(0.92, 0.84, 0.72), 0.45) * backlit_rim;
-    color += surface * blood_tint * blood_eclipse * 0.55 + blood_tint * eclipse_rim;
+    color += surface * blood_tint * blood_eclipse * 0.55 + blood_tint * eclipse_rim + magma_glow + cryo_rift;
     return vec4<f32>(color, 1.0);
 }

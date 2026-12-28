@@ -171,3 +171,4 @@ A 3D spherical *Lemmings*-style puzzle game built on a lean cubed-sphere voxel e
 - Milestone 114 remasters Bridge Deck and Pressure Plate hero GLBs, syncing 24/24 totals to 393,020 vertices / 659,844 triangles.
 - Milestone 115 adds conditional PARSIMONY skill-minimization planning, lowering --bench 20 5 average skills while preserving 100/100 wins and 100.00% zero-casualty survival.
 - Milestone 116 remasters Hazard Trap and Holo Arrow with scoped hero details, bringing the 24/24 hero GLB library to 423,353 vertices / 712,056 triangles.
+- Milestone 117 adds Cassini ring shadows plus biome-unique Io magma calderas and Enceladus cryo tiger-stripes to the orbiting moon.

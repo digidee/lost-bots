@@ -752,6 +752,25 @@ mod tests {
     }
 
     #[test]
+    fn biome_unique_lunar_surface_and_ring_shadows_compile() {
+        let shader = include_str!("../shaders/moon.wgsl");
+        for expected in [
+            "fn ring_shadow_factor(wpos : vec3<f32>, sun : vec3<f32>) -> f32",
+            "let cassini = 1.0 - smoothstep(0.61, 0.63, r)",
+            "let magma_noise = fbm3(n * 7.2 + vec3<f32>(1.7, -2.3, 0.9));",
+            "let caldera = smoothstep(0.64, 0.82, magma_noise)",
+            "let magma_glow = vec3<f32>(1.0, 0.34, 0.06)",
+            "let stripe = pow(1.0 - abs(sin(n.x * 16.0 + n.z * 11.0 + terrain * 5.5)), 12.0);",
+            "let cryo_rift = vec3<f32>(0.24, 0.82, 1.0)",
+        ] {
+            assert!(shader.contains(expected), "missing moon shader term: {expected}");
+        }
+
+        let gpu = Gpu::headless();
+        let _renderer = Renderer::new(&gpu);
+    }
+
+    #[test]
     fn halo_radius_clears_crust_and_mountains() {
         const { assert!(HALO_RADIUS > PLANET_R + 14.0); }
     }
