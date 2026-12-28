@@ -105,9 +105,19 @@ impl<'window> Gpu<'window> {
     /// Headless context (`--render-test`): no window, no surface.
     #[cfg(test)]
     pub fn headless() -> Gpu<'static> {
-        let inst = instance();
-        let adapter = pick_adapter(&inst);
-        request(inst, adapter, None)
+        static HEADLESS_GPU: std::sync::OnceLock<Gpu<'static>> = std::sync::OnceLock::new();
+        let shared = HEADLESS_GPU.get_or_init(|| {
+            let inst = instance();
+            let adapter = pick_adapter(&inst);
+            request(inst, adapter, None)
+        });
+        Gpu {
+            instance: shared.instance.clone(),
+            adapter: shared.adapter.clone(),
+            device: shared.device.clone(),
+            queue: shared.queue.clone(),
+            surface: None,
+        }
     }
 
     /// Windowed context. winit `Window` is Clone (Arc-backed), so the surface
