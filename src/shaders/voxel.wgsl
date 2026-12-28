@@ -530,17 +530,27 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         col = col + hemi * spec_fresnel * 0.08 * (1.0 - local_night);
     }
 
-    // Dynamic point lights (ColonyCore / CityHub / Smelters / AetherRefinery).
+    // Milestone 36: densely packed dynamic lights with soft HDR rolloff.
     var pl : vec3<f32> = vec3<f32>(0.0);
-    for (var li = 0; li < 16; li = li + 1) {
-        let inten = g.lights[li].w;
-        if inten <= 0.0 { continue; }
-        let d = g.lights[li].xyz - i.wpos;
-        let dist2 = dot(d, d);
-        let att = inten / (1.0 + dist2 * 0.05);
-        pl = pl + g.light_colors[li].rgb * att * max(dot(n, normalize(d)), 0.0);
+    var water_point_spec : vec3<f32> = vec3<f32>(0.0);
+    for (var li = 0u; li < 16u; li = li + 1u) {
+        let radius = g.lights[li].w;
+        if (radius <= 0.001) { break; }
+        let to_l = g.lights[li].xyz - i.wpos;
+        let dist = length(to_l);
+        if (dist < radius) {
+            let att = pow(1.0 - dist / radius, 2.0) / (1.0 + dist * dist * 0.18);
+            let l_dir = to_l / max(dist, 0.001);
+            let l_ndl = max(dot(n, l_dir), 0.15);
+            let light = g.light_colors[li].rgb * g.light_colors[li].a;
+            pl = pl + albedo * light * att * l_ndl * 0.85;
+            if (g.params.w > 0.5) {
+                water_point_spec = water_point_spec + light * ggx_specular(n, normalize(g.cam_pos.xyz - i.wpos), l_dir, 0.18, 0.02) * att * 0.85;
+            }
+        }
     }
-    col = col + albedo * pl * mix(0.4, 1.0, local_night);
+    pl = pl / (1.0 + length(pl));
+    col = col + pl;
 
     // M44: sparse warm-gold/cyan orbital city-light twinkles on the settled
     // night hemisphere (distance-gated so close-up grass stays clean).
@@ -621,6 +631,7 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
         wcol = wcol + reflection_color * fres * (0.42 + 0.18 * (1.0 - local_night));
         let water_spec = ggx_specular(n2, v, sun, 0.18, 0.02);
         wcol = wcol + sun_col * water_spec * (1.0 - local_night) * ring_shadow * 0.65;
+        wcol = wcol + water_point_spec;
         // Grazing Sunsets draw a broken golden specular path across oceans.
         let sun_path = pow(max(dot(reflect(-v, n2), sun), 0.0), 48.0);
         let grazing_sun = 1.0 - smoothstep(0.08, 0.42, sun_elev);

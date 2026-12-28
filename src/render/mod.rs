@@ -16,7 +16,7 @@ use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
 use crate::gpu::Gpu;
-use crate::sim::{GameSim, Redirect};
+use crate::sim::{GameSim, GameStatus, Redirect};
 use crate::voxel::block::Block;
 use crate::voxel::{CutawayMode, Face, FACE_TILES, PLANET_R, TileCoord};
 
@@ -121,6 +121,55 @@ fn material_atlas_texel(sim: &GameSim, tile: TileCoord, discovered: bool) -> [u8
         0
     };
     [u8::from(discovered) * 255, world.heights[tile.index()], material, emissive]
+}
+
+fn collect_dynamic_lights(sim: &GameSim, frame_alpha: f32, sun: Vec3) -> ([[f32; 4]; 16], [[f32; 4]; 16]) {
+    let mut lights = [[0.0; 4]; 16];
+    let mut colors = [[0.0; 4]; 16];
+    let mut count = 0usize;
+    let mut add_tile_light = |tile: TileCoord, lift: f32, color: [f32; 3], radius: f32, intensity: f32| {
+        if count == 16 || !sim.level.revealed.contains(&tile) { return; }
+        let position = tile.surface_pos(sim.level.world.height(tile)) + tile.normal() * lift;
+        lights[count] = [position.x, position.y, position.z, radius];
+        colors[count] = [color[0], color[1], color[2], intensity];
+        count += 1;
+    };
+
+    add_tile_light(sim.level.pod_tile, 0.8, [1.0, 0.72, 0.25], 6.5, 1.3);
+    let ship_color = if sim.status == GameStatus::Won { [1.0, 0.55, 0.14] } else { [0.25, 0.88, 1.0] };
+    add_tile_light(sim.level.ship_tile, 1.2, ship_color, 8.0, 1.8);
+    for bot in &sim.bots {
+        if bot.bomb_ticks.is_some() {
+            let pulse = 0.78 + 0.22 * (sim.tick as f32 * 0.55 + frame_alpha).sin();
+            add_tile_light(bot.tile, 0.65, [1.0, 0.25, 0.08], 5.5, 2.2 * pulse);
+        }
+    }
+    for &(entry, exit) in &sim.level.teleporters {
+        add_tile_light(entry, 0.45, [0.12, 0.88, 1.0], 6.0, 1.5);
+        add_tile_light(exit, 0.45, [1.0, 0.20, 0.78], 6.0, 1.5);
+    }
+    for gate in &sim.level.gates {
+        let color = if gate.open { [0.15, 1.0, 0.45] } else { [1.0, 0.14, 0.18] };
+        add_tile_light(gate.barrier, 0.5, color, 5.5, 1.4);
+    }
+    for gate in &sim.level.gates {
+        let color = if gate.open { [0.15, 1.0, 0.45] } else { [1.0, 0.72, 0.12] };
+        add_tile_light(gate.plate, 0.25, color, 4.0, 0.9);
+    }
+
+    for bot in &sim.bots {
+        if count == 16 { break; }
+        let position = entities::bot_position(&sim.level.world, bot, frame_alpha);
+        let up = position.normalize_or(bot.tile.normal());
+        if !sim.level.revealed.contains(&bot.tile) || bot.state != crate::sim::BotState::Marching || (up.dot(sun) >= 0.12 && bot.depth == 0) { continue; }
+        let tangent = bot.tile.face.u_axis() * bot.direction.0 as f32 + bot.tile.face.v_axis() * bot.direction.1 as f32;
+        let forward = (tangent - up * tangent.dot(up)).normalize_or(up.cross(Vec3::X).normalize());
+        let position = position + forward * 0.5;
+        lights[count] = [position.x, position.y, position.z, 4.8];
+        colors[count] = [1.0, 0.86, 0.62, 1.4];
+        count += 1;
+    }
+    (lights, colors)
 }
 
 impl Renderer {
@@ -236,10 +285,11 @@ impl Renderer {
             let d = cam.focus_dir;
             [sim.level.world.cutaway_mode.shader_mode(), d.x, d.y, d.z]
         } else { [0.0; 4] };
+        let (lights, light_colors) = collect_dynamic_lights(sim, frame_alpha, sun);
         let uniforms = Uniforms {
             view_proj: cam.view_proj(aspect), light_view_proj: cam.light_view_proj((cam.dist * 1.8).clamp(110.0, 220.0), sun),
             sun_dir: [sun.x, sun.y, sun.z, 1.0], focus: { let p = cam.look_target(); [p.x, p.y, p.z, 1.0] }, params: [1.0, night, sim.tick as f32 / 4.0, 0.0],
-            curve, model_offset: [0.0, 0.0, 0.0, sim.level.world.theme as usize as f32], lights: [[0.0; 4]; 16], light_colors: [[0.0; 4]; 16],
+            curve, model_offset: [0.0, 0.0, 0.0, sim.level.world.theme as usize as f32], lights, light_colors,
             cam_pos: { let p = eye; [p.x, p.y, p.z, 1.0] }, era_tint: [1.0, 1.0, 1.0, 0.0],
         };
         let mut water = uniforms;
@@ -500,6 +550,47 @@ mod tests {
         assert_eq!(material_atlas_texel(&sim, tiles[7], true)[3], 85);
         assert_eq!(material_atlas_texel(&sim, tiles[8], true)[3], 85);
         assert_eq!(material_atlas_texel(&sim, tiles[9], true)[3], 85);
+    }
+
+    #[test]
+    fn collect_dynamic_lights_prioritizes_props_and_night_headlights() {
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let tile = |face, u| TileCoord::new(face, u, 20);
+        sim.bots.clear();
+        sim.level.pod_tile = tile(Face::PosY, 1);
+        sim.level.ship_tile = tile(Face::PosY, 2);
+        sim.level.teleporters = vec![(tile(Face::PosY, 3), tile(Face::PosY, 4))];
+        sim.level.gates = vec![
+            crate::sim::Gate { plate: tile(Face::PosY, 5), barrier: tile(Face::PosY, 6), open: false },
+            crate::sim::Gate { plate: tile(Face::PosY, 7), barrier: tile(Face::PosY, 8), open: true },
+        ];
+        for u in 1..=9 { sim.level.revealed.insert(tile(Face::PosY, u)); }
+
+        let mut bomber = crate::sim::Bot::new(1, tile(Face::PosY, 9), (1, 0), 7);
+        bomber.bomb_ticks = Some(3);
+        let night_tile = tile(Face::PosX, 20);
+        sim.level.revealed.insert(night_tile);
+        let night_bot = crate::sim::Bot::new(2, night_tile, (1, 0), 7);
+        let day_bot = crate::sim::Bot::new(3, tile(Face::PosY, 10), (1, 0), 7);
+        sim.bots.extend([bomber, night_bot, day_bot]);
+
+        let (lights, colors) = collect_dynamic_lights(&sim, 0.5, Vec3::Y);
+        let pod = sim.level.pod_tile.surface_pos(sim.level.world.height(sim.level.pod_tile)) + sim.level.pod_tile.normal() * 0.8;
+        assert!((Vec3::from_slice(&lights[0][..3]) - pod).length() < 1e-5);
+        assert_eq!(lights[0][3], 6.5);
+        assert_eq!(colors[0], [1.0, 0.72, 0.25, 1.3]);
+        assert_eq!(colors[1], [0.25, 0.88, 1.0, 1.8]);
+        assert_eq!(colors[2], [1.0, 0.25, 0.08, colors[2][3]]);
+        assert!(colors[2][3] > 0.0 && colors[2][3] <= 2.2);
+        assert_eq!(colors[3], [0.12, 0.88, 1.0, 1.5]);
+        assert_eq!(colors[4], [1.0, 0.20, 0.78, 1.5]);
+        assert_eq!(colors[5], [1.0, 0.14, 0.18, 1.4]);
+        assert_eq!(colors[6], [0.15, 1.0, 0.45, 1.4]);
+        assert_eq!(colors[7], [1.0, 0.72, 0.12, 0.9]);
+        assert_eq!(colors[8], [0.15, 1.0, 0.45, 0.9]);
+        assert_eq!(lights[9][3], 4.8);
+        assert_eq!(colors[9], [1.0, 0.86, 0.62, 1.4]);
+        assert_eq!(lights[10][3], 0.0);
     }
 
     #[test]

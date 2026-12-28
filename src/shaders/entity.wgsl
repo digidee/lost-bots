@@ -402,6 +402,23 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     );
     col = col + sky_ground * fresnel * 0.20 * (1.0 - local_night * 0.65);
 
+    // Milestone 36: match voxel point lighting and softly limit HDR buildup.
+    var pl : vec3<f32> = vec3<f32>(0.0);
+    for (var li = 0u; li < 16u; li = li + 1u) {
+        let radius = g.lights[li].w;
+        if (radius <= 0.001) { break; }
+        let to_l = g.lights[li].xyz - i.wpos;
+        let dist = length(to_l);
+        if (dist < radius) {
+            let att = pow(1.0 - dist / radius, 2.0) / (1.0 + dist * dist * 0.18);
+            let l_dir = to_l / max(dist, 0.001);
+            let l_ndl = max(dot(n, l_dir), 0.15);
+            pl = pl + base_col * g.light_colors[li].rgb * g.light_colors[li].a * att * l_ndl * 0.85;
+        }
+    }
+    pl = pl / (1.0 + length(pl));
+    col = col + pl;
+
     // M13: additive emissive glow, boosted at night.
     col = col + i.emissive * mix(0.7, 2.0, local_night);
     col = apply_mist(col, i.wpos, fog_vis, local_night, twilight);
