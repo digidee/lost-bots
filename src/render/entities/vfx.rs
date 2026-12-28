@@ -671,13 +671,15 @@ pub fn skill_blueprint_markers(
                 SkillKind::Bomber => [1.0, 0.20, 0.28],
                 _ => [1.0, 0.72, 0.14],
             };
-            cube(
+            let mut marker = cube(
                 frame(world, *tile, (1, 0), 0.16 + pulse * 0.09, 1.0)
                     * Mat4::from_rotation_y(time * 1.4 + index as f32 * 0.55)
                     * Mat4::from_scale(Vec3::splat(0.20 + pulse * 0.045)),
                 color,
                 2.6 + pulse * 1.0,
-            )
+            );
+            marker.anim[3] = 0.42 + pulse * 0.16;
+            marker
         })
         .collect()
 }

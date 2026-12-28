@@ -68,6 +68,7 @@ struct VSOut {
     @location(11) axis_y   : vec3<f32>,
     @location(12) axis_z   : vec3<f32>,
     @location(13) detail_mask : f32,
+    @location(14) hologram  : f32,
 };
 
 // M11: NO wrap — entity model matrices already place every part on the
@@ -236,6 +237,7 @@ fn vs_main(@builtin(instance_index) ii : u32, i : VSIn) -> VSOut {
     o.axis_y = normalize(e.model[1].xyz);
     o.axis_z = normalize(e.model[2].xyz);
     o.detail_mask = select(0.0, 1.0, i.aux >= 32768.0 && i.emissive < 0.01);
+    o.hologram = e.anim.w;
     return o;
 }
 
@@ -517,6 +519,9 @@ fn ggx_specular(n: vec3<f32>, view_dir: vec3<f32>, sun: vec3<f32>, roughness: f3
 
 @fragment
 fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
+    if (i.hologram > 0.001) {
+        return vec4<f32>(i.color * 2.4 + i.emissive * 0.35, i.hologram * g.params.x);
+    }
     var n = normalize(i.nrm);
     let up = normalize(i.wpos);
     let sun = normalize(g.sun_dir.xyz);
