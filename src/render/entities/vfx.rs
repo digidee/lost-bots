@@ -1,6 +1,6 @@
 use glam::{Mat3, Mat4, Vec3};
 
-use crate::sim::{Bot, BotState, GameSim, GameStatus, Hazard, SkillKind, TurretPhase, TrapState, VoxelEventKind, ZoneKind};
+use crate::sim::{Bot, BotState, GameSim, GameStatus, Hazard, LightningPhase, MeteorPhase, SatellitePhase, SkillKind, TurretPhase, TrapState, VoxelEventKind, ZoneKind};
 use crate::voxel::{surface_pos_for, sphere_to_tile, PlanetTheme, TileCoord, World};
 use crate::render::models::ModelId;
 use super::bots::{bot_frame, bot_position};
@@ -1169,6 +1169,375 @@ pub fn dynamic_hazards_vfx(
             [1.0, 0.12, 0.18],
             1.6 + pulse * 1.2,
         ));
+    }
+
+    // M149: planetary weather & orbital events + jump pads & hover shuttles.
+    for meteor in &sim.level.dynamics.meteors {
+        if !sim.level.revealed.contains(&meteor.tile) {
+            continue;
+        }
+        let base = frame(world, meteor.tile, (1, 0), 0.0, 1.0);
+        match meteor.phase(sim.tick) {
+            MeteorPhase::Dormant => {
+                // Faint smouldering reticle so the impact zone reads before launch.
+                let pulse = 0.5 + 0.5 * (time * 2.0 + meteor.offset as f32).sin();
+                cubes.push(cube(
+                    base
+                        * Mat4::from_translation(Vec3::new(0.0, 0.015, 0.0))
+                        * Mat4::from_scale(Vec3::splat(0.34)),
+                    [0.9, 0.25, 0.08],
+                    0.5 + pulse * 0.4,
+                ));
+            }
+            MeteorPhase::Telegraph(p) => {
+                let t = p as f32 / 7.0;
+                let pulse = 0.5 + 0.5 * (time * 12.0).sin();
+                // Pulsing red-orange ground target ring brightening toward impact.
+                cubes.push(cube(
+                    base
+                        * Mat4::from_translation(Vec3::new(0.0, 0.02, 0.0))
+                        * Mat4::from_scale(Vec3::new(0.42 + t * 0.1, 0.02, 0.42 + t * 0.1)),
+                    [1.0, 0.30, 0.06],
+                    2.0 + pulse * 1.5 + t * 1.5,
+                ));
+                // Reticle crosshair.
+                cubes.push(cube(
+                    base
+                        * Mat4::from_translation(Vec3::new(0.0, 0.03, 0.0))
+                        * Mat4::from_scale(Vec3::new(0.30, 0.012, 0.05)),
+                    [1.0, 0.45, 0.10],
+                    2.4 + pulse,
+                ));
+                cubes.push(cube(
+                    base
+                        * Mat4::from_translation(Vec3::new(0.0, 0.03, 0.0))
+                        * Mat4::from_scale(Vec3::new(0.05, 0.012, 0.30)),
+                    [1.0, 0.45, 0.10],
+                    2.4 + pulse,
+                ));
+                // Descending fiery meteor cube with a glowing tail.
+                let lift = (8.0 - p as f32) * 1.4;
+                let wob = (time * 9.0 + meteor.offset as f32).sin() * 0.06;
+                cubes.push(cube(
+                    base
+                        * Mat4::from_translation(Vec3::new(wob, lift, 0.0))
+                        * Mat4::from_rotation_y(time * 7.0)
+                        * Mat4::from_scale(Vec3::splat(0.22)),
+                    [1.0, 0.42, 0.08],
+                    4.6,
+                ));
+                for tail in 0..4 {
+                    let tl = lift + 0.35 + tail as f32 * 0.42;
+                    cubes.push(cube(
+                        base
+                            * Mat4::from_translation(Vec3::new(wob * 0.5, tl, 0.0))
+                            * Mat4::from_scale(Vec3::new(0.07, 0.30, 0.07)),
+                        [1.0, 0.55 + tail as f32 * 0.1, 0.12],
+                        3.0 + tail as f32 * 0.4,
+                    ));
+                }
+            }
+            MeteorPhase::Impact => {
+                // Blazing orange-white flash burst at the fresh crater.
+                cubes.push(cube(
+                    base
+                        * Mat4::from_translation(Vec3::new(0.0, 0.10, 0.0))
+                        * Mat4::from_scale(Vec3::new(0.60, 0.22, 0.60)),
+                    [1.0, 0.55, 0.12],
+                    5.4,
+                ));
+                cubes.push(cube(
+                    base
+                        * Mat4::from_translation(Vec3::new(0.0, 0.26, 0.0))
+                        * Mat4::from_scale(Vec3::splat(0.24)),
+                    [1.0, 0.85, 0.45],
+                    6.0,
+                ));
+                for spark in 0..8 {
+                    let angle = spark as f32 * std::f32::consts::FRAC_PI_4 + time * 10.0;
+                    let radius = 0.22 + (time * 8.0 + spark as f32).sin().abs() * 0.20;
+                    cubes.push(cube(
+                        base
+                            * Mat4::from_translation(Vec3::new(
+                                angle.cos() * radius,
+                                0.12 + spark as f32 * 0.06,
+                                angle.sin() * radius,
+                            ))
+                            * Mat4::from_scale(Vec3::splat(0.05)),
+                        [1.0, 0.60, 0.14],
+                        4.4,
+                    ));
+                }
+            }
+        }
+    }
+
+    for whirl in &sim.level.dynamics.whirlwinds {
+        let Some(tile) = whirl.current_tile() else {
+            continue;
+        };
+        if !sim.level.revealed.contains(&tile) {
+            continue;
+        }
+        let base = frame(world, tile, (1, 0), 0.0, 1.0);
+        let tint = match world.theme {
+            PlanetTheme::AetherDesert => [0.95, 0.78, 0.32],
+            PlanetTheme::FrozenAlpine => [0.82, 0.94, 1.0],
+            PlanetTheme::Archipelago => [0.25, 0.80, 0.92],
+            _ => [0.70, 0.62, 0.45],
+        };
+        // Tall spinning stack of 5 widening vortex rings.
+        let spin = time * 11.0 + tile.index() as f32;
+        for ring in 0..5 {
+            let radius = 0.16 + ring as f32 * 0.11;
+            let height = 0.18 + ring as f32 * 0.34;
+            let wobble = (spin + ring as f32 * 1.3).sin() * 0.05;
+            cubes.push(cube(
+                base
+                    * Mat4::from_translation(Vec3::new(wobble, height, 0.0))
+                    * Mat4::from_rotation_y(spin + ring as f32 * 0.9)
+                    * Mat4::from_scale(Vec3::new(radius, 0.035, radius)),
+                tint,
+                1.8 + ring as f32 * 0.5 + (time * 6.0).sin().abs(),
+            ));
+        }
+        // Central updraft column.
+        cubes.push(cube(
+            base
+                * Mat4::from_translation(Vec3::new(0.0, 0.9, 0.0))
+                * Mat4::from_scale(Vec3::new(0.08, 1.7, 0.08)),
+            tint,
+            1.4,
+        ));
+    }
+
+    for bolt in &sim.level.dynamics.lightning {
+        if !sim.level.revealed.contains(&bolt.tile) {
+            continue;
+        }
+        let base = frame(world, bolt.tile, (1, 0), 0.0, 1.0);
+        match bolt.phase(sim.tick) {
+            LightningPhase::Charging => {
+                // Jittering blue-white ground sparks + charging glow.
+                let flick = (time * 26.0 + bolt.offset as f32).sin();
+                for spark in 0..6 {
+                    let angle = spark as f32 * std::f32::consts::FRAC_PI_3 + time * 15.0;
+                    let radius = 0.14 + (time * 11.0 + spark as f32).sin().abs() * 0.16;
+                    cubes.push(cube(
+                        base
+                            * Mat4::from_translation(Vec3::new(
+                                angle.cos() * radius,
+                                0.06 + flick.abs() * 0.10,
+                                angle.sin() * radius,
+                            ))
+                            * Mat4::from_scale(Vec3::splat(0.04)),
+                        [0.55, 0.85, 1.0],
+                        3.2 + flick.abs() * 1.5,
+                    ));
+                }
+                cubes.push(cube(
+                    base
+                        * Mat4::from_translation(Vec3::new(0.0, 0.02, 0.0))
+                        * Mat4::from_scale(Vec3::splat(0.30)),
+                    [0.35, 0.70, 1.0],
+                    1.6 + flick.abs() * 1.2,
+                ));
+            }
+            LightningPhase::Strike => {
+                // Tall jagged vertical HDR cyan-white bolt, 6 zig-zag segments.
+                for seg in 0..6 {
+                    let height = 0.5 + seg as f32 * 1.0;
+                    let jitter = (time * 30.0 + seg as f32 * 2.3 + bolt.offset as f32).sin();
+                    cubes.push(cube(
+                        base
+                            * Mat4::from_translation(Vec3::new(jitter * 0.14, height, jitter * 0.05))
+                            * Mat4::from_scale(Vec3::new(0.07, 0.55, 0.07)),
+                        if seg % 2 == 0 {
+                            [0.80, 0.95, 1.0]
+                        } else {
+                            [0.30, 0.82, 1.0]
+                        },
+                        4.6 + (time * 18.0).sin().abs() * 1.6,
+                    ));
+                }
+                // Blinding ground strike point.
+                cubes.push(cube(
+                    base
+                        * Mat4::from_translation(Vec3::new(0.0, 0.08, 0.0))
+                        * Mat4::from_scale(Vec3::new(0.44, 0.14, 0.44)),
+                    [0.70, 0.92, 1.0],
+                    5.2,
+                ));
+            }
+            LightningPhase::Calm => {}
+        }
+    }
+
+    for sat in &sim.level.dynamics.satellites {
+        if !sim.level.revealed.contains(&sat.target) {
+            continue;
+        }
+        let base = frame(world, sat.target, (1, 0), 0.0, 1.0);
+        match sat.phase(sim.tick) {
+            SatellitePhase::Reentry(p) => {
+                let prog = p as f32 / 15.0;
+                let lift = 6.0 - prog * 5.6;
+                // Blazing white-orange orbital streak descending toward target.
+                cubes.push(cube(
+                    base
+                        * Mat4::from_translation(Vec3::new(0.0, lift, 0.0))
+                        * Mat4::from_rotation_y(time * 5.0)
+                        * Mat4::from_scale(Vec3::new(0.16, 0.30, 0.16)),
+                    [1.0, 0.72, 0.30],
+                    5.0,
+                ));
+                for tail in 0..5 {
+                    let tl = lift + 0.4 + tail as f32 * 0.5;
+                    cubes.push(cube(
+                        base
+                            * Mat4::from_translation(Vec3::new(0.0, tl, 0.0))
+                            * Mat4::from_scale(Vec3::new(0.06, 0.36, 0.06)),
+                        [1.0, 0.45 + tail as f32 * 0.08, 0.10],
+                        3.2 + tail as f32 * 0.5,
+                    ));
+                }
+                // Red warning ring tightening as impact nears.
+                let pulse = 0.5 + 0.5 * (time * 10.0).sin();
+                cubes.push(cube(
+                    base
+                        * Mat4::from_translation(Vec3::new(0.0, 0.02, 0.0))
+                        * Mat4::from_scale(Vec3::new(0.50 - prog * 0.24, 0.02, 0.50 - prog * 0.24)),
+                    [1.0, 0.14, 0.16],
+                    2.2 + pulse * 1.6,
+                ));
+            }
+            SatellitePhase::Impact => {
+                cubes.push(cube(
+                    base
+                        * Mat4::from_translation(Vec3::new(0.0, 0.12, 0.0))
+                        * Mat4::from_scale(Vec3::new(0.66, 0.26, 0.66)),
+                    [1.0, 0.60, 0.18],
+                    5.6,
+                ));
+                cubes.push(cube(
+                    base
+                        * Mat4::from_translation(Vec3::new(0.0, 0.30, 0.0))
+                        * Mat4::from_scale(Vec3::splat(0.26)),
+                    [1.0, 0.88, 0.50],
+                    6.2,
+                ));
+            }
+            SatellitePhase::Wreckage => {
+                // Tilted dark-metal satellite hull resting on the crater.
+                let wreck_base = base
+                    * Mat4::from_translation(Vec3::new(0.0, 0.16, 0.0))
+                    * Mat4::from_rotation_z(0.5)
+                    * Mat4::from_rotation_y(0.8);
+                cubes.push(cube(
+                    wreck_base * Mat4::from_scale(Vec3::new(0.34, 0.10, 0.22)),
+                    [0.20, 0.21, 0.26],
+                    0.5,
+                ));
+                for side in [-0.30_f32, 0.30] {
+                    cubes.push(cube(
+                        wreck_base
+                            * Mat4::from_translation(Vec3::new(side, 0.0, 0.0))
+                            * Mat4::from_scale(Vec3::new(0.22, 0.02, 0.16)),
+                        [0.16, 0.30, 0.55],
+                        0.7,
+                    ));
+                }
+                // Glowing orange embers + smouldering ground ring.
+                let ember = 0.5 + 0.5 * (time * 3.0 + sat.target.index() as f32).sin();
+                cubes.push(cube(
+                    base
+                        * Mat4::from_translation(Vec3::new(0.0, 0.10, 0.0))
+                        * Mat4::from_scale(Vec3::splat(0.10)),
+                    [1.0, 0.45, 0.10],
+                    2.0 + ember * 1.4,
+                ));
+                cubes.push(cube(
+                    base
+                        * Mat4::from_translation(Vec3::new(0.0, 0.015, 0.0))
+                        * Mat4::from_scale(Vec3::splat(0.40)),
+                    [0.8, 0.30, 0.10],
+                    0.8 + ember * 0.6,
+                ));
+            }
+            SatellitePhase::Orbiting => {}
+        }
+    }
+
+    for pad in &sim.level.dynamics.jump_pads {
+        if !sim.level.revealed.contains(&pad.tile) {
+            continue;
+        }
+        let base = frame(world, pad.tile, pad.dir, 0.0, 1.0);
+        let pulse = 0.5 + 0.5 * (time * 5.0 + pad.tile.index() as f32).sin();
+        // Cyan-gold chevron launch pad pointing along pad.dir (local +z forward).
+        for chevron in 0..3 {
+            let zoff = -0.16 + chevron as f32 * 0.16;
+            cubes.push(cube(
+                base
+                    * Mat4::from_translation(Vec3::new(0.0, 0.03, zoff))
+                    * Mat4::from_scale(Vec3::new(0.34 - chevron as f32 * 0.08, 0.02, 0.10)),
+                if chevron % 2 == 0 {
+                    [0.20, 0.85, 0.95]
+                } else {
+                    [0.95, 0.78, 0.20]
+                },
+                2.0 + pulse * 1.2,
+            ));
+        }
+        // Rising energy rings.
+        for ring in 0..3 {
+            let phase = (time * 1.4 + ring as f32 * 0.33).fract();
+            let ry = 0.10 + phase * 0.9;
+            let rr = 0.30 - phase * 0.16;
+            cubes.push(cube(
+                base
+                    * Mat4::from_translation(Vec3::new(0.0, ry, 0.0))
+                    * Mat4::from_scale(Vec3::new(rr, 0.02, rr)),
+                [0.30, 0.90, 1.0],
+                1.6 + (1.0 - phase) * 1.6,
+            ));
+        }
+    }
+
+    for shuttle in &sim.level.dynamics.shuttles {
+        let Some(tile) = shuttle.current_tile() else {
+            continue;
+        };
+        if !sim.level.revealed.contains(&tile) {
+            continue;
+        }
+        let base = frame(world, tile, (1, 0), 0.0, 1.0);
+        let hover = 0.30 + (time * 2.2 + tile.index() as f32).sin() * 0.05;
+        // Sleek floating hover deck with cyan trim.
+        cubes.push(cube(
+            base
+                * Mat4::from_translation(Vec3::new(0.0, hover, 0.0))
+                * Mat4::from_scale(Vec3::new(0.62, 0.06, 0.34)),
+            [0.22, 0.26, 0.34],
+            0.7,
+        ));
+        cubes.push(cube(
+            base
+                * Mat4::from_translation(Vec3::new(0.0, hover + 0.05, 0.0))
+                * Mat4::from_scale(Vec3::new(0.64, 0.02, 0.36)),
+            [0.25, 0.88, 1.0],
+            2.2 + (time * 6.0).sin().abs() * 0.8,
+        ));
+        // Blue underside thruster glow.
+        for thruster in [-0.20_f32, 0.20] {
+            cubes.push(cube(
+                base
+                    * Mat4::from_translation(Vec3::new(thruster, hover - 0.10, 0.0))
+                    * Mat4::from_scale(Vec3::new(0.10, 0.05, 0.10)),
+                [0.20, 0.55, 1.0],
+                3.0 + (time * 9.0 + thruster).sin().abs() * 1.2,
+            ));
+        }
     }
 
     (cubes, models)

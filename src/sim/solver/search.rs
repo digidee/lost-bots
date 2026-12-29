@@ -500,6 +500,25 @@ pub fn plan_search(
         let old_height = current.elev;
         let bridge_raised = raised_bridge(level, current.gates_open, raw_next);
         let new_height = if bridge_raised { old_height.max(crate::voxel::SEA_LEVEL + 1) } else { level.world.height(raw_next) };
+        // M149: mirror the sim's magnetic jump pad vault. The pad sits on the
+        // tile the bot just stepped onto; a surface bot marching along pad.dir
+        // vaults `dist` tiles forward with a safe landing (elev = landing).
+        let mut next_tile = next_tile;
+        if depth == 0
+            && let Some(pad) = level
+                .dynamics
+                .jump_pads
+                .iter()
+                .find(|pad| pad.tile == raw_next && pad.dir == next_direction)
+        {
+            let mut landed = raw_next;
+            for _ in 0..pad.dist {
+                let (lt, ld) = step_tile_with_dir(landed, pad.dir.0, pad.dir.1);
+                landed = lt;
+                next_direction = ld;
+            }
+            next_tile = landed;
+        }
         // M147: an EMP dead zone stalls surface bots until a PowerRelay opens;
         // a Builder bridge insulates the tile just like in GameSim.
         let emp_active = level.zones.get(&raw_next) == Some(&crate::sim::ZoneKind::EmpDeadZone)

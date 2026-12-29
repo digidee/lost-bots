@@ -7,8 +7,9 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use crate::sim::{
-    ArcFence, BoulderLane, DynamicHazards, Gate, GateKind, Hazard, Level, SentinelBot,
-    SentryTurret, SkillKind, Trap, ZoneKind, EAST,
+    ArcFence, BoulderLane, DynamicHazards, Gate, GateKind, Hazard, HoverShuttle, JumpPad,
+    LightningNode, Level, MeteorStrike, SatelliteCrash, SentinelBot, SentryTurret, SkillKind,
+    Trap, Whirlwind, ZoneKind, EAST,
 };
 #[cfg(test)]
 use crate::sim::CARDINALS;
@@ -997,6 +998,206 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
         }
     }
 
+    // M149: deterministic planetary weather & orbital events plus magnetic
+    // jump pads and hover shuttles, stamped on clean unused straight route
+    // tiles (index >= 6) with a flattened perpendicular detour row, mirroring
+    // the M148 corridor pattern so the AutoSolver's trap-cost pricing routes
+    // around them with zero casualties. `used` plus the M148 dynamic footprint
+    // are excluded so no two setpieces collide.
+    if planet >= 4 {
+        let m148_dyn_tiles: HashSet<TileCoord> = dynamics
+            .boulders
+            .iter()
+            .flat_map(|b| b.tiles.iter().copied())
+            .chain(dynamics.arc_fences.iter().map(|f| f.tile))
+            .chain(dynamics.turrets.iter().flat_map(|t| t.lane.iter().copied()))
+            .chain(dynamics.turrets.iter().map(|t| t.pos))
+            .chain(dynamics.sentinels.iter().flat_map(|s| s.patrol.iter().copied()))
+            .collect();
+        let clean_route_at = |i: usize| -> bool {
+            i >= 6
+                && i + 1 < route.len()
+                && !used.contains(&route[i])
+                && !m148_dyn_tiles.contains(&route[i])
+                && !zones.contains_key(&route[i - 1])
+                && !zones.contains_key(&route[i + 1])
+                && world.height(route[i]) == 7
+                && !world.is_water(route[i])
+        };
+        let m149_anchor = (6..route.len().saturating_sub(2)).find(|&i| clean_route_at(i));
+        let perp_of = |i: usize| {
+            let dir = route_dir(&route, i);
+            (-dir.1, dir.0)
+        };
+        let flat_flank_lane = |base: usize, len: usize, world: &mut World, used: &mut HashSet<TileCoord>| -> Option<Vec<TileCoord>> {
+            let perp = perp_of(base);
+            let neg = (-perp.0, -perp.1);
+            let mut lane = Vec::with_capacity(len);
+            for &rt in &route[base..base + len] {
+                let flank = step_tile_with_dir(rt, perp.0, perp.1).0;
+                if !flank_walkable(flank, world) || sealed_flank.contains(&flank) {
+                    return None;
+                }
+                lane.push(flank);
+            }
+            // Try the opposite flank if the first is blocked mid-lane.
+            let mut alt = Vec::with_capacity(len);
+            for &rt in &route[base..base + len] {
+                let flank = step_tile_with_dir(rt, neg.0, neg.1).0;
+                if !flank_walkable(flank, world) || sealed_flank.contains(&flank) {
+                    return None;
+                }
+                alt.push(flank);
+            }
+            // Prefer the flank whose tiles are not already used by a detour row.
+            let chosen = if lane.iter().all(|t| !used.contains(t)) { lane } else { alt };
+            for flank in &chosen {
+                flatten_flank(*flank, world, used);
+            }
+            Some(chosen)
+        };
+        match theme {
+            PlanetTheme::VolcanicIron => {
+                if let Some(a) = m149_anchor {
+                    let perp = perp_of(a);
+                    let neg = (-perp.0, -perp.1);
+                    let _ = detour_row(a - 1, a + 1, perp, &mut world, &mut used)
+                        .or_else(|| detour_row(a - 1, a + 1, neg, &mut world, &mut used));
+                    dynamics.meteors.push(MeteorStrike {
+                        tile: route[a],
+                        period: 40,
+                        offset: rng.range(0, 39) as u32,
+                        cratered: false,
+                    });
+                }
+                let sat_base = (8..route.len().saturating_sub(2))
+                    .find(|&i| !used.contains(&route[i]) && !m148_dyn_tiles.contains(&route[i]));
+                if planet >= 9
+                    && let Some(s) = sat_base.and_then(|s| flat_flank_lane(s, 1, &mut world, &mut used))
+                {
+                    dynamics.satellites.push(SatelliteCrash {
+                        target: s[0],
+                        impact_tick: 140,
+                        crashed: false,
+                    });
+                }
+            }
+            PlanetTheme::AetherDesert => {
+                if let Some(a) = m149_anchor {
+                    let perp = perp_of(a);
+                    let neg = (-perp.0, -perp.1);
+                    let detour_to = (a + 3).min(route.len() - 1);
+                    let detoured = detour_row(a - 1, detour_to, perp, &mut world, &mut used)
+                        .or_else(|| detour_row(a - 1, detour_to, neg, &mut world, &mut used));
+                    if detoured.is_some() && a + 3 <= route.len() {
+                        dynamics.whirlwinds.push(Whirlwind {
+                            patrol: route[a..a + 3].to_vec(),
+                            index: 0,
+                            forward: true,
+                            step_counter: 0,
+                        });
+                    }
+                }
+                let shuttle_base = (10..route.len().saturating_sub(4)).find(|&i| {
+                    !used.contains(&route[i])
+                        && !m148_dyn_tiles.contains(&route[i])
+                        && route_dir(&route, i) == route_dir(&route, i + 1)
+                        && route_dir(&route, i + 1) == route_dir(&route, i + 2)
+                });
+                if let Some(s) = shuttle_base
+                    && let Some(lane) = flat_flank_lane(s, 3, &mut world, &mut used)
+                {
+                    dynamics.shuttles.push(HoverShuttle {
+                        lane,
+                        index: 0,
+                        forward: true,
+                        step_counter: 0,
+                    });
+                }
+            }
+            PlanetTheme::FrozenAlpine | PlanetTheme::Archipelago => {
+                if let Some(a) = m149_anchor {
+                    let perp = perp_of(a);
+                    let neg = (-perp.0, -perp.1);
+                    let _ = detour_row(a - 1, a + 1, perp, &mut world, &mut used)
+                        .or_else(|| detour_row(a - 1, a + 1, neg, &mut world, &mut used));
+                    dynamics.lightning.push(LightningNode {
+                        tile: route[a],
+                        period: 24,
+                        offset: rng.range(0, 23) as u32,
+                    });
+                }
+                if planet >= 7 {
+                    let w_start = m149_anchor.map_or(11, |a| a + 5).min(route.len().saturating_sub(5));
+                    if let Some(w) = find_clean_run(&route, &used, w_start, 3)
+                        .filter(|&w| w + 3 <= route.len())
+                    {
+                        let perp = perp_of(w);
+                        let neg = (-perp.0, -perp.1);
+                        let detoured = detour_row(w - 1, w + 3, perp, &mut world, &mut used)
+                            .or_else(|| detour_row(w - 1, w + 3, neg, &mut world, &mut used));
+                        if detoured.is_some() {
+                            dynamics.whirlwinds.push(Whirlwind {
+                                patrol: route[w..w + 3].to_vec(),
+                                index: 0,
+                                forward: true,
+                                step_counter: 0,
+                            });
+                        }
+                    }
+                }
+            }
+            PlanetTheme::Terran => {
+                let sat_base = (8..route.len().saturating_sub(2))
+                    .find(|&i| !used.contains(&route[i]) && !m148_dyn_tiles.contains(&route[i]));
+                if planet >= 6
+                    && let Some(s) = sat_base.and_then(|s| flat_flank_lane(s, 1, &mut world, &mut used))
+                {
+                    dynamics.satellites.push(SatelliteCrash {
+                        target: s[0],
+                        impact_tick: 140,
+                        crashed: false,
+                    });
+                }
+                let shuttle_base = (10..route.len().saturating_sub(4)).find(|&i| {
+                    !used.contains(&route[i])
+                        && !m148_dyn_tiles.contains(&route[i])
+                        && route_dir(&route, i) == route_dir(&route, i + 1)
+                        && route_dir(&route, i + 1) == route_dir(&route, i + 2)
+                });
+                if let Some(s) = shuttle_base
+                    && let Some(lane) = flat_flank_lane(s, 3, &mut world, &mut used)
+                {
+                    dynamics.shuttles.push(HoverShuttle {
+                        lane,
+                        index: 0,
+                        forward: true,
+                        step_counter: 0,
+                    });
+                }
+            }
+        }
+        // Magnetic jump pad on a clean straight route span: the pad tile plus
+        // both landing tiles must be flat dry h=7 ground with no zones, traps,
+        // or M148/M149 dynamics, so the vault is always a clean forward hop.
+        if let Some(pa) = find_clean_run(&route, &used, 8, 3).filter(|&a| {
+            a + 2 < route.len()
+                && !(a..=a + 2)
+                    .any(|k| m148_dyn_tiles.contains(&route[k]) || zones.contains_key(&route[k]))
+                && (a..=a + 2).all(|k| {
+                    world.height(route[k]) == 7
+                        && !world.is_water(route[k])
+                        && !traps.contains_key(&route[k])
+                })
+        }) {
+            dynamics.jump_pads.push(JumpPad {
+                tile: route[pa],
+                dir: route_dir(&route, pa),
+                dist: 2,
+            });
+        }
+    }
+
     // A short optional dug route provides an underground shortcut/cavern.
     if rng.next() & 1 == 0 {
         let tile = route[length / 3];
@@ -1386,6 +1587,80 @@ mod tests {
             assert!(
                 verify_level_solvability(&level),
                 "planet {planet} ({:?}) unsolvable with M148 dynamics",
+                level.world.theme
+            );
+        }
+    }
+
+    #[test]
+    fn m149_planets_4_to_8_spawn_weather_and_orbital_events_and_stay_solvable() {
+        // Planets 4..=8 cycle all five biomes exactly once (Volcanic, Arid,
+        // Terran, Oceanic, Cryo). Each planet >= 4 must stamp planetary
+        // weather / orbital events plus magnetic jump pads on its clean route
+        // and stay solvable under the terrain verifier.
+        for planet in 4..=8u32 {
+            let level = generate_level(planet, 1);
+            let d = &level.dynamics;
+            let total = d.meteors.len() + d.whirlwinds.len() + d.lightning.len()
+                + d.satellites.len() + d.jump_pads.len() + d.shuttles.len();
+            assert!(total >= 1, "planet {planet} ({:?}) spawned no M149 features", level.world.theme);
+            match level.world.theme {
+                PlanetTheme::VolcanicIron => {
+                    assert_eq!(d.meteors.len(), 1, "planet {planet} meteors");
+                    assert_eq!(d.meteors[0].period, 40);
+                    assert!(!d.meteors[0].cratered);
+                }
+                PlanetTheme::AetherDesert => {
+                    assert_eq!(d.whirlwinds.len(), 1, "planet {planet} whirlwinds");
+                    assert_eq!(d.whirlwinds[0].patrol.len(), 3);
+                    assert_eq!(d.shuttles.len(), 1, "planet {planet} hover shuttles");
+                    assert_eq!(d.shuttles[0].lane.len(), 3);
+                }
+                PlanetTheme::Terran => {
+                    assert_eq!(d.satellites.len(), 1, "planet {planet} satellite crashes (planet >= 6)");
+                    assert_eq!(d.satellites[0].impact_tick, 140);
+                    assert!(!d.satellites[0].crashed);
+                    assert_eq!(d.shuttles.len(), 1, "planet {planet} hover shuttles");
+                    assert_eq!(d.shuttles[0].lane.len(), 3);
+                }
+                PlanetTheme::Archipelago | PlanetTheme::FrozenAlpine => {
+                    assert_eq!(d.lightning.len(), 1, "planet {planet} lightning nodes");
+                    assert_eq!(d.lightning[0].period, 24);
+                    // Whirlwinds only join the storm party on planet >= 7.
+                    if planet >= 7 {
+                        assert_eq!(d.whirlwinds.len(), 1, "planet {planet} whirlwinds");
+                        assert_eq!(d.whirlwinds[0].patrol.len(), 3);
+                    }
+                }
+            }
+            // Magnetic jump pads vault bots on flat dry route spans.
+            let route_tiles: HashSet<TileCoord> = level.route.iter().copied().collect();
+            for pad in &d.jump_pads {
+                assert_eq!(pad.dist, 2);
+                assert!(route_tiles.contains(&pad.tile), "planet {planet}: jump pad {pad:?} off route");
+                assert_eq!(level.world.height(pad.tile), 7, "planet {planet}: jump pad anchor not flat");
+                assert!(!level.world.is_water(pad.tile));
+            }
+            // Weather footprints on the route must sit on flat dry ground.
+            let route_anchors: Vec<TileCoord> = d
+                .meteors
+                .iter()
+                .map(|m| m.tile)
+                .chain(d.lightning.iter().map(|n| n.tile))
+                .chain(d.whirlwinds.iter().flat_map(|w| w.patrol.iter().copied()))
+                .filter(|t| route_tiles.contains(t))
+                .collect();
+            for &anchor in &route_anchors {
+                assert_eq!(level.world.height(anchor), 7, "planet {planet}: M149 anchor {anchor:?} not flat");
+                assert!(!level.world.is_water(anchor), "planet {planet}: M149 anchor {anchor:?} wet");
+            }
+            // Satellite crash zones land on dry flank ground beside the corridor.
+            for sat in &d.satellites {
+                assert!(!level.world.is_water(sat.target), "planet {planet}: satellite target flooded");
+            }
+            assert!(
+                verify_level_solvability(&level),
+                "planet {planet} ({:?}) unsolvable with M149 weather",
                 level.world.theme
             );
         }

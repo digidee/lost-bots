@@ -13,7 +13,11 @@ pub mod dynamics;
 pub mod replay;
 pub mod solver;
 #[allow(unused_imports)]
-pub use dynamics::{ArcFence, BoulderLane, DynamicHazards, SentinelBot, SentryTurret, TurretPhase};
+pub use dynamics::{
+    ArcFence, BoulderLane, DynamicHazards, HoverShuttle, JumpPad, LightningNode, LightningPhase,
+    MeteorPhase, MeteorStrike, SatelliteCrash, SatellitePhase, SentinelBot, SentryTurret,
+    TurretPhase, Whirlwind,
+};
 pub use replay::{ReplayAction, ReplayEvent, ReplayLog, ReplayPlayer};
 use crate::voxel::{
     step_tile_with_dir, TileCoord, UndergroundCell, World, MAX_H, MAX_UNDERGROUND_DEPTH,
@@ -769,6 +773,54 @@ impl GameSim {
                     .push(VoxelEvent { tile, kind: VoxelEventKind::Debris, tick: self.tick });
             }
         }
+        // M149: whirlwinds and hover shuttles glide 1 tile every 3 ticks.
+        for whirlwind in &mut self.level.dynamics.whirlwinds {
+            whirlwind.tick();
+        }
+        for shuttle in &mut self.level.dynamics.shuttles {
+            shuttle.tick();
+        }
+        // M149: telegraphed meteor impacts — blast flash every impact tick,
+        // plus a real one-voxel crater carved on the FIRST impact only.
+        for meteor in &mut self.level.dynamics.meteors {
+            if meteor.phase(self.tick) == MeteorPhase::Impact {
+                self.level.voxel_events.push(VoxelEvent {
+                    tile: meteor.tile,
+                    kind: VoxelEventKind::Blast,
+                    tick: self.tick,
+                });
+                if !meteor.cratered {
+                    meteor.cratered = true;
+                    let h = self.level.world.height(meteor.tile);
+                    if h > 5 {
+                        self.level.world.set_height(meteor.tile, h - 1);
+                        self.level.world.overlay.insert(meteor.tile, Block::CrackedRock);
+                        self.level.world.mark_dirty(meteor.tile);
+                    }
+                }
+            }
+        }
+        // M149: scripted satellite reentry — impact blast plus CrackedRock
+        // wreckage on dry ground; permanently smoking after the crash.
+        for sat in &mut self.level.dynamics.satellites {
+            if !sat.crashed && self.tick >= sat.impact_tick {
+                sat.crashed = true;
+                self.level.voxel_events.push(VoxelEvent {
+                    tile: sat.target,
+                    kind: VoxelEventKind::Blast,
+                    tick: self.tick,
+                });
+                if !self.level.world.is_water(sat.target)
+                    && !matches!(
+                        self.level.world.surface_block(sat.target),
+                        Block::Lava | Block::Water
+                    )
+                {
+                    self.level.world.overlay.insert(sat.target, Block::CrackedRock);
+                    self.level.world.mark_dirty(sat.target);
+                }
+            }
+        }
         if self.tick == self.next_spawn_tick {
             self.spawn_drop_pod();
         }
@@ -898,6 +950,34 @@ impl GameSim {
             return BotState::LostToHazard;
         }
         if dynamics.sentinels.iter().any(|sentinel| sentinel.current_tile() == Some(bot.tile)) {
+            return BotState::LostToHazard;
+        }
+        // M149: planetary weather & orbital hazards resolve next.
+        if dynamics
+            .meteors
+            .iter()
+            .any(|meteor| meteor.tile == bot.tile && meteor.phase(self.tick) == MeteorPhase::Impact)
+        {
+            return BotState::LostToHazard;
+        }
+        if dynamics
+            .whirlwinds
+            .iter()
+            .any(|whirlwind| whirlwind.current_tile() == Some(bot.tile))
+            && !bot.is_floater()
+        {
+            return BotState::LostToHazard;
+        }
+        if dynamics.lightning.iter().any(|node| {
+            node.tile == bot.tile && node.phase(self.tick) == LightningPhase::Strike
+        }) {
+            return BotState::LostToHazard;
+        }
+        if dynamics
+            .satellites
+            .iter()
+            .any(|sat| sat.target == bot.tile && self.tick == sat.impact_tick)
+        {
             return BotState::LostToHazard;
         }
         let Some(trap) = self.level.traps.get(&bot.tile).copied() else {
@@ -1150,6 +1230,29 @@ impl GameSim {
         }
         let step = self.move_step(next, bot.depth, next_dir);
         bot.move_progress = step;
+        // M149: magnetic jump pads vault a marching surface bot `dist` tiles
+        // forward along the pad direction with a safe landing (no fall damage).
+        if bot.depth == 0
+            && let Some(pad) = self
+                .level
+                .dynamics
+                .jump_pads
+                .iter()
+                .find(|pad| pad.tile == bot.tile && pad.dir == bot.direction)
+        {
+            let mut landed = bot.tile;
+            for _ in 0..pad.dist {
+                let (vault_tile, vault_dir) = step_tile_with_dir(landed, pad.dir.0, pad.dir.1);
+                landed = vault_tile;
+                bot.direction = vault_dir;
+            }
+            bot.tile = landed;
+            bot.elev = self.level.world.height(bot.tile);
+            old_h = bot.elev;
+            bot.prev_tile = bot.tile;
+            bot.prev_direction = bot.direction;
+            bot.move_progress = self.move_step(bot.tile, bot.depth, bot.direction);
+        }
         if bot.depth == 0
             && let Some((_, exit)) = self.level.teleporters.iter().find(|(entry, _)| *entry == next)
         {
@@ -1247,7 +1350,7 @@ pub fn inspect_tile_text(sim: &GameSim, tile: TileCoord) -> String {
         };
     }
     // M148: strictly-ASCII dynamic hazard tags.
-    if let Some(tag) = sim.level.dynamics.tooltip(tile) {
+    if let Some(tag) = sim.level.dynamics.tooltip_for(tile) {
         return tag.to_string();
     }
     // M146: shared mine shaft labels take priority over surface blocks.
@@ -1888,6 +1991,176 @@ mod tests {
         assert_eq!(inspect_tile_text(&g, tile(21, 22)), "ROGUE SENTINEL PATROL [PIT OR BOMB]");
         for t in [t21, tile(22, 21), tile(22, 19), tile(21, 22)] {
             assert!(inspect_tile_text(&g, t).is_ascii(), "dynamic tooltip not ASCII at {t:?}");
+        }
+    }
+
+    #[test]
+    fn m149_meteors_whirlwinds_lightning_satellites_jumppads_and_shuttles() {
+        let tile = |u: u32, v: u32| TileCoord::new(Face::PosY, u, v);
+        let t21 = tile(21, 20);
+        let t22 = tile(22, 20);
+        let t23 = tile(23, 20);
+        // Bot timeline on the flat route: arrives t21 at tick 1, t22 at tick 5,
+        // t23 at tick 9 and the ship at tick 13 (one tile every 4 ticks).
+
+        // --- Meteor telegraphs, then kills the bot standing on the impact tile.
+        let meteor = MeteorStrike { tile: t22, period: 40, offset: 34, cratered: false };
+        assert_eq!(meteor.phase(30), MeteorPhase::Dormant);
+        assert_eq!(meteor.phase(37), MeteorPhase::Telegraph(0), "first telegraph tick");
+        assert_eq!(meteor.phase(44), MeteorPhase::Telegraph(7), "last telegraph tick");
+        assert_eq!(meteor.phase(5), MeteorPhase::Impact, "(5 + 34) % 40 == 39 == period - 1");
+        let mut level = flat_level();
+        level.dynamics.meteors.push(meteor);
+        let mut g = GameSim::new(level);
+        for _ in 0..5 {
+            g.tick();
+        }
+        assert_eq!(g.bot(0).unwrap().state, BotState::LostToHazard, "meteor impact incinerates the bot on t22 at tick 5");
+        assert!(g.level.dynamics.meteors[0].cratered);
+        assert_eq!(g.level.world.height(t22), 6, "first impact carves a one-voxel crater");
+        assert_eq!(g.level.world.surface_block(t22), Block::CrackedRock);
+        assert!(g.level.voxel_events.iter().any(|e| e.tile == t22 && e.kind == VoxelEventKind::Blast));
+
+        // --- Whirlwind tosses a marching bot on its current tile...
+        let mut level = flat_level();
+        level.dynamics.whirlwinds.push(Whirlwind { patrol: vec![t21, t22, t23], index: 0, forward: true, step_counter: 0 });
+        let mut g = GameSim::new(level);
+        g.tick();
+        assert_eq!(g.bot(0).unwrap().state, BotState::LostToHazard, "whirlwind sits on t21 at tick 1");
+
+        // --- ...but a Floater rides the updraft safely.
+        let mut level = flat_level();
+        level.dynamics.whirlwinds.push(Whirlwind { patrol: vec![t21, t22, t23], index: 0, forward: true, step_counter: 0 });
+        let mut g = GameSim::new(level);
+        assert!(g.assign_skill(0, SkillKind::Floater));
+        g.tick();
+        assert_ne!(g.bot(0).unwrap().state, BotState::LostToHazard, "Floater survives the vortex");
+
+        // --- Whirlwind patrols one tile every 3 ticks, bouncing at endpoints.
+        let mut ww = Whirlwind { patrol: vec![t21, t22, t23], index: 0, forward: true, step_counter: 0 };
+        for _ in 0..3 {
+            ww.tick();
+        }
+        assert_eq!((ww.index, ww.forward), (1, true));
+        for _ in 0..3 {
+            ww.tick();
+        }
+        assert_eq!((ww.index, ww.forward), (2, true));
+        for _ in 0..3 {
+            ww.tick();
+        }
+        assert_eq!((ww.index, ww.forward), (1, false), "bounces at the far endpoint");
+        for _ in 0..3 {
+            ww.tick();
+        }
+        assert_eq!((ww.index, ww.forward), (0, false));
+        for _ in 0..3 {
+            ww.tick();
+        }
+        assert_eq!((ww.index, ww.forward), (1, true), "bounces off the near endpoint");
+
+        // --- Lightning cycles Calm -> Charging -> Strike and kills on Strike.
+        let node = LightningNode { tile: t22, period: 24, offset: 17 };
+        assert_eq!(node.phase(0), LightningPhase::Calm);
+        assert_eq!(node.phase(1), LightningPhase::Charging, "4-tick static telegraph begins");
+        assert_eq!(node.phase(4), LightningPhase::Charging);
+        assert_eq!(node.phase(5), LightningPhase::Strike, "(5 + 17) % 24 == 22 >= period - 2");
+        assert_eq!(node.phase(6), LightningPhase::Strike);
+        let mut level = flat_level();
+        level.dynamics.lightning.push(node);
+        let mut g = GameSim::new(level);
+        for _ in 0..5 {
+            g.tick();
+        }
+        assert_eq!(g.bot(0).unwrap().state, BotState::LostToHazard, "bolt strikes t22 as the bot arrives at tick 5");
+
+        // --- Underground bots (depth == 1) are safely shielded from the bolt.
+        let mut level = flat_level();
+        level.dynamics.lightning.push(LightningNode { tile: t22, period: 24, offset: 17 });
+        let mut g = GameSim::new(level);
+        for _ in 0..4 {
+            g.tick();
+        }
+        g.bots[0].depth = 1;
+        g.bots[0].tile = t22;
+        g.bots[0].elev = g.level.world.height(t22);
+        g.bots[0].move_progress = 0.0;
+        g.tick();
+        assert_ne!(g.bot(0).unwrap().state, BotState::LostToHazard, "depth-1 bot shrugs off the surface bolt");
+
+        // --- Satellite transitions Orbiting -> Reentry -> Impact -> Wreckage.
+        let sat = SatelliteCrash { target: t22, impact_tick: 40, crashed: false };
+        assert_eq!(sat.phase(0), SatellitePhase::Orbiting);
+        assert_eq!(sat.phase(23), SatellitePhase::Orbiting, "17 ticks out: still in orbit");
+        assert_eq!(sat.phase(24), SatellitePhase::Reentry(0), "16 ticks out: reentry streak begins");
+        assert_eq!(sat.phase(39), SatellitePhase::Reentry(15));
+        assert_eq!(sat.phase(40), SatellitePhase::Impact);
+        let mut crashed = sat;
+        crashed.crashed = true;
+        assert_eq!(crashed.phase(41), SatellitePhase::Wreckage);
+
+        // --- Satellite impact kills the bot on the target tile and leaves wreckage.
+        let mut level = flat_level();
+        level.dynamics.satellites.push(SatelliteCrash { target: t22, impact_tick: 5, crashed: false });
+        let mut g = GameSim::new(level);
+        for _ in 0..5 {
+            g.tick();
+        }
+        assert_eq!(g.bot(0).unwrap().state, BotState::LostToHazard, "satellite blast hits t22 at tick 5");
+        assert!(g.level.dynamics.satellites[0].crashed);
+        assert_eq!(g.level.world.surface_block(t22), Block::CrackedRock, "smoking hull wreckage marks the crater");
+        assert!(g.level.voxel_events.iter().any(|e| e.tile == t22 && e.kind == VoxelEventKind::Blast));
+
+        // --- Jump pad vaults a marching bot 2 tiles forward with a safe landing.
+        let mut level = flat_level();
+        level.dynamics.jump_pads.push(JumpPad { tile: t21, dir: EAST, dist: 2 });
+        let mut g = GameSim::new(level);
+        g.tick();
+        let bot = g.bot(0).unwrap();
+        assert_eq!(bot.tile, t23, "vaulted t21 -> t22 -> t23 in a single tick");
+        assert_eq!(bot.elev, 7, "flat safe landing");
+        assert_eq!(bot.state, BotState::Marching, "no fall damage from the vault");
+
+        // --- Hover shuttle glides back and forth along its lane.
+        let mut shuttle = HoverShuttle { lane: vec![t21, t22, t23], index: 0, forward: true, step_counter: 0 };
+        assert_eq!(shuttle.current_tile(), Some(t21));
+        for _ in 0..3 {
+            shuttle.tick();
+        }
+        assert_eq!(shuttle.current_tile(), Some(t22));
+        for _ in 0..3 {
+            shuttle.tick();
+        }
+        assert_eq!(shuttle.current_tile(), Some(t23));
+        for _ in 0..3 {
+            shuttle.tick();
+        }
+        assert_eq!((shuttle.index, shuttle.forward), (1, false), "bounces at the far endpoint and steps back");
+        for _ in 0..3 {
+            shuttle.tick();
+        }
+        assert_eq!(shuttle.current_tile(), Some(t21), "glides back toward the near endpoint");
+
+        // --- All six M149 hover tooltips are strictly ASCII and exact.
+        let mut level = flat_level();
+        level.dynamics.meteors.push(MeteorStrike { tile: t21, period: 40, offset: 0, cratered: false });
+        level.dynamics.whirlwinds.push(Whirlwind { patrol: vec![t22, t23], index: 0, forward: true, step_counter: 0 });
+        level.dynamics.lightning.push(LightningNode { tile: tile(21, 21), period: 24, offset: 0 });
+        level.dynamics.satellites.push(SatelliteCrash { target: tile(22, 21), impact_tick: 999, crashed: false });
+        level.dynamics.jump_pads.push(JumpPad { tile: tile(23, 21), dir: EAST, dist: 2 });
+        level.dynamics.shuttles.push(HoverShuttle { lane: vec![tile(21, 22), tile(22, 22)], index: 0, forward: true, step_counter: 0 });
+        for t in [t21, t22, tile(21, 21), tile(22, 21), tile(23, 21), tile(21, 22)] {
+            level.revealed.insert(t);
+        }
+        let g = GameSim::new(level);
+        assert_eq!(inspect_tile_text(&g, t21), "METEOR IMPACT ZONE [TELEGRAPHED CRATER]");
+        assert_eq!(inspect_tile_text(&g, t22), "WHIRLWIND VORTEX [FLOATER SAFE]");
+        assert_eq!(inspect_tile_text(&g, tile(21, 21)), "LIGHTNING STORM NODE [UNDERGROUND SAFE]");
+        assert_eq!(inspect_tile_text(&g, tile(22, 21)), "ORBITAL SATELLITE CRASH ZONE");
+        assert_eq!(inspect_tile_text(&g, tile(23, 21)), "MAGNETIC JUMP PAD [VAULTS FORWARD]");
+        assert_eq!(inspect_tile_text(&g, tile(21, 22)), "HOVER SHUTTLE LANE");
+        for t in [t21, t22, tile(21, 21), tile(22, 21), tile(23, 21), tile(21, 22)] {
+            assert!(inspect_tile_text(&g, t).is_ascii(), "M149 tooltip not ASCII at {t:?}");
         }
     }
 
