@@ -1,6 +1,6 @@
 use glam::{Mat3, Mat4, Vec3};
 
-use crate::sim::{Bot, BotState, GameSim, GameStatus, Hazard, SkillKind, TrapState, VoxelEventKind};
+use crate::sim::{Bot, BotState, GameSim, GameStatus, Hazard, SkillKind, TrapState, VoxelEventKind, ZoneKind};
 use crate::voxel::{surface_pos_for, sphere_to_tile, PlanetTheme, TileCoord, World};
 use crate::render::models::ModelId;
 use super::bots::{bot_frame, bot_position};
@@ -818,6 +818,146 @@ pub fn gate_conduit_traces(world: &World, sim: &GameSim, frame_alpha: f32) -> Ve
             };
             out.push(cube(frame_at_forward(position, from.normal(), forward, 0.035, 1.0)
                 * Mat4::from_scale(Vec3::new(0.16, 0.012, 0.035)), color, if gate.open { 3.2 } else { 1.4 + pulse }));
+        }
+    }
+    out
+}
+
+/// M147: animated instanced VFX for every revealed biome physics zone.
+/// Local frame: x = right, y = up (surface normal), z = forward (direction).
+pub fn physics_zone_vfx(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<EInst> {
+    if world.cutaway_mode.is_active() {
+        return Vec::new();
+    }
+    let time = crate::render::render_time(sim.tick, frame_alpha);
+    let mut out = Vec::new();
+    for (&tile, &zone) in &sim.level.zones {
+        if !sim.level.revealed.contains(&tile) {
+            continue;
+        }
+        let base = frame(world, tile, (1, 0), 0.0, 1.0);
+        let seed = tile.index() as f32 * 0.37;
+        match zone {
+            ZoneKind::IceSlide => {
+                let shimmer = 0.5 + 0.5 * (time * 3.0 + seed).sin();
+                for bar in 0..2 {
+                    out.push(cube(
+                        base * Mat4::from_translation(Vec3::new((bar as f32 - 0.5) * 0.34, 0.03, 0.0))
+                            * Mat4::from_scale(Vec3::new(0.05, 0.016, 0.72)),
+                        [0.55, 0.92, 1.0],
+                        1.4 + shimmer * 0.5,
+                    ));
+                }
+            }
+            ZoneKind::SpeedBoost => {
+                for chevron in 0..3 {
+                    let phase = (time * 0.9 + chevron as f32 / 3.0 + seed * 0.1).fract();
+                    out.push(cube(
+                        base * Mat4::from_translation(Vec3::new(0.0, 0.05, (phase - 0.5) * 0.9))
+                            * Mat4::from_scale(Vec3::new(0.42, 0.02, 0.10)),
+                        [0.18, 0.96, 1.0],
+                        2.6 * (1.0 - phase * 0.4),
+                    ));
+                }
+            }
+            ZoneKind::SlowZone => {
+                let pulse = 0.5 + 0.5 * (time * 1.2 + seed).sin();
+                out.push(cube(
+                    base * Mat4::from_translation(Vec3::new(0.0, 0.03, 0.0))
+                        * Mat4::from_scale(Vec3::new(0.58 + pulse * 0.10, 0.02, 0.58 + pulse * 0.10)),
+                    [0.88, 0.56, 0.14],
+                    1.2 + pulse * 0.4,
+                ));
+            }
+            ZoneKind::Wind { dir } => {
+                let wind_base = frame(world, tile, dir, 0.0, 1.0);
+                for ribbon in 0..3 {
+                    let phase = (time * (0.55 + ribbon as f32 * 0.12) + seed * 0.2 + ribbon as f32 / 3.0).fract();
+                    out.push(cube(
+                        wind_base * Mat4::from_translation(Vec3::new((ribbon as f32 - 1.0) * 0.22, 0.14 + ribbon as f32 * 0.08, (phase - 0.5) * 1.1))
+                            * Mat4::from_scale(Vec3::new(0.035, 0.014, 0.34)),
+                        [0.78, 0.95, 1.0],
+                        1.8,
+                    ));
+                }
+            }
+            ZoneKind::AntiGravity => {
+                for ring in 0..8 {
+                    let phase = (time * 0.45 + ring as f32 / 8.0 + seed * 0.1).fract();
+                    let angle = ring as f32 / 8.0 * std::f32::consts::TAU + time * 0.8;
+                    let radius = 0.30 - phase * 0.10;
+                    let offset = Vec3::new(angle.cos() * radius, 0.12 + phase * 0.75, angle.sin() * radius);
+                    out.push(cube(
+                        base * Mat4::from_translation(offset) * Mat4::from_scale(Vec3::splat(0.045)),
+                        [0.68, 0.36, 1.0],
+                        2.6 * (1.0 - phase * 0.5),
+                    ));
+                }
+            }
+            ZoneKind::HighGravity => {
+                let pulse = 0.5 + 0.5 * (time * 2.0 + seed).sin();
+                out.push(cube(
+                    base * Mat4::from_translation(Vec3::new(0.0, 0.04, 0.0))
+                        * Mat4::from_scale(Vec3::new(0.62 + pulse * 0.08, 0.03, 0.62 + pulse * 0.08)),
+                    [1.0, 0.52, 0.08],
+                    2.2 + pulse * 0.6,
+                ));
+            }
+            ZoneKind::EmpDeadZone => {
+                if sim.emp_active_at(tile) {
+                    for spark in 0..5 {
+                        let jitter = (time * 13.0 + spark as f32 * 2.1 + seed).sin();
+                        let angle = spark as f32 * 2.399_963 + time * 6.0;
+                        let radius = 0.14 + jitter.abs() * 0.16;
+                        let offset = Vec3::new(angle.cos() * radius, 0.10 + jitter.abs() * 0.30, angle.sin() * radius);
+                        out.push(cube(
+                            base * Mat4::from_translation(offset) * Mat4::from_scale(Vec3::splat(0.035)),
+                            [0.42, 0.22, 0.95],
+                            2.8,
+                        ));
+                    }
+                } else {
+                    out.push(cube(
+                        base * Mat4::from_translation(Vec3::new(0.0, 0.03, 0.0))
+                            * Mat4::from_scale(Vec3::new(0.55, 0.018, 0.55)),
+                        [0.20, 0.95, 0.45],
+                        1.2,
+                    ));
+                }
+            }
+            ZoneKind::MagneticField { .. } => {
+                let pulse = 0.5 + 0.5 * (time * 3.4 + seed).sin();
+                for (side, color) in [(-1.0, [1.0, 0.22, 0.32]), (1.0, [0.22, 0.55, 1.0])] {
+                    out.push(cube(
+                        base * Mat4::from_translation(Vec3::new(side * 0.30, 0.26, 0.0))
+                            * Mat4::from_scale(Vec3::new(0.06, 0.44 + pulse * 0.08, 0.06)),
+                        color,
+                        2.4,
+                    ));
+                    out.push(cube(
+                        base * Mat4::from_translation(Vec3::new(side * 0.30, 0.50 + pulse * 0.04, 0.0))
+                            * Mat4::from_scale(Vec3::splat(0.09 + pulse * 0.02)),
+                        color,
+                        2.8,
+                    ));
+                }
+            }
+            ZoneKind::EnergyShield { allow_dir } => {
+                let shield_base = frame(world, tile, allow_dir, 0.0, 1.0);
+                let shimmer = 0.5 + 0.5 * (time * 2.6 + seed).sin();
+                out.push(cube(
+                    shield_base * Mat4::from_translation(Vec3::new(0.0, 0.42, 0.0))
+                        * Mat4::from_scale(Vec3::new(0.72, 0.85, 0.03)),
+                    [0.16, 0.88, 1.0],
+                    2.5 + shimmer,
+                ));
+                out.push(cube(
+                    shield_base * Mat4::from_translation(Vec3::new(0.0, 0.86, 0.0))
+                        * Mat4::from_scale(Vec3::new(0.72, 0.03, 0.05)),
+                    [0.16, 0.88, 1.0],
+                    2.8,
+                ));
+            }
         }
     }
     out

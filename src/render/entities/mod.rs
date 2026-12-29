@@ -146,6 +146,7 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
     out.cubes.extend(skill_blueprint_markers(world, sim, blueprint, super::render_time(sim.tick, frame_alpha)));
     out.cubes.extend(ambient_particles(sim, frame_alpha, sun));
     out.cubes.extend(biome_weather_particles(world, sim, frame_alpha));
+    out.cubes.extend(physics_zone_vfx(world, sim, frame_alpha));
     out.cubes.extend(voxel_event_vfx(world, sim, frame_alpha));
     out.cubes.extend(victory_fireworks(world, sim, frame_alpha));
     out.cubes.extend(ship_liftoff_plume(world, sim, frame_alpha));

@@ -137,6 +137,25 @@ impl Trap {
 pub enum GateKind {
     Barrier,
     RaiseBridge,
+    /// M147: stepping on the plate powers the relay, neutralizing an EMP
+    /// dead zone anchored on the gate barrier tile.
+    PowerRelay,
+}
+
+/// M147: deterministic biome-themed physics & sci-fi field zones stamped on
+/// clean route tiles. Speed scaling, cliff lift, fall protection, EMP stalls,
+/// magnetic steering and one-way shields all read from `Level::zones`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ZoneKind {
+    IceSlide,
+    SpeedBoost,
+    SlowZone,
+    Wind { dir: (i32, i32) },
+    AntiGravity,
+    HighGravity,
+    EmpDeadZone,
+    MagneticField { pull_dir: (i32, i32) },
+    EnergyShield { allow_dir: (i32, i32) },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,6 +254,8 @@ pub struct Level {
     pub scanner_charges: u32,
     pub traps: HashMap<TileCoord, Trap>,
     pub gates: Vec<Gate>,
+    /// M147: biome-themed environmental physics zones keyed by tile.
+    pub zones: HashMap<TileCoord, ZoneKind>,
     pub teleporters: Vec<(TileCoord, TileCoord)>,
     pub revealed: HashSet<TileCoord>,
     pub built_tiles: HashSet<TileCoord>,
@@ -499,6 +520,12 @@ impl GameSim {
         let Some(bot) = self.bots.iter_mut().find(|b| b.id == id && b.state == BotState::Marching) else {
             return false;
         };
+        // M147: frictionless IceSlide refuses to anchor a Blocker.
+        if skill == SkillKind::Blocker
+            && matches!(self.level.zones.get(&bot.tile), Some(ZoneKind::IceSlide))
+        {
+            return false;
+        }
         if bot.skills.contains(&skill)
             && !matches!(skill, SkillKind::Builder | SkillKind::Basher)
         {
@@ -739,12 +766,42 @@ impl GameSim {
         }
     }
 
-    fn move_step(&self, tile: TileCoord, depth: u8) -> f32 {
-        if depth == 0 && matches!(self.level.world.surface_block(tile), Block::Ice | Block::Snow) {
+    fn move_step(&self, tile: TileCoord, depth: u8, dir: (i32, i32)) -> f32 {
+        if depth > 0 {
+            return 0.25;
+        }
+        // M147: biome physics zones scale surface movement speed.
+        if let Some(zone) = self.level.zones.get(&tile) {
+            return match zone {
+                ZoneKind::IceSlide | ZoneKind::SpeedBoost => 0.50,
+                ZoneKind::SlowZone => 0.125,
+                ZoneKind::Wind { dir: wdir } => {
+                    if *wdir == dir {
+                        0.50
+                    } else if *wdir == (-dir.0, -dir.1) {
+                        0.125
+                    } else {
+                        0.25
+                    }
+                }
+                _ => 0.25,
+            };
+        }
+        if matches!(self.level.world.surface_block(tile), Block::Ice | Block::Snow) {
             0.50
         } else {
             0.25
         }
+    }
+
+    /// M147: an EMP dead zone stalls surface bots unless an insulated Builder
+    /// bridge covers the tile or an open PowerRelay gate neutralizes it.
+    pub fn emp_active_at(&self, tile: TileCoord) -> bool {
+        self.level.zones.get(&tile) == Some(&ZoneKind::EmpDeadZone)
+            && self.level.world.surface_block(tile) != Block::Bridge
+            && !self.level.gates.iter().any(|gate| {
+                gate.kind == GateKind::PowerRelay && gate.open && gate.barrier == tile
+            })
     }
 
     fn destroy_pylons(&mut self, tiles: &[TileCoord], event_kind: VoxelEventKind) {
@@ -832,7 +889,15 @@ impl GameSim {
             bot.prev_move_progress = bot.move_progress;
             bot.move_progress = (bot.move_progress + 0.25).min(1.0);
             if bot.fall_ticks == 0 {
-                bot.state = if bot.fall_distance > SAFE_DROP && !bot.is_floater() {
+                // M147: high-gravity tiles void floater protection and shrink
+                // the lethal drop envelope to a single voxel.
+                let effective_drop = if matches!(self.level.zones.get(&bot.tile), Some(ZoneKind::HighGravity)) {
+                    1
+                } else {
+                    SAFE_DROP
+                };
+                let protected = bot.is_floater() && effective_drop == SAFE_DROP;
+                bot.state = if bot.fall_distance > effective_drop && !protected {
                     BotState::Splatted
                 } else {
                     self.resolve_surface_hazard(&mut bot)
@@ -844,7 +909,7 @@ impl GameSim {
         // A logical tile is reserved immediately, while the renderer receives
         // four interpolation steps from prev_tile to tile.
         if bot.move_progress > 0.0 && bot.move_progress < 1.0 {
-            let step = self.move_step(bot.tile, bot.depth);
+            let step = self.move_step(bot.tile, bot.depth, bot.direction);
             bot.prev_move_progress = bot.move_progress;
             bot.move_progress = (bot.move_progress + step).min(1.0);
             self.put_bot(bot);
@@ -860,7 +925,29 @@ impl GameSim {
             self.put_bot(bot);
             return;
         }
+        // M147: an active EMP dead zone powers the bot down in place until a
+        // PowerRelay plate opens or a Builder bridge insulates the tile.
+        if bot.depth == 0 && self.emp_active_at(bot.tile) {
+            self.put_bot(bot);
+            return;
+        }
+        // M147: magnetic field tiles steer marching bots along the pull vector.
+        if bot.depth == 0
+            && !bot.skills.contains(&SkillKind::Blocker)
+            && let Some(&ZoneKind::MagneticField { pull_dir }) = self.level.zones.get(&bot.tile)
+        {
+            bot.direction = pull_dir;
+        }
         let (next, next_dir) = step_tile_with_dir(bot.tile, bot.direction.0, bot.direction.1);
+        // M147: one-way energy shields bounce reverse entries off the tile.
+        if bot.depth == 0
+            && let Some(&ZoneKind::EnergyShield { allow_dir }) = self.level.zones.get(&next)
+            && next_dir != allow_dir
+        {
+            bot.direction = (-bot.direction.0, -bot.direction.1);
+            self.put_bot(bot);
+            return;
+        }
         if bot.skills.contains(&SkillKind::Miner)
             && bot.miner_steps > 0
             && bot.depth < MAX_UNDERGROUND_DEPTH
@@ -935,7 +1022,18 @@ impl GameSim {
         }
         let mut old_h = bot.elev;
         let new_h = self.level.world.height(next);
-        if bot.depth == 0 && new_h > old_h && !bot.is_climber() {
+        // M147: anti-gravity fields lift bots over low cliffs without a Climber;
+        // high gravity shrinks the safe fall envelope to a single voxel.
+        let anti_grav = bot.depth == 0
+            && (matches!(self.level.zones.get(&bot.tile), Some(ZoneKind::AntiGravity))
+                || matches!(self.level.zones.get(&next), Some(ZoneKind::AntiGravity)));
+        let high_grav = bot.depth == 0
+            && matches!(self.level.zones.get(&next), Some(ZoneKind::HighGravity));
+        if bot.depth == 0
+            && new_h > old_h
+            && !bot.is_climber()
+            && !(anti_grav && new_h <= old_h + 3)
+        {
             bot.direction = (-bot.direction.1, bot.direction.0);
             self.put_bot(bot);
             return;
@@ -969,7 +1067,7 @@ impl GameSim {
                 self.level.revealed.insert(gate.barrier);
             }
         }
-        let step = self.move_step(next, bot.depth);
+        let step = self.move_step(next, bot.depth, next_dir);
         bot.move_progress = step;
         if bot.depth == 0
             && let Some((_, exit)) = self.level.teleporters.iter().find(|(entry, _)| *entry == next)
@@ -985,7 +1083,13 @@ impl GameSim {
             bot.move_progress = 0.0;
             self.level.reveal_around(*exit, FOG_RADIUS);
         }
-        if bot.depth == 0 && old_h > bot.elev && old_h - bot.elev > SAFE_DROP && !bot.is_floater() {
+        let effective_safe_drop = if high_grav { 1 } else { SAFE_DROP };
+        let protected_from_fall = anti_grav || (!high_grav && bot.is_floater());
+        if bot.depth == 0
+            && old_h > bot.elev
+            && old_h - bot.elev > effective_safe_drop
+            && !protected_from_fall
+        {
             bot.state = BotState::Falling;
             bot.fall_distance = old_h - bot.elev;
             bot.fall_ticks = bot.fall_distance;
@@ -1050,6 +1154,7 @@ pub fn inspect_tile_text(sim: &GameSim, tile: TileCoord) -> String {
         return match gate.kind {
             GateKind::Barrier => "GATE PLATE: Opens barrier".to_string(),
             GateKind::RaiseBridge => "BRIDGE PLATE: Raises bridge".to_string(),
+            GateKind::PowerRelay => "POWER RELAY PLATE: Neutralizes EMP".to_string(),
         };
     }
     if let Some(trap) = sim.level.traps.get(&tile) {
@@ -1067,7 +1172,7 @@ pub fn inspect_tile_text(sim: &GameSim, tile: TileCoord) -> String {
     if sim.level.mine_exits.contains(&tile) {
         return "MINE EXIT: Shared lift open".to_string();
     }
-    match sim.level.world.surface_block(tile) {
+    let mut text = match sim.level.world.surface_block(tile) {
         Block::CrackedRock => "CRACKED ROCK: Bash / Bomb / Mine".to_string(),
         Block::Obsidian => "OBSIDIAN RIDGE: UNBASHABLE - DIG UNDER".to_string(),
         Block::Bedrock => "BEDROCK: UNBASHABLE - DIG UNDER".to_string(),
@@ -1077,7 +1182,34 @@ pub fn inspect_tile_text(sim: &GameSim, tile: TileCoord) -> String {
         }
         Block::Bridge => "BRIDGE DECK: Safe crossing".to_string(),
         _ => String::new(),
+    };
+    // M147: strictly-ASCII environmental physics zone tags.
+    if let Some(zone) = sim.level.zones.get(&tile) {
+        let tag = match zone {
+            ZoneKind::IceSlide => "ICE SLIDE [2X - NO BLOCKER]",
+            ZoneKind::SpeedBoost => "SPEED BOOST [2X]",
+            ZoneKind::SlowZone => "SLOW ZONE [0.5X]",
+            ZoneKind::Wind { .. } => "WIND CORRIDOR",
+            ZoneKind::AntiGravity => "ANTI-GRAVITY [LIFT / SAFE FALL]",
+            ZoneKind::HighGravity => "HIGH-GRAVITY [NO FLOATER / DROP<=1]",
+            ZoneKind::EmpDeadZone => {
+                if sim.emp_active_at(tile) {
+                    "EMP DEAD ZONE [STALLS BOTS - BRIDGE OR RELAY]"
+                } else {
+                    "EMP ZONE [POWERED]"
+                }
+            }
+            ZoneKind::MagneticField { .. } => "MAGNETIC FIELD [STEERS BOTS]",
+            ZoneKind::EnergyShield { .. } => "ENERGY SHIELD [ONE-WAY]",
+        };
+        if text.is_empty() {
+            text = tag.to_string();
+        } else {
+            text.push_str(" | ");
+            text.push_str(tag);
+        }
     }
+    text
 }
 
 /// Exact tiles the selected bot's next skill assignment will modify.
@@ -1224,6 +1356,7 @@ mod tests {
             scanner_charges: 5,
             traps: HashMap::new(),
             gates: Vec::new(),
+            zones: HashMap::new(),
             teleporters: Vec::new(),
             revealed: HashSet::new(),
             built_tiles: HashSet::new(),
@@ -1273,6 +1406,194 @@ mod tests {
         assert_eq!(bot.move_progress, 0.25);
         assert!(g.level.revealed.contains(&bot.tile));
         assert!(!g.level.revealed.contains(&TileCoord::new(Face::NegY, 0, 0)));
+    }
+
+    #[test]
+    fn m147_physics_zones_speed_gravity_emp_magnet_and_shield() {
+        let tile = |u: u32, v: u32| TileCoord::new(Face::PosY, u, v);
+        let t21 = tile(21, 20);
+        let t22 = tile(22, 20);
+        let t23 = tile(23, 20);
+
+        // --- Speed scaling: the zone on the arrival tile sets the step.
+        let speed_cases: [(ZoneKind, f32); 6] = [
+            (ZoneKind::SpeedBoost, 0.50),
+            (ZoneKind::IceSlide, 0.50),
+            (ZoneKind::SlowZone, 0.125),
+            (ZoneKind::Wind { dir: EAST }, 0.50),
+            (ZoneKind::Wind { dir: WEST }, 0.125),
+            (ZoneKind::Wind { dir: NORTH }, 0.25),
+        ];
+        for (zone, expected) in speed_cases {
+            let mut level = flat_level();
+            level.zones.insert(t21, zone);
+            let mut g = GameSim::new(level);
+            g.tick();
+            let bot = g.bot(0).unwrap();
+            assert_eq!(bot.tile, t21);
+            assert_eq!(bot.move_progress, expected, "zone {zone:?}");
+        }
+        // Baseline flat stone marches at the normal 0.25 step.
+        let mut g = sim();
+        g.tick();
+        assert_eq!(g.bot(0).unwrap().move_progress, 0.25);
+
+        // --- No Blocker anchors on frictionless ice.
+        let mut level = flat_level();
+        level.zones.insert(level.pod_tile, ZoneKind::IceSlide);
+        let mut g = GameSim::new(level);
+        assert!(!g.assign_skill(0, SkillKind::Blocker));
+        let mut g = sim();
+        assert!(g.assign_skill(0, SkillKind::Blocker));
+
+        // --- Anti-gravity lifts a +3 voxel cliff without a Climber.
+        let mut level = flat_level();
+        level.world.set_height(t21, 10);
+        level.zones.insert(t21, ZoneKind::AntiGravity);
+        let mut g = GameSim::new(level);
+        g.tick();
+        let bot = g.bot(0).unwrap();
+        assert_eq!(bot.tile, t21);
+        assert_eq!(bot.elev, 10);
+        assert_eq!(bot.direction, EAST);
+        // Control: without the zone the bot refuses the 3-voxel cliff.
+        let mut level = flat_level();
+        level.world.set_height(t21, 10);
+        let mut g = GameSim::new(level);
+        g.tick();
+        assert_eq!(g.bot(0).unwrap().direction, NORTH);
+        assert_eq!(g.bot(0).unwrap().elev, 7);
+
+        // --- Anti-gravity protects a lethal 6-voxel drop.
+        let mut level = flat_level();
+        level.world.set_height(level.pod_tile, 13);
+        level.zones.insert(t21, ZoneKind::AntiGravity);
+        let mut g = GameSim::new(level);
+        g.tick();
+        assert_eq!(g.bot(0).unwrap().state, BotState::Marching);
+        assert_eq!(g.bot(0).unwrap().elev, 7);
+        // Control: the same drop without the zone triggers Falling.
+        let mut level = flat_level();
+        level.world.set_height(level.pod_tile, 13);
+        let mut g = GameSim::new(level);
+        g.tick();
+        assert_eq!(g.bot(0).unwrap().state, BotState::Falling);
+
+        // --- High gravity shrinks the safe envelope to 1 and voids floaters.
+        let mut level = flat_level();
+        level.world.set_height(level.pod_tile, 9);
+        level.zones.insert(t21, ZoneKind::HighGravity);
+        let mut g = GameSim::new(level);
+        assert!(g.assign_skill(0, SkillKind::Floater));
+        g.tick();
+        assert_eq!(g.bot(0).unwrap().state, BotState::Falling);
+        g.tick();
+        g.tick();
+        assert_eq!(g.bot(0).unwrap().state, BotState::Splatted);
+        // Control: a plain floater glides over the same 2-voxel drop.
+        let mut level = flat_level();
+        level.world.set_height(level.pod_tile, 9);
+        let mut g = GameSim::new(level);
+        assert!(g.assign_skill(0, SkillKind::Floater));
+        g.tick();
+        assert_eq!(g.bot(0).unwrap().state, BotState::Marching);
+
+        // --- EMP stalls surface bots until a PowerRelay opens or a bridge insulates.
+        let mut level = flat_level();
+        level.zones.insert(t21, ZoneKind::EmpDeadZone);
+        let mut g = GameSim::new(level);
+        g.tick();
+        assert_eq!(g.bot(0).unwrap().tile, t21);
+        for _ in 0..8 {
+            g.tick();
+        }
+        assert_eq!(g.bot(0).unwrap().tile, t21, "EMP stall must hold");
+        // A PowerRelay plate earlier on the route neutralizes the zone.
+        let mut level = flat_level();
+        level.zones.insert(t22, ZoneKind::EmpDeadZone);
+        level.gates.push(Gate {
+            plate: t21,
+            barrier: t22,
+            kind: GateKind::PowerRelay,
+            open: false,
+        });
+        let mut g = GameSim::new(level);
+        for _ in 0..5 {
+            g.tick();
+        }
+        assert!(g.level.gates[0].open);
+        assert_eq!(g.bot(0).unwrap().tile, t22, "powered relay lets bots through");
+        // A Builder bridge insulates the tile from the EMP field entirely.
+        let mut level = flat_level();
+        level.zones.insert(t21, ZoneKind::EmpDeadZone);
+        level.world.overlay.insert(t21, Block::Bridge);
+        let mut g = GameSim::new(level);
+        assert!(!g.emp_active_at(t21));
+        for _ in 0..5 {
+            g.tick();
+        }
+        assert_eq!(g.bot(0).unwrap().tile, t22, "insulated bot marches through EMP");
+
+        // --- Magnetic field steers a marching bot along the pull vector.
+        let mut level = flat_level();
+        level.zones.insert(t21, ZoneKind::MagneticField { pull_dir: NORTH });
+        let mut g = GameSim::new(level);
+        for _ in 0..5 {
+            g.tick();
+        }
+        let bot = g.bot(0).unwrap();
+        assert_eq!(bot.tile, tile(21, 21));
+        assert_eq!(bot.direction, NORTH);
+
+        // --- One-way energy shields pass forward entries and bounce reverse ones.
+        let mut level = flat_level();
+        level.zones.insert(t22, ZoneKind::EnergyShield { allow_dir: EAST });
+        let mut g = GameSim::new(level);
+        for _ in 0..9 {
+            g.tick();
+        }
+        assert_eq!(g.bot(0).unwrap().tile, t23);
+        // Reverse entry bounces the bot back in place.
+        let mut level = flat_level();
+        level.zones.insert(t22, ZoneKind::EnergyShield { allow_dir: EAST });
+        let mut g = GameSim::new(level);
+        {
+            let bot = g.bots.get_mut(0).unwrap();
+            bot.tile = t23;
+            bot.prev_tile = t23;
+            bot.direction = WEST;
+            bot.elev = 7;
+            bot.move_progress = 0.0;
+        }
+        g.tick();
+        let bot = g.bot(0).unwrap();
+        assert_eq!(bot.tile, t23, "shield must bounce reverse entries");
+        assert_eq!(bot.direction, EAST);
+
+        // --- All nine zone tooltips are strictly ASCII and non-empty.
+        let kinds = [
+            ZoneKind::IceSlide,
+            ZoneKind::SpeedBoost,
+            ZoneKind::SlowZone,
+            ZoneKind::Wind { dir: EAST },
+            ZoneKind::AntiGravity,
+            ZoneKind::HighGravity,
+            ZoneKind::EmpDeadZone,
+            ZoneKind::MagneticField { pull_dir: EAST },
+            ZoneKind::EnergyShield { allow_dir: EAST },
+        ];
+        let mut level = flat_level();
+        for (i, kind) in kinds.iter().enumerate() {
+            let t = tile(26 + i as u32, 20);
+            level.zones.insert(t, *kind);
+            level.revealed.insert(t);
+        }
+        let g = GameSim::new(level);
+        for (i, kind) in kinds.iter().enumerate() {
+            let text = inspect_tile_text(&g, tile(26 + i as u32, 20));
+            assert!(text.is_ascii(), "zone {kind:?} tooltip not ASCII: {text}");
+            assert!(!text.is_empty(), "zone {kind:?} tooltip empty");
+        }
     }
 
     #[test]

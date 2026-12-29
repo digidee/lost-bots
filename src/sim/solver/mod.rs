@@ -122,15 +122,17 @@ fn plan_and_evaluate(level: &Level, start: State, weights: PolicyWeights) -> Pol
     };
     let (mut route, mut actions) = plan(weights, 1);
     let (mut evaluation, mut allow_bomber) = evaluate(&route, &actions);
-    let has_casualties = evaluation.as_ref().is_some_and(|(sim, _)| {
-        sim.bots
-            .iter()
-            .any(|bot| matches!(bot.state, BotState::Splatted | BotState::LostToHazard))
+    let has_issue = evaluation.as_ref().is_none_or(|(sim, _)| {
+        sim.status != crate::sim::GameStatus::Won
+            || sim.bots.iter().any(|bot| {
+                matches!(bot.state, BotState::Splatted | BotState::LostToHazard)
+            })
     });
-    // M145 polish: when the phase-aligned trap or a seam redirect still kills
-    // bots, re-plan with trap costs cranked up and keep whichever candidate
-    // ranks higher. This turns unavoidable corridor deaths into dry detours.
-    if has_casualties {
+    // M145/M147 polish: when the initial plan loses or suffers casualties
+    // (phase-aligned trap, seam redirect, or off-route AntiGravity shortcut),
+    // re-plan with trap-averse weights and corridor-bounded margins and keep
+    // whichever candidate ranks highest.
+    if has_issue {
         let trap_averse = PolicyWeights {
             trap_cost: weights
                 .trap_cost
@@ -144,19 +146,14 @@ fn plan_and_evaluate(level: &Level, start: State, weights: PolicyWeights) -> Pol
                 .max(2400),
             ..weights
         };
-        for margin in [2u8, 3, 4] {
-            let still_casualties = evaluation.as_ref().is_some_and(|(sim, _)| {
-                sim.bots
-                    .iter()
-                    .any(|bot| matches!(bot.state, BotState::Splatted | BotState::LostToHazard))
-            });
-            if margin > 2 && (!still_casualties || !has_obsidian_ridge) {
-                break;
-            }
-            let (alt_route, alt_actions) = plan(trap_averse, margin);
+        let mut try_candidate = |alt_route: Option<Vec<State>>,
+                                 alt_actions: BTreeMap<State, SolverAction>|
+         -> bool {
             let (alt_evaluation, alt_allow_bomber) = evaluate(&alt_route, &alt_actions);
             let better = match (&evaluation, &alt_evaluation) {
-                (Some(current), Some(candidate)) => candidate_rank(candidate) > candidate_rank(current),
+                (Some(current), Some(candidate)) => {
+                    candidate_rank(candidate) > candidate_rank(current)
+                }
                 (None, Some(_)) => true,
                 _ => false,
             };
@@ -166,6 +163,28 @@ fn plan_and_evaluate(level: &Level, start: State, weights: PolicyWeights) -> Pol
                 evaluation = alt_evaluation;
                 allow_bomber = alt_allow_bomber;
             }
+            evaluation.as_ref().is_none_or(|(sim, _)| {
+                sim.status != crate::sim::GameStatus::Won
+                    || sim.bots.iter().any(|bot| {
+                        matches!(bot.state, BotState::Splatted | BotState::LostToHazard)
+                    })
+            })
+        };
+        let mut still_issue = true;
+        if !has_obsidian_ridge && !level.route.is_empty() {
+            let (c_route, c_actions) = plan_corridor(level, start, weights, false, 1);
+            still_issue = try_candidate(c_route, c_actions);
+            if still_issue {
+                let (ct_route, ct_actions) = plan_corridor(level, start, trap_averse, false, 2);
+                still_issue = try_candidate(ct_route, ct_actions);
+            }
+        }
+        for margin in [2u8, 3, 4] {
+            if !still_issue || (margin > 2 && !has_obsidian_ridge) {
+                break;
+            }
+            let (alt_route, alt_actions) = plan(trap_averse, margin);
+            still_issue = try_candidate(alt_route, alt_actions);
         }
     }
     PolicyPlan { route, actions, evaluation, allow_bomber }
@@ -770,6 +789,7 @@ mod tests {
             scanner_charges: 2,
             traps: HashMap::new(),
             gates: Vec::new(),
+            zones: HashMap::new(),
             teleporters: Vec::new(),
             revealed: HashSet::new(),
             built_tiles: HashSet::new(),

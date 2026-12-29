@@ -6,7 +6,7 @@ use std::cmp::Reverse;
 #[cfg(test)]
 use std::collections::BinaryHeap;
 
-use crate::sim::{Gate, GateKind, Hazard, Level, SkillKind, Trap, EAST};
+use crate::sim::{Gate, GateKind, Hazard, Level, SkillKind, Trap, ZoneKind, EAST};
 #[cfg(test)]
 use crate::sim::CARDINALS;
 use crate::voxel::block::Block;
@@ -180,6 +180,40 @@ fn flank_tiles(
         }
     }
     flanks
+}
+
+/// M147: forward route direction from `route[i]` toward `route[i + 1]`.
+fn route_dir(route: &[TileCoord], i: usize) -> (i32, i32) {
+    [(1, 0), (-1, 0), (0, 1), (0, -1)]
+        .into_iter()
+        .find(|&dir| step_tile_with_dir(route[i], dir.0, dir.1).0 == route[i + 1])
+        .unwrap_or(EAST)
+}
+
+/// M147: first clean straight run of `len` consecutive route tiles at or after
+/// `start`; every tile in the run must be unused and mutually straight.
+fn find_clean_run(
+    route: &[TileCoord],
+    used: &HashSet<TileCoord>,
+    start: usize,
+    len: usize,
+) -> Option<usize> {
+    let last = route.len().saturating_sub(len + 1);
+    if start > last {
+        return None;
+    }
+    for index in start..=last {
+        if (index..index + len).any(|i| used.contains(&route[i])) {
+            continue;
+        }
+        let dir = route_dir(route, index);
+        if (index..index + len - 1)
+            .all(|i| step_tile_with_dir(route[i], dir.0, dir.1).0 == route[i + 1])
+        {
+            return Some(index);
+        }
+    }
+    None
 }
 
 fn find_clear_span(
@@ -562,7 +596,7 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
     {
         world.set_height(route[index], 3);
     }
-    let gates = if planet >= 3 {
+    let mut gates = if planet >= 3 {
         match try_take_index(&route, &mut used, &mut rng, 2..(length / 2) + 1) {
             Some(plate_index) => {
                 match try_take_index(&route, &mut used, &mut rng, plate_index + 1..length - 1) {
@@ -671,6 +705,141 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
         );
     }
 
+    // M147: deterministic biome-themed environmental physics zones stamped on
+    // clean unused straight route tiles. `used` already covers pod/ship, turns,
+    // overshoots, straits, bastions, fragile tiles, traps, gates and
+    // teleporters, so no setpiece ever collides with a zone.
+    let mut zones: HashMap<TileCoord, ZoneKind> = HashMap::new();
+    let ice_len = 2 + (rng.next() % 2) as usize;
+    match theme {
+        PlanetTheme::FrozenAlpine => {
+            if let Some(index) = find_clean_run(&route, &used, 4, ice_len) {
+                for tile in &route[index..index + ice_len] {
+                    world.overlay.insert(*tile, Block::Ice);
+                    zones.insert(*tile, ZoneKind::IceSlide);
+                    used.insert(*tile);
+                }
+                if let Some(tail) = find_clean_run(&route, &used, index + ice_len, 2) {
+                    for (offset, tile) in route[tail..tail + 2].iter().enumerate() {
+                        let dir = route_dir(&route, tail + offset);
+                        zones.insert(*tile, ZoneKind::Wind { dir });
+                        used.insert(*tile);
+                    }
+                }
+            }
+        }
+        PlanetTheme::AetherDesert => {
+            let slow_len = 1 + (rng.next() % 2) as usize;
+            // M147: place AntiGravity on flat open desert tiles (no adjacent
+            // high cliff flanks) so bots don't accidentally vault onto raw
+            // off-corridor ridges on a turn.
+            if let Some(index) = (4..route.len().saturating_sub(3)).find(|&i| {
+                (i..i + 2).all(|k| {
+                    !used.contains(&route[k])
+                        && crate::sim::CARDINALS.into_iter().all(|dir| {
+                            let n = step_tile_with_dir(route[k], dir.0, dir.1).0;
+                            world.height(n) <= 7 && !world.is_water(n)
+                        })
+                }) && !turn_tiles.contains(&route[i - 1])
+                    && !turn_tiles.contains(&route[i + 2])
+                    && route_dir(&route, i) == route_dir(&route, i + 1)
+                    && world.height(route[i + 2]) == 7
+            }) {
+                for tile in &route[index..index + 2] {
+                    zones.insert(*tile, ZoneKind::AntiGravity);
+                    used.insert(*tile);
+                }
+            }
+            if let Some(index) = find_clean_run(&route, &used, 6, 2) {
+                for tile in &route[index..index + 2] {
+                    zones.insert(*tile, ZoneKind::SpeedBoost);
+                    used.insert(*tile);
+                }
+            }
+            // M147: place SlowZone after the final turn so 0.5x quicksand never
+            // compresses trailing bots onto the pioneer before a Blocker turn.
+            let slow_start = (last_turn_index + 2).min(length.saturating_sub(slow_len + 1));
+            if let Some(index) = find_clean_run(&route, &used, slow_start, slow_len) {
+                for tile in &route[index..index + slow_len] {
+                    zones.insert(*tile, ZoneKind::SlowZone);
+                    used.insert(*tile);
+                }
+            }
+        }
+        PlanetTheme::Terran => {
+            if let Some(index) = find_clean_run(&route, &used, 4, 2) {
+                for tile in &route[index..index + 2] {
+                    zones.insert(*tile, ZoneKind::SpeedBoost);
+                    used.insert(*tile);
+                }
+            }
+            if let Some(index) = find_clean_run(&route, &used, 8, 1) {
+                zones.insert(
+                    route[index],
+                    ZoneKind::EnergyShield { allow_dir: route_dir(&route, index) },
+                );
+                used.insert(route[index]);
+            }
+            if let Some(index) = find_clean_run(&route, &used, 10, 1) {
+                zones.insert(
+                    route[index],
+                    ZoneKind::MagneticField { pull_dir: route_dir(&route, index) },
+                );
+                used.insert(route[index]);
+            }
+        }
+        PlanetTheme::Archipelago => {
+            if let Some(index) = find_clean_run(&route, &used, 4, 2) {
+                for (offset, tile) in route[index..index + 2].iter().enumerate() {
+                    let dir = route_dir(&route, index + offset);
+                    zones.insert(*tile, ZoneKind::Wind { dir });
+                    used.insert(*tile);
+                }
+            }
+            if let Some(index) = find_clean_run(&route, &used, 8, 1) {
+                zones.insert(
+                    route[index],
+                    ZoneKind::EnergyShield { allow_dir: route_dir(&route, index) },
+                );
+                used.insert(route[index]);
+            }
+            if let Some(index) = find_clean_run(&route, &used, 10, 1) {
+                zones.insert(route[index], ZoneKind::AntiGravity);
+                used.insert(route[index]);
+            }
+        }
+        PlanetTheme::VolcanicIron => {
+            if let Some(index) = find_clean_run(&route, &used, 4, 2) {
+                for tile in &route[index..index + 2] {
+                    zones.insert(*tile, ZoneKind::SlowZone);
+                    used.insert(*tile);
+                }
+            }
+            let mut emp_index = None;
+            if planet >= 4
+                && let Some(index) = find_clean_run(&route, &used, 8, 1)
+            {
+                zones.insert(route[index], ZoneKind::EmpDeadZone);
+                used.insert(route[index]);
+                emp_index = Some(index);
+            }
+            if let Some(index) = find_clean_run(&route, &used, 12, 1) {
+                zones.insert(route[index], ZoneKind::HighGravity);
+                used.insert(route[index]);
+            }
+            if let Some(emp_index) = emp_index {
+                let plate_index = emp_index.saturating_sub(2).max(1);
+                gates.push(Gate {
+                    plate: route[plate_index],
+                    barrier: route[emp_index],
+                    kind: GateKind::PowerRelay,
+                    open: false,
+                });
+            }
+        }
+    }
+    debug_assert!(gates.len() <= 8, "M147 relay gate budget exceeded");
+
     // A short optional dug route provides an underground shortcut/cavern.
     if rng.next() & 1 == 0 {
         let tile = route[length / 3];
@@ -710,6 +879,7 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
         scanner_charges: 5,
         traps,
         gates,
+        zones,
         teleporters,
         revealed: HashSet::new(),
         built_tiles: HashSet::new(),
@@ -805,6 +975,12 @@ pub fn verify_level_solvability(level: &Level) -> bool {
 
         for dir in CARDINALS {
             let next = step_tile_with_dir(state.tile, dir.0, dir.1).0;
+            // M147: one-way energy shields only admit entries along allow_dir.
+            if let Some(&ZoneKind::EnergyShield { allow_dir }) = level.zones.get(&next)
+                && dir != allow_dir
+            {
+                continue;
+            }
             if state.depth > 0 {
                 if state.owned & ((1 << skill_index(SkillKind::Digger))
                     | (1 << skill_index(SkillKind::Basher)))
@@ -819,7 +995,9 @@ pub fn verify_level_solvability(level: &Level) -> bool {
                 continue;
             }
             let gate_blocked = level.gates.iter().enumerate().any(|(index, gate)| {
-                next == gate.barrier && state.gates_open & (1 << index) == 0
+                gate.kind != GateKind::PowerRelay
+                    && next == gate.barrier
+                    && state.gates_open & (1 << index) == 0
             });
             if !gate_blocked {
                 let from_h = level.world.height(state.tile);
@@ -829,11 +1007,28 @@ pub fn verify_level_solvability(level: &Level) -> bool {
                         && state.gates_open & (1 << index) != 0
                 });
                 let to_h = if raised_bridge { from_h.max(crate::voxel::SEA_LEVEL + 1) } else { level.world.height(next) };
+            // M147: EMP dead zones stall surface bots until a PowerRelay opens;
+            // a Builder bridge insulates the tile (handled by the unconditional
+            // Builder enqueue below).
+            let emp_active = level.zones.get(&next) == Some(&ZoneKind::EmpDeadZone)
+                && !level.gates.iter().enumerate().any(|(index, gate)| {
+                    gate.kind == GateKind::PowerRelay
+                        && next == gate.barrier
+                        && state.gates_open & (1 << index) != 0
+                });
             let hazard = !raised_bridge && (level.world.is_water(next)
-                || matches!(level.world.surface_block(next), Block::Lava | Block::Fragile));
+                || matches!(level.world.surface_block(next), Block::Lava | Block::Fragile)
+                || emp_active);
+            // M147: anti-gravity lift and high-gravity drop envelope mirror GameSim.
+            let anti_grav = level.zones.get(&state.tile) == Some(&ZoneKind::AntiGravity)
+                || level.zones.get(&next) == Some(&ZoneKind::AntiGravity);
+            let high_grav = level.zones.get(&next) == Some(&ZoneKind::HighGravity);
+            let effective_safe_drop = if high_grav { 1 } else { crate::sim::SAFE_DROP };
             if !hazard {
                 if to_h > from_h {
-                    if state.remaining[skill_index(SkillKind::Climber)] > 0 {
+                    if anti_grav && to_h <= from_h + 3 {
+                        enqueue(State { tile: next, ..state });
+                    } else if state.remaining[skill_index(SkillKind::Climber)] > 0 {
                         enqueue(State { tile: next, ..spend(state, SkillKind::Climber) });
                     } else if state.remaining[skill_index(SkillKind::Basher)] > 0
                         && !matches!(
@@ -844,8 +1039,10 @@ pub fn verify_level_solvability(level: &Level) -> bool {
                         // M146: unbashable Obsidian ridges and Bedrock refuse the Basher.
                         enqueue(State { tile: next, ..spend(state, SkillKind::Basher) });
                     }
-                } else if from_h > to_h + crate::sim::SAFE_DROP {
-                    if state.remaining[skill_index(SkillKind::Floater)] > 0 {
+                } else if from_h > to_h + effective_safe_drop && !anti_grav {
+                    // M147: high gravity voids floater protection — only a
+                    // Builder bridge flattens the drop.
+                    if !high_grav && state.remaining[skill_index(SkillKind::Floater)] > 0 {
                         enqueue(State { tile: next, ..spend(state, SkillKind::Floater) });
                     }
                 } else {
@@ -907,6 +1104,61 @@ pub fn verify_level_solvability(level: &Level) -> bool {
 mod tests {
     use super::*;
     use crate::sim::GameSim;
+
+    #[test]
+    fn m147_every_biome_places_distinct_physics_zones_and_stays_solvable() {
+        // Seeds 1..=5 cycle all five biomes. Every generated level must stamp
+        // at least one physics zone strictly on its constructive route and
+        // remain solvable under the zone-mirrored verifier.
+        for planet in 1..=5u32 {
+            let level = generate_level(planet, 1);
+            assert!(
+                !level.zones.is_empty(),
+                "planet {planet} ({:?}) placed no physics zones",
+                level.world.theme
+            );
+            for (tile, zone) in &level.zones {
+                assert!(
+                    level.route.contains(tile),
+                    "planet {planet}: {zone:?} zone at off-route tile {tile:?}"
+                );
+            }
+            assert!(
+                verify_level_solvability(&level),
+                "planet {planet} ({:?}) unsolvable with M147 zones active",
+                level.world.theme
+            );
+        }
+
+        // VolcanicIron planet 4+ pairs its EMP dead zone with an earlier
+        // PowerRelay plate on the same straight route run.
+        let volcanic = generate_level(4, 1);
+        assert_eq!(volcanic.world.theme, PlanetTheme::VolcanicIron);
+        let emp_tiles: Vec<TileCoord> = volcanic
+            .zones
+            .iter()
+            .filter(|(_, z)| **z == ZoneKind::EmpDeadZone)
+            .map(|(t, _)| *t)
+            .collect();
+        assert!(!emp_tiles.is_empty(), "VolcanicIron planet 4 has no EMP zone");
+        for emp in &emp_tiles {
+            let relay = volcanic
+                .gates
+                .iter()
+                .find(|g| g.kind == GateKind::PowerRelay && g.barrier == *emp)
+                .expect("EMP zone missing its PowerRelay gate");
+            let plate_idx = volcanic
+                .route
+                .iter()
+                .position(|t| *t == relay.plate)
+                .expect("relay plate off route");
+            let emp_idx = volcanic.route.iter().position(|t| *t == *emp).unwrap();
+            assert!(
+                plate_idx < emp_idx,
+                "PowerRelay plate must precede EMP barrier on the route"
+            );
+        }
+    }
 
     #[test]
     fn difficulty_curve_lengthens_routes_and_raises_quotas() {

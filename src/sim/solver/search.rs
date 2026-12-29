@@ -229,6 +229,15 @@ pub fn plan_search(
             break;
         }
         let (tile, direction, depth) = current.state;
+        // M147: magnetic field tiles steer marching bots along the pull vector
+        // before any step is judged (surface only, mirroring GameSim).
+        let direction = if depth == 0
+            && let Some(&crate::sim::ZoneKind::MagneticField { pull_dir }) = level.zones.get(&tile)
+        {
+            pull_dir
+        } else {
+            direction
+        };
         if depth == 0 && tile == level.ship_tile {
             goal = Some(current);
             break;
@@ -392,9 +401,16 @@ pub fn plan_search(
         // Followers bump into it while still on the turn, then redirect.
         let (overshoot, overshoot_dir) = step_tile_with_dir(tile, direction.0, direction.1);
         let overshoot_blocked_by_gate = level.gates.iter().enumerate().any(|(index, gate)| {
-            gate.barrier == overshoot && current.gates_open & (1 << index) == 0
+            gate.kind != crate::sim::GateKind::PowerRelay
+                && gate.barrier == overshoot
+                && current.gates_open & (1 << index) == 0
         });
+        // M147: frictionless IceSlide tiles refuse to anchor a Blocker, and a
+        // Blocker redirect landing on ice is just as useless in the sim.
+        let ice_anchor_blocked = matches!(level.zones.get(&tile), Some(crate::sim::ZoneKind::IceSlide))
+            || matches!(level.zones.get(&overshoot), Some(crate::sim::ZoneKind::IceSlide));
         if !overshoot_blocked_by_gate
+            && !ice_anchor_blocked
             && overshoot != level.ship_tile
             && !path_blocks(&parents, current, overshoot)
         {
@@ -453,11 +469,27 @@ pub fn plan_search(
             }
         }
 
-        let (raw_next, next_direction) = step_tile_with_dir(tile, direction.0, direction.1);
+        let (raw_next, mut next_direction) = step_tile_with_dir(tile, direction.0, direction.1);
+        // M147: a magnetic tile ahead re-steers the march along its pull vector
+        // (the sim applies the same steering on arrival).
+        if depth == 0
+            && let Some(&crate::sim::ZoneKind::MagneticField { pull_dir }) = level.zones.get(&raw_next)
+        {
+            next_direction = pull_dir;
+        }
+        // M147: one-way energy shields only admit entries along allow_dir.
+        if depth == 0
+            && let Some(&crate::sim::ZoneKind::EnergyShield { allow_dir }) = level.zones.get(&raw_next)
+            && next_direction != allow_dir
+        {
+            continue;
+        }
         if !in_corridor(raw_next)
             || path_blocks(&parents, current, raw_next)
             || level.gates.iter().enumerate().any(|(index, gate)| {
-                gate.barrier == raw_next && current.gates_open & (1 << index) == 0
+                gate.kind != crate::sim::GateKind::PowerRelay
+                    && gate.barrier == raw_next
+                    && current.gates_open & (1 << index) == 0
             })
         {
             continue;
@@ -466,10 +498,28 @@ pub fn plan_search(
         let old_height = current.elev;
         let bridge_raised = raised_bridge(level, current.gates_open, raw_next);
         let new_height = if bridge_raised { old_height.max(crate::voxel::SEA_LEVEL + 1) } else { level.world.height(raw_next) };
+        // M147: an EMP dead zone stalls surface bots until a PowerRelay opens;
+        // a Builder bridge insulates the tile just like in GameSim.
+        let emp_active = level.zones.get(&raw_next) == Some(&crate::sim::ZoneKind::EmpDeadZone)
+            && !level.gates.iter().enumerate().any(|(index, gate)| {
+                gate.kind == crate::sim::GateKind::PowerRelay
+                    && gate.barrier == raw_next
+                    && current.gates_open & (1 << index) != 0
+            });
         let hazard = !bridge_raised && (level.world.is_water(raw_next)
-            || matches!(level.world.surface_block(raw_next), Block::Lava | Block::Fragile));
-        let wall = new_height > old_height;
-        let dangerous_drop = old_height > new_height && old_height - new_height > SAFE_DROP;
+            || matches!(level.world.surface_block(raw_next), Block::Lava | Block::Fragile)
+            || emp_active);
+        // M147: anti-gravity lifts bots over low cliffs without a Climber and
+        // protects them from drops; high gravity shrinks the safe envelope to
+        // one voxel and voids floater protection.
+        let anti_grav = matches!(level.zones.get(&tile), Some(crate::sim::ZoneKind::AntiGravity))
+            || matches!(level.zones.get(&raw_next), Some(crate::sim::ZoneKind::AntiGravity));
+        let high_grav =
+            matches!(level.zones.get(&raw_next), Some(crate::sim::ZoneKind::HighGravity));
+        let effective_safe_drop = if high_grav { 1 } else { SAFE_DROP };
+        let wall = new_height > old_height && !(anti_grav && new_height <= old_height + 3);
+        let dangerous_drop =
+            !anti_grav && old_height > new_height && old_height - new_height > effective_safe_drop;
 
         let skill = if wall && !hazard && current.remaining[2] > 0
             && !matches!(
@@ -485,14 +535,15 @@ pub fn plan_search(
             && level.quota <= level.charges(SkillKind::Climber) as usize
         {
             Some(SkillKind::Climber)
-        } else if (hazard || dangerous_drop) && current.remaining[1] > 0 {
+        } else if (hazard || (dangerous_drop && !anti_grav)) && current.remaining[1] > 0 {
             Some(SkillKind::Builder)
         } else if dangerous_drop
+            && !high_grav
             && current.remaining[skill_index(SkillKind::Floater)] > 0
             && level.quota <= level.charges(SkillKind::Floater) as usize
         {
             Some(SkillKind::Floater)
-        } else if wall || hazard || dangerous_drop {
+        } else if wall || hazard || (dangerous_drop && !anti_grav) {
             None
         } else {
             Some(SkillKind::Blocker) // Marker for an ordinary movement.
@@ -604,8 +655,13 @@ pub fn overshoot_fix_skill(
     let new_height = if raised_bridge { old_height.max(crate::voxel::SEA_LEVEL + 1) } else { level.world.height(overshoot) };
     let hazard = !raised_bridge && (level.world.is_water(overshoot)
         || matches!(level.world.surface_block(overshoot), Block::Lava | Block::Fragile));
-    let wall = new_height > old_height;
-    let drop = old_height > new_height && old_height - new_height > SAFE_DROP;
+    let anti_grav =
+        matches!(level.zones.get(&overshoot), Some(crate::sim::ZoneKind::AntiGravity));
+    let high_grav =
+        matches!(level.zones.get(&overshoot), Some(crate::sim::ZoneKind::HighGravity));
+    let effective_safe_drop = if high_grav { 1 } else { SAFE_DROP };
+    let wall = new_height > old_height && !(anti_grav && new_height <= old_height + 3);
+    let drop = !anti_grav && old_height > new_height && old_height - new_height > effective_safe_drop;
     if !hazard && !wall && !drop {
         Ok(None)
     } else if wall && !hazard && remaining[2] > 0
