@@ -1,5 +1,14 @@
 #[cfg(test)]
 use super::*;
+
+/// M142: serializes headless GPU/Renderer creation across parallel test
+/// threads so concurrent `Renderer::new` allocations (shadow maps, post-FX
+/// textures, model libraries) never exhaust VRAM under `cargo test --release`.
+static HEADLESS_GPU_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_headless_gpu() -> std::sync::MutexGuard<'static, ()> {
+    HEADLESS_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 use crate::voxel::block::Block;
 use crate::voxel::Face;
 
@@ -26,6 +35,7 @@ fn cloud_radius_clears_crust_and_stays_below_halo() {
 
 #[test]
 fn swirling_coriolis_clouds_include_biome_underglow_and_compile() {
+    let _gpu_guard = lock_headless_gpu();
     let shader = include_str!("../shaders/clouds.wgsl");
     for expected in [
         "let shear = vec3<f32>(i.nrm.y * 1.35, -t * 1.15, i.nrm.x * 0.85);",
@@ -42,6 +52,7 @@ fn swirling_coriolis_clouds_include_biome_underglow_and_compile() {
 
 #[test]
 fn biome_unique_lunar_surface_and_ring_shadows_compile() {
+    let _gpu_guard = lock_headless_gpu();
     let shader = include_str!("../shaders/moon.wgsl");
     for expected in [
         "fn ring_shadow_factor(wpos : vec3<f32>, sun : vec3<f32>) -> f32",
@@ -66,6 +77,7 @@ fn halo_radius_clears_crust_and_mountains() {
 
 #[test]
 fn triplanar_pbr_terrain_materials_are_wired_and_compile() {
+    let _gpu_guard = lock_headless_gpu();
     let wgsl = include_str!("../shaders/voxel.wgsl");
     assert!(wgsl.contains("fn triplanar_sample"));
     assert!(wgsl.contains("fn eval_triplanar_pbr"));
@@ -75,6 +87,7 @@ fn triplanar_pbr_terrain_materials_are_wired_and_compile() {
 
 #[test]
 fn entity_procedural_pbr_detail_is_wired_and_compiles() {
+    let _gpu_guard = lock_headless_gpu();
     let shader = include_str!("../shaders/entity.wgsl");
     for expected in [
         "struct EntityPbrDetail",
@@ -92,6 +105,7 @@ fn entity_procedural_pbr_detail_is_wired_and_compiles() {
 
 #[test]
 fn solid_ibl_shader_bindings_and_all_pipelines_compile() {
+    let _gpu_guard = lock_headless_gpu();
     for shader in [
         include_str!("../shaders/voxel.wgsl"),
         include_str!("../shaders/entity.wgsl"),
@@ -106,6 +120,7 @@ fn solid_ibl_shader_bindings_and_all_pipelines_compile() {
 
 #[test]
 fn ibl_cubemap_dirty_flag_caches_and_updates_every_theme() {
+    let _gpu_guard = lock_headless_gpu();
     let gpu = crate::gpu::Gpu::headless();
     let mut ibl = ibl::IblCubemap::new(&gpu.device);
     let sun = Vec3::new(0.3, 0.8, -0.5).normalize();
@@ -200,6 +215,7 @@ fn rgb_png_has_valid_chunks_crcs_scanlines_and_adler() {
 
 #[test]
 fn headless_capture_writes_png_and_cleans_up() {
+    let _gpu_guard = lock_headless_gpu();
     let gpu = Gpu::headless();
     let mut renderer = Renderer::new(&gpu);
     let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
@@ -227,6 +243,7 @@ fn headless_capture_writes_png_and_cleans_up() {
 
 #[test]
 fn renderer_reset_clears_temporal_history() {
+    let _gpu_guard = lock_headless_gpu();
     let gpu = Gpu::headless();
     let mut renderer = Renderer::new(&gpu);
     renderer.post.set_temporal_history_for_test();
@@ -238,6 +255,7 @@ fn renderer_reset_clears_temporal_history() {
 
 #[test]
 fn toggle_supersample_alternates_and_resets_temporal_history() {
+    let _gpu_guard = lock_headless_gpu();
     let gpu = Gpu::headless();
     let mut renderer = Renderer::new(&gpu);
     renderer.supersample = 2;
@@ -271,6 +289,7 @@ fn sun_modes_are_unit_length_and_orbit_is_continuous() {
 
 #[test]
 fn moon_orbit_is_clear_continuous_and_pipeline_submits() {
+    let _gpu_guard = lock_headless_gpu();
     let moon_shader = include_str!("../shaders/moon.wgsl");
     assert!(moon_shader.contains("backlit_rim"));
     assert!(moon_shader.contains("blood_eclipse"));
@@ -297,6 +316,7 @@ fn moon_orbit_is_clear_continuous_and_pipeline_submits() {
 
 #[test]
 fn moonlight_glint_shader_source_and_headless_pipeline() {
+    let _gpu_guard = lock_headless_gpu();
     let shader = include_str!("../shaders/raytrace.wgsl");
     assert!(shader.contains("fn sample_moonlight_glint(origin: vec3<f32>, n: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>, time: f32) -> vec3<f32>"));
     assert!(shader.contains("let moon_above = smoothstep(0.0, 0.14, dot(n, to_moon));"));
@@ -313,6 +333,7 @@ fn moonlight_glint_shader_source_and_headless_pipeline() {
 
 #[test]
 fn moon_shader_orbit_constants_match_rust_and_render() {
+    let _gpu_guard = lock_headless_gpu();
     for shader in [include_str!("../shaders/raytrace.wgsl"), include_str!("../shaders/ring.wgsl")] {
         assert!(shader.contains("time * 0.025 - radians(172.0)"));
         assert!(shader.contains("radians(10.0)"));
@@ -489,6 +510,7 @@ fn voxel_shader_has_biome_mist_and_survey_frontier() {
 
 #[test]
 fn halo_aurora_is_separate_and_biome_pipelines_submit() {
+    let _gpu_guard = lock_headless_gpu();
     let shader = include_str!("../shaders/halo.wgsl");
     assert!(shader.contains("var aurora_term = vec3<f32>(0.0);"));
     assert!(shader.contains("aurora * ribbon * polar * pow(fres, 0.75) * shimmer"));
@@ -515,6 +537,7 @@ fn halo_aurora_is_separate_and_biome_pipelines_submit() {
 
 #[test]
 fn taa_shader_and_consecutive_headless_frames_validate() {
+    let _gpu_guard = lock_headless_gpu();
     let shader = include_str!("../shaders/tonemap.wgsl");
     for expected in [
         "struct TaaUniforms",
@@ -550,6 +573,7 @@ fn taa_shader_and_consecutive_headless_frames_validate() {
 
 #[test]
 fn headless_frame_submits_with_solid_crust_and_xray_pipelines() {
+    let _gpu_guard = lock_headless_gpu();
     let gpu = Gpu::headless();
     let mut renderer = Renderer::new(&gpu);
     let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
@@ -570,6 +594,7 @@ fn headless_frame_submits_with_solid_crust_and_xray_pipelines() {
 
 #[test]
 fn headless_cloud_and_voxel_shaders_compile_and_submit() {
+    let _gpu_guard = lock_headless_gpu();
     let gpu = Gpu::headless();
     let mut renderer = Renderer::new(&gpu);
     let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
@@ -588,6 +613,7 @@ fn headless_cloud_and_voxel_shaders_compile_and_submit() {
 
 #[test]
 fn cryo_aurora_reflections_are_gated_wired_and_compile() {
+    let _gpu_guard = lock_headless_gpu();
     let shader = include_str!("../shaders/raytrace.wgsl");
     assert!(shader.contains("fn sample_aurora_reflection(n: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>, theme: f32, time: f32)"));
     assert!(shader.contains("theme <= 1.5 || theme >= 2.5"));
@@ -600,6 +626,7 @@ fn cryo_aurora_reflections_are_gated_wired_and_compile() {
 
 #[test]
 fn volcanic_sky_glow_and_glass_reflections_are_gated_wired_and_compile() {
+    let _gpu_guard = lock_headless_gpu();
     let shader = include_str!("../shaders/raytrace.wgsl");
     assert!(shader.contains("fn sample_volcanic_sky_glow(n: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>, theme: f32, time: f32)"));
     assert!(shader.contains("theme <= 2.5 || theme >= 3.5"));
@@ -616,6 +643,7 @@ fn volcanic_sky_glow_and_glass_reflections_are_gated_wired_and_compile() {
 
 #[test]
 fn arid_solar_shimmer_and_oceanic_caustics_are_gated_wired_and_compile() {
+    let _gpu_guard = lock_headless_gpu();
     let shader = include_str!("../shaders/raytrace.wgsl");
     assert!(shader.contains("fn sample_arid_solar_shimmer(n: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>, theme: f32, time: f32)"));
     assert!(shader.contains("theme <= 3.5"));
@@ -632,6 +660,7 @@ fn arid_solar_shimmer_and_oceanic_caustics_are_gated_wired_and_compile() {
 
 #[test]
 fn hdr_emissive_indirect_bounce_is_bounded_and_compiles() {
+    let _gpu_guard = lock_headless_gpu();
     let shader = include_str!("../shaders/raytrace.wgsl");
     for expected in [
         "var emissive_hdr_gi = vec3<f32>(0.0);",
@@ -650,6 +679,7 @@ fn hdr_emissive_indirect_bounce_is_bounded_and_compiles() {
 
 #[test]
 fn raytrace_contact_shadows_submit_in_day_and_sunset() {
+    let _gpu_guard = lock_headless_gpu();
     let shader = include_str!("../shaders/raytrace.wgsl");
     assert!(shader.contains("diffuse_gi"));
     assert!(shader.contains("reflection + emissive_gi + diffuse_gi"));
@@ -683,6 +713,7 @@ fn raytrace_contact_shadows_submit_in_day_and_sunset() {
 
 #[test]
 fn screen_space_entity_reflections_are_gated_wired_and_compile() {
+    let _gpu_guard = lock_headless_gpu();
     let shader = include_str!("../shaders/raytrace.wgsl");
     assert!(shader.contains("let ssr_distances = array<f32, 6>(0.45, 0.95, 1.65, 2.60, 3.90, 5.60);"));
     assert!(shader.contains("if gloss >= 0.30"));
@@ -697,6 +728,7 @@ fn screen_space_entity_reflections_are_gated_wired_and_compile() {
 
 #[test]
 fn headless_visual_qa_dump_when_env_set() {
+    let _gpu_guard = lock_headless_gpu();
     let Ok(out_dir) = std::env::var("LOST_BOTS_QA_DIR") else { return; };
     let gpu = Gpu::headless();
     let mut renderer = Renderer::new(&gpu);

@@ -24,6 +24,12 @@ pub enum HudAction {
     ToggleHelp,
     CycleFpsCap,
     Undo,
+    /// M142: redo the most recently undone skill-assignment snapshot.
+    Redo,
+    /// M142: pause and advance exactly one simulation tick.
+    StepTick,
+    /// M142: select a bot by id and focus the camera on it.
+    SelectBot(u64),
     /// M139: open/close the Galactic Star-Chart modal.
     ToggleStarChart,
     /// M139: jump straight to a planet from the star chart.
@@ -65,6 +71,8 @@ pub struct Hud {
     pub fps_cap: u32,
     pub hover_text: String,
     pub can_undo: bool,
+    /// M142: true while at least one undone snapshot awaits redo.
+    pub can_redo: bool,
     /// M139: Galactic Star-Chart modal visibility.
     pub show_star_chart: bool,
     /// M139: per-planet rows for the star chart, refreshed each frame.
@@ -77,7 +85,7 @@ pub struct Hud {
 
 impl Default for Hud {
     fn default() -> Self {
-        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, hidden: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, show_help: false, auto_status: String::new(), difficulty: "EASY", fps: 0.0, fps_cap: 60, hover_text: String::new(), can_undo: false, show_star_chart: false, star_chart: Vec::new(), loading_text: String::new(), loading_elapsed: 0.0 }
+        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, hidden: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, show_help: false, auto_status: String::new(), difficulty: "EASY", fps: 0.0, fps_cap: 60, hover_text: String::new(), can_undo: false, can_redo: false, show_star_chart: false, star_chart: Vec::new(), loading_text: String::new(), loading_elapsed: 0.0 }
     }
 }
 
@@ -115,6 +123,61 @@ fn star_rating_text(stars: u8) -> &'static str {
         1 => "*",
         _ => "---",
     }
+}
+
+/// M142: concise strictly-ASCII suffix for an assigned skill role.
+fn skill_suffix(skill: SkillKind) -> &'static str {
+    match skill {
+        SkillKind::Blocker => "[BLK]",
+        SkillKind::Builder => "[BLD]",
+        SkillKind::Basher => "[BSH]",
+        SkillKind::Digger => "[DIG]",
+        SkillKind::Miner => "[MNR]",
+        SkillKind::Climber => "[CLM]",
+        SkillKind::Floater => "[FLT]",
+        SkillKind::Bomber => "[BMB]",
+    }
+}
+
+/// M142: strictly-ASCII bot roster pill label, e.g. `B7:F[CLM][FLT]`.
+/// State codes: M=Marching, F=Falling, OK=Rescued, X=Splatted, H=LostToHazard.
+pub(crate) fn bot_pill_label(bot: &crate::sim::Bot) -> String {
+    let state_code = match bot.state {
+        BotState::Marching => "M",
+        BotState::Falling => "F",
+        BotState::Rescued => "OK",
+        BotState::Splatted => "X",
+        BotState::LostToHazard => "H",
+    };
+    let mut label = format!("B{}:{}", bot.id, state_code);
+    // SkillKind::ALL order keeps the suffix sequence deterministic.
+    for skill in SkillKind::ALL {
+        if bot.skills.contains(&skill) {
+            label.push_str(skill_suffix(skill));
+        }
+    }
+    label
+}
+
+/// M142: strictly-ASCII roster tooltip with full id, state, depth and abilities.
+fn bot_tooltip(bot: &crate::sim::Bot) -> String {
+    let state = match bot.state {
+        BotState::Marching => "MARCHING",
+        BotState::Falling => "FALLING",
+        BotState::Rescued => "RESCUED",
+        BotState::Splatted => "SPLATTED",
+        BotState::LostToHazard => "LOST TO HAZARD",
+    };
+    let mut abilities: Vec<&'static str> = SkillKind::ALL
+        .iter()
+        .filter(|skill| bot.skills.contains(skill))
+        .map(|skill| skill.name())
+        .collect();
+    if bot.bomb_ticks.is_some() {
+        abilities.push("BOMB ACTIVE");
+    }
+    let abilities = if abilities.is_empty() { "NONE".to_string() } else { abilities.join(", ") };
+    format!("BOT {} | {} | DEPTH {} | SKILLS {}", bot.id, state, bot.depth, abilities)
 }
 
 fn fps_text(fps: f32) -> String {
@@ -167,6 +230,7 @@ fn help_lines() -> &'static [&'static str] {
         "M: Mute SFX | [ / ]: Prev/Next Planet | R: Retry",
         "N: Galactic Star-Chart | Esc: Close Overlays",
         "F/C/V: Pod/Bot/Ship | TAB: Next Bot | Space: Pause",
+        ". : Step 1 Tick (Pause) | Shift+Z : Redo Skill",
     ]
 }
 
@@ -231,6 +295,14 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
                 if ui.add(btn).clicked() {
                     actions.push(HudAction::Speed(speed));
                 }
+                // M142: STEP pill sits between PAUSE and 0.5x; it pauses the
+                // sim and advances exactly one deterministic tick.
+                if speed == 0.0 {
+                    let step_btn = egui::Button::new(RichText::new("STEP").monospace()).corner_radius(4.0);
+                    if ui.add(step_btn).on_hover_text("Advance exactly 1 simulation tick (pauses if running) [.]").clicked() {
+                        actions.push(HudAction::StepTick);
+                    }
+                }
             }
             let fps_label = fps_text(hud.fps);
             let cap_label = if hud.fps_cap == 0 { "VSYNC".to_string() } else { format!("CAP:{}", hud.fps_cap) };
@@ -252,6 +324,31 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             let state = match bot.state { BotState::Marching => "MARCHING", BotState::Falling => "FALLING", BotState::Splatted => "SPLATTED", BotState::LostToHazard => "HAZARD", BotState::Rescued => "RESCUED" };
             ui.label(format!("BOT {} {} DEPTH {}", bot.id, state, bot.depth));
         }
+        // M142: clickable bot roster pills; clicking selects the bot and focuses
+        // the camera on it. Labels and tooltips are strictly ASCII.
+        if !sim.bots.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for bot in &sim.bots {
+                    let selected = bot.id == hud.selected_id;
+                    let state_color = match bot.state {
+                        BotState::Rescued => egui::Color32::from_rgb(80, 215, 130),
+                        BotState::Splatted => egui::Color32::from_rgb(235, 78, 92),
+                        BotState::LostToHazard => egui::Color32::from_rgb(245, 132, 62),
+                        _ => egui::Color32::from_rgb(150, 175, 200),
+                    };
+                    let text = if selected {
+                        RichText::new(bot_pill_label(bot)).monospace().strong().color(egui::Color32::from_rgb(245, 200, 72))
+                    } else {
+                        RichText::new(bot_pill_label(bot)).monospace().color(state_color)
+                    };
+                    let mut btn = egui::Button::new(text).corner_radius(4.0);
+                    if selected { btn = btn.fill(egui::Color32::from_rgb(32, 42, 56)); }
+                    if ui.add(btn).on_hover_text(bot_tooltip(bot)).clicked() {
+                        actions.push(HudAction::SelectBot(bot.id));
+                    }
+                }
+            });
+        }
         ui.horizontal_wrapped(|ui| {
             for (index, skill) in SkillKind::ALL.into_iter().enumerate() {
                 let label = format!("[{}] {} ({})", index + 1, skill.name(), sim.level.charges(skill));
@@ -259,6 +356,7 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             }
             button(ui, "[P] Scanner Ping", HudAction::Scanner, &mut actions);
             if ui.add_enabled(hud.can_undo, egui::Button::new("[Z] Undo")).clicked() { actions.push(HudAction::Undo); }
+            if ui.add_enabled(hud.can_redo, egui::Button::new("[Shift+Z] Redo")).clicked() { actions.push(HudAction::Redo); }
             button(ui, "[X] Cutaway", HudAction::Cutaway, &mut actions);
             button(ui, format!("[M] SFX:{}", if hud.muted { "OFF" } else { "ON" }), HudAction::ToggleMute, &mut actions);
             button(ui, "[H] Hide HUD", HudAction::ToggleHud, &mut actions);
@@ -508,11 +606,12 @@ mod tests {
         let mut hud = Hud { show_help: true, ..Hud::default() };
         let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let _ = draw(ui, &sim, &mut hud);
             });
         });
+        out.textures_delta.clear();
         assert!(include_str!("hud.rs").is_ascii());
     }
 
@@ -570,9 +669,10 @@ mod tests {
         let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
         let ctx = egui::Context::default();
         // Render smoke test: the modal must draw without panicking.
-        let _actions = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| draw(ui, &sim, &mut hud));
         });
+        out.textures_delta.clear();
         // Badge formatting is strictly ASCII and bounded by par.
         for entry in &hud.star_chart {
             let par_met = entry.best_skills.is_some_and(|skills| skills <= entry.par_skills);
@@ -600,11 +700,12 @@ mod tests {
         hud.hidden = true;
         let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 assert!(draw(ui, &sim, &mut hud).is_empty());
             });
         });
+        out.textures_delta.clear();
         assert!(include_str!("hud.rs").is_ascii());
     }
 
@@ -624,11 +725,12 @@ mod tests {
         let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
         let ctx = egui::Context::default();
         // Render smoke test: the warp overlay must draw without panicking.
-        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let _ = draw(ui, &sim, &mut hud);
             });
         });
+        out.textures_delta.clear();
         assert!(include_str!("hud.rs").is_ascii());
     }
 
@@ -639,5 +741,64 @@ mod tests {
         assert_eq!(scanner_text(warm), "PING: WARM (14 tiles EAST)");
         assert_eq!(scanner_text(cold), "PING: COLD (14 tiles UNDER)");
         assert!(scanner_text(cold).is_ascii());
+    }
+
+    #[test]
+    fn bot_pill_label_is_ascii_and_distinguishes_states() {
+        let tile = |u| crate::voxel::TileCoord::new(crate::voxel::Face::PosY, u, 1);
+        let mut marching = crate::sim::Bot::new(1, tile(1), (1, 0), 7);
+        let mut falling = crate::sim::Bot::new(2, tile(2), (1, 0), 7);
+        falling.state = BotState::Falling;
+        let mut rescued = crate::sim::Bot::new(3, tile(3), (1, 0), 7);
+        rescued.state = BotState::Rescued;
+        let mut splatted = crate::sim::Bot::new(4, tile(4), (1, 0), 7);
+        splatted.state = BotState::Splatted;
+        let mut hazard = crate::sim::Bot::new(5, tile(5), (1, 0), 7);
+        hazard.state = BotState::LostToHazard;
+        let labels = [bot_pill_label(&marching), bot_pill_label(&falling), bot_pill_label(&rescued), bot_pill_label(&splatted), bot_pill_label(&hazard)];
+        assert_eq!(labels, ["B1:M", "B2:F", "B3:OK", "B4:X", "B5:H"]);
+        assert!(labels.iter().all(|label| label.is_ascii()));
+        // Assigned skills append deterministic ASCII suffixes in SkillKind::ALL order.
+        marching.skills.insert(SkillKind::Climber);
+        marching.skills.insert(SkillKind::Floater);
+        assert_eq!(bot_pill_label(&marching), "B1:M[CLM][FLT]");
+        let tooltip = bot_tooltip(&marching);
+        assert!(tooltip.is_ascii());
+        assert!(tooltip.contains("BOT 1") && tooltip.contains("MARCHING") && tooltip.contains("Climber, Floater"));
+        assert!(bot_tooltip(&hazard).contains("LOST TO HAZARD"));
+    }
+
+    #[test]
+    fn can_redo_defaults_to_false() {
+        assert!(!Hud::default().can_redo);
+    }
+
+    #[test]
+    fn roster_and_redo_strip_render_ascii_with_multiple_bots() {
+        let tile = |u| crate::voxel::TileCoord::new(crate::voxel::Face::PosY, u, 1);
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        sim.bots.clear();
+        let mut rescued = crate::sim::Bot::new(7, tile(7), (1, 0), 7);
+        rescued.state = BotState::Rescued;
+        rescued.skills.insert(SkillKind::Blocker);
+        sim.bots.push(rescued);
+        let mut falling = crate::sim::Bot::new(8, tile(8), (1, 0), 7);
+        falling.state = BotState::Falling;
+        falling.bomb_ticks = Some(4);
+        sim.bots.push(falling);
+        // Smoke-render the roster + Redo button in both redo states; clearing
+        // textures_delta keeps epaint's debug-mode Drop assertion happy.
+        for can_redo in [false, true] {
+            let mut hud = Hud { can_redo, selected_id: 7, ..Hud::default() };
+            let ctx = egui::Context::default();
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| draw(ui, &sim, &mut hud));
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(bot_pill_label(&sim.bots[0]), "B7:OK[BLK]");
+        assert_eq!(bot_pill_label(&sim.bots[1]), "B8:F");
+        assert!(bot_pill_label(&sim.bots[0]).is_ascii() && bot_pill_label(&sim.bots[1]).is_ascii());
+        assert!(bot_tooltip(&sim.bots[1]).contains("BOMB ACTIVE"));
     }
 }

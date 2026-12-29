@@ -122,6 +122,8 @@ struct State {
     renderer: render::Renderer,
     sim: GameSim,
     undo_stack: std::collections::VecDeque<GameSim>,
+    /// M142: snapshots undone by [Z], restorable via Shift+Z / the Redo button.
+    redo_stack: std::collections::VecDeque<GameSim>,
     solver: sim::solver::AutoSolver,
     auto_solve: bool,
     free_camera: bool,
@@ -183,7 +185,7 @@ impl State {
         let last_bombs = sim.bots.iter().filter(|bot| bot.bomb_ticks.is_some()).count();
         let last_teleports = sim.teleports_used;
         let solver = sim::solver::AutoSolver::new(&sim.level);
-        Self { window, gpu, renderer, sim, undo_stack: std::collections::VecDeque::new(), solver, auto_solve: true, free_camera: false, camera, hud: Hud::default(), progress: sim::Progress::load(), audio: Audio::new(), config,
+        Self { window, gpu, renderer, sim, undo_stack: std::collections::VecDeque::new(), redo_stack: std::collections::VecDeque::new(), solver, auto_solve: true, free_camera: false, camera, hud: Hud::default(), progress: sim::Progress::load(), audio: Audio::new(), config,
             redirects: Default::default(), selected: 0, scanner_until: 0, accumulator: 0.0, previous: Instant::now(), egui_input: Default::default(),
             last_cursor_pos: egui::Pos2::ZERO, drag: None, lmb_press: None, lmb_dragged: false, keys: Default::default(), status_sounded: false, last_saved: 0, last_spawned: 1, last_dead: 0,
             last_open_gates, last_traps, last_bombs, last_teleports, fps_cap: 60, next_frame: Instant::now(),
@@ -204,6 +206,7 @@ impl State {
         self.camera.set_cinematic(false);
         self.camera.auto_orbit = false;
         self.undo_stack.clear();
+        self.redo_stack.clear();
         self.free_camera = false;
         self.hud.auto_status.clear();
         self.hud.seed = seed;
@@ -281,9 +284,43 @@ impl State {
             }
             HudAction::Undo => {
                 if let Some(snapshot) = self.undo_stack.pop_back() {
+                    // M142: stash the current sim on the redo stack (capped at
+                    // UNDO_STACK_MAX) before restoring the snapshot.
+                    self.redo_stack.push_back(self.sim.clone());
+                    while self.redo_stack.len() > UNDO_STACK_MAX { self.redo_stack.pop_front(); }
                     self.sim = snapshot;
                     self.renderer.reset_temporal_history();
-                    self.last_voxel_sfx_tick = self.sim.tick.saturating_add(1);
+                    self.sync_audio_counters_from_sim();
+                    self.sound(Sfx::AutoToggle);
+                }
+            }
+            HudAction::Redo => {
+                // M142: restore the most recently undone snapshot; the current
+                // sim becomes undoable again without clearing remaining redo entries.
+                if let Some(snapshot) = self.redo_stack.pop_back() {
+                    self.undo_stack.push_back(self.sim.clone());
+                    while self.undo_stack.len() > UNDO_STACK_MAX { self.undo_stack.pop_front(); }
+                    self.sim = snapshot;
+                    self.renderer.reset_temporal_history();
+                    self.sync_audio_counters_from_sim();
+                    self.sound(Sfx::AutoToggle);
+                }
+            }
+            HudAction::StepTick => {
+                // M142: pause and advance exactly one deterministic tick.
+                self.config.speed = 0.0;
+                self.accumulator = 0.0;
+                if self.pending_load.is_none() && self.sim.status == GameStatus::Running {
+                    self.step_one_tick();
+                }
+                self.sound(Sfx::AutoToggle);
+            }
+            HudAction::SelectBot(id) => {
+                // M142: roster pill click selects the bot and focuses the camera.
+                if let Some(bot) = self.sim.bot(id) {
+                    self.selected = bot.id;
+                    self.free_camera = false;
+                    self.camera.glide_to_dir(bot.tile.normal());
                     self.sound(Sfx::AutoToggle);
                 }
             }
@@ -450,7 +487,15 @@ impl State {
             }
             KeyCode::KeyX => self.action(HudAction::Cutaway),
             KeyCode::KeyM => self.action(HudAction::ToggleMute),
-            KeyCode::KeyZ => self.action(HudAction::Undo),
+            KeyCode::KeyZ => {
+                // M142: Shift+Z redoes the most recently undone snapshot.
+                if self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight) {
+                    self.action(HudAction::Redo);
+                } else {
+                    self.action(HudAction::Undo);
+                }
+            }
+            KeyCode::Period => self.action(HudAction::StepTick),
             KeyCode::KeyH => self.action(HudAction::ToggleHud),
             KeyCode::KeyR => self.action(HudAction::Retry),
             KeyCode::KeyN => self.action(HudAction::ToggleStarChart),
@@ -515,6 +560,43 @@ impl State {
     fn push_undo(&mut self, snapshot: GameSim) {
         self.undo_stack.push_back(snapshot);
         while self.undo_stack.len() > UNDO_STACK_MAX { self.undo_stack.pop_front(); }
+        // M142: a fresh manual skill assignment invalidates the redo branch.
+        self.redo_stack.clear();
+    }
+
+    /// M142: resync every SFX edge-trigger counter from the restored sim so
+    /// Undo/Redo never misfire stale sounds (voxel events, traps, gates,
+    /// teleports, spawns, rescues, deaths and win/loss banners).
+    fn sync_audio_counters_from_sim(&mut self) {
+        self.accumulator = 0.0;
+        self.status_sounded = self.sim.status != GameStatus::Running;
+        self.last_saved = self.sim.saved;
+        self.last_spawned = self.sim.spawned;
+        self.last_dead = self.sim.bots.iter().filter(|bot| !bot.alive()).count();
+        self.last_open_gates = self.sim.level.gates.iter().filter(|gate| gate.open).count();
+        self.last_traps = self.sim.level.traps.len();
+        self.last_bombs = self.sim.bots.iter().filter(|bot| bot.bomb_ticks.is_some()).count();
+        self.last_teleports = self.sim.teleports_used;
+        self.last_voxel_sfx_tick = self.sim.tick.saturating_add(1);
+        self.prev_trap_states.clear();
+        for (&tile, trap) in &self.sim.level.traps {
+            if self.sim.level.revealed.contains(&tile) {
+                self.prev_trap_states.insert(tile, trap.state(self.sim.tick));
+            }
+        }
+    }
+
+    /// M142: run exactly one deterministic simulation tick (auto-solver step
+    /// plus `sim.tick()`); shared by the fixed-accumulator loop and the
+    /// Step-Tick manual control so both paths stay identical.
+    fn step_one_tick(&mut self) {
+        if self.auto_solve && self.sim.status == GameStatus::Running
+            && let Some(msg) = self.solver.step(&mut self.sim)
+        {
+            self.hud.auto_status = msg;
+            self.sound(Sfx::Skill);
+        }
+        self.sim.tick();
     }
 
     /// Raycast the cursor through the planet and store the hovered tile's tooltip.
@@ -580,13 +662,7 @@ impl State {
             self.accumulator += dt * self.config.speed * TICKS_PER_SECOND as f32;
             while self.accumulator >= 1.0 {
                 self.accumulator -= 1.0;
-                if self.auto_solve && self.sim.status == GameStatus::Running
-                    && let Some(msg) = self.solver.step(&mut self.sim)
-                {
-                    self.hud.auto_status = msg;
-                    self.sound(Sfx::Skill);
-                }
-                self.sim.tick();
+                self.step_one_tick();
             }
             let open_gates = self.sim.level.gates.iter().filter(|gate| gate.open).count();
             if open_gates > self.last_open_gates {
@@ -804,6 +880,7 @@ impl ApplicationHandler for State {
                 };
                 let blueprint = self.blueprint_tiles();
                 self.hud.can_undo = !self.undo_stack.is_empty();
+                self.hud.can_redo = !self.redo_stack.is_empty();
                 self.renderer.render(&mut self.sim, &route_preview, &skill_preview, &blueprint, &self.camera, &blocker_redirects, self.scanner_until, self.selected, frame_alpha, &frame.texture.create_view(&Default::default()), [size.width, size.height], Some((jobs, descriptor)));
                 self.gpu.queue.present(frame);
                 for id in &raw.textures_delta.free {

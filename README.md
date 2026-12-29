@@ -24,6 +24,8 @@ Lost Bots is a 3D spherical Lemmings-style puzzle game built in Rust with `wgpu`
 
 - **HUD & Progression**: Cursor-raycast hover inspector with a strict-ASCII Tile & Trap tooltip for revealed tiles, live 3D skill blueprint preview when playing manually or paused, `[Z]` undo over a 10-deep pre-assignment snapshot stack, and the `[N]` Galactic Star-Chart roster (planets 1-12) with star ratings, PAR badges, and 0-loss medals.
 
+- **Precision Manual Controls (M142)**: A clickable `STEP` pill in the top bar (or the `.` key) pauses the sim and advances exactly one deterministic tick for surgical manual play; `Shift+Z` (or the `[Shift+Z] Redo` button) restores the most recently undone snapshot from a 10-deep redo stack whose counters are fully resynced so Undo/Redo never misfire stale SFX; and a strictly-ASCII Bot Roster Strip of clickable color-coded pills (`B7:OK[BLK]`, `B8:F`, ...) above the skill buttons selects any bot and glides the camera to it, with full id/state/depth/abilities tooltips on hover.
+
 - **Async Planet Warp (M141)**: Planet, difficulty-tier and seed switches run terrain generation plus the six-policy solver evaluation on a background thread while the winit thread keeps rendering smoothly behind an animated strictly-ASCII warp overlay (`WARPING TO PLANET #N (DIFF) [X.Xs]` with a bouncing progress bar); the newest click cleanly supersedes any in-flight load. `AutoSolver` evaluates all six Pareto policies concurrently via `std::thread::scope` while replaying the legacy policy order, pruning rules and tie-breaks sequentially, so benchmark and unit-test results remain byte-identical and fully deterministic.
 
 ## Quick Start & CLI
@@ -70,6 +72,8 @@ The visual QA command writes 14 native lossless PNG views across all 5 biomes. T
 | H | Hide/Show HUD (Photo Mode) \| F12: Save PNG |
 | M | Mute SFX \| [ / ]: Prev/Next Planet \| R: Retry |
 | Z | Undo Skill Assignment (10-deep snapshot stack) |
+| Shift+Z | Redo Skill Assignment (10-deep redo stack) |
+| . | Step 1 Tick (pauses; advances exactly one deterministic tick) |
 | N | Galactic Star-Chart (Esc closes) \| 0-LOSS + PAR badges |
 | F/C/V | Pod/Bot/Ship \| TAB: Next Bot \| Space: Pause |
 | [F1] | Controls |
