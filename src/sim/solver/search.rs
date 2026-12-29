@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
 use crate::sim::{BotState, Level, SkillKind, SAFE_DROP};
 use crate::voxel::block::Block;
@@ -116,7 +116,7 @@ pub fn plan_with_weights(
     start: State,
     weights: PolicyWeights,
 ) -> (Option<Vec<State>>, BTreeMap<State, SolverAction>) {
-    plan_search(level, start, weights, false)
+    plan_search(level, start, weights, false, 0)
 }
 
 pub fn plan_underground(
@@ -124,7 +124,20 @@ pub fn plan_underground(
     start: State,
     weights: PolicyWeights,
 ) -> (Option<Vec<State>>, BTreeMap<State, SolverAction>) {
-    plan_search(level, start, weights, true)
+    plan_search(level, start, weights, true, 0)
+}
+
+/// M146: fast corridor-bounded search (route tiles + `corridor_margin`-tile
+/// cardinal margin) that solves Obsidian mountain-underpass planets in
+/// milliseconds without wandering into off-corridor wall-bounce pockets.
+pub fn plan_corridor(
+    level: &Level,
+    start: State,
+    weights: PolicyWeights,
+    allow_underground: bool,
+    corridor_margin: u8,
+) -> (Option<Vec<State>>, BTreeMap<State, SolverAction>) {
+    plan_search(level, start, weights, allow_underground, corridor_margin)
 }
 
 pub fn plan_search(
@@ -132,6 +145,7 @@ pub fn plan_search(
     start: State,
     weights: PolicyWeights,
     allow_underground: bool,
+    corridor_margin: u8,
 ) -> (Option<Vec<State>>, BTreeMap<State, SolverAction>) {
     assert!(level.gates.len() <= u8::BITS as usize);
     let mut remaining = [0; 7];
@@ -162,6 +176,38 @@ pub fn plan_search(
         HashMap::with_capacity_and_hasher(4096, FxBuildHasher::default());
     let mut heap = BinaryHeap::new();
     let ship_normal = level.ship_tile.normal();
+    // M146: soft off-corridor penalty keeps A* hugging the verified flattened
+    // route (preventing raw-terrain drowning, wall-bounce pockets, and
+    // volcanic Obsidian expansion blowups) while still allowing trap detours.
+    let route_set: HashSet<TileCoord, FxBuildHasher> =
+        level.route.iter().copied().collect();
+    // M146: when `corridor_margin > 0`, restrict search states to the
+    // constructive route plus `corridor_margin` cardinal rings (1 for fast
+    // nominal planning, 2 for trap-averse detours).
+    let corridor_set: HashSet<TileCoord, FxBuildHasher> =
+        if corridor_margin > 0 && !level.route.is_empty() {
+            let mut set: HashSet<TileCoord, FxBuildHasher> = HashSet::with_capacity_and_hasher(
+                level.route.len() * (1 + 4 * corridor_margin as usize),
+                FxBuildHasher::default(),
+            );
+            for &t in &level.route {
+                set.insert(t);
+            }
+            for _ in 0..corridor_margin {
+                let frontier: Vec<TileCoord> = set.iter().copied().collect();
+                for t in frontier {
+                    for dir in crate::sim::CARDINALS {
+                        set.insert(step_tile_with_dir(t, dir.0, dir.1).0);
+                    }
+                }
+            }
+            set.insert(start.0);
+            set.insert(level.ship_tile);
+            set
+        } else {
+            HashSet::default()
+        };
+    let in_corridor = |t: TileCoord| corridor_set.is_empty() || corridor_set.contains(&t);
     distances.insert(initial, 0);
     heap.push(Reverse((
         heuristic(level, initial.state.0, ship_normal),
@@ -169,26 +215,69 @@ pub fn plan_search(
         initial,
     )));
 
+    // M146: hard safety cap prevents parallel A* policies from ever ballooning
+    // RAM while remaining generous enough for all 20-planet Omega routes.
+    let max_expansions: usize = if allow_underground { 1_500_000 } else { 4_000_000 };
+    let mut expanded: usize = 0;
     let mut goal = None;
     while let Some(Reverse((_, cost, current))) = heap.pop() {
         if distances.get(&current) != Some(&cost) {
             continue;
+        }
+        expanded += 1;
+        if expanded > max_expansions {
+            break;
         }
         let (tile, direction, depth) = current.state;
         if depth == 0 && tile == level.ship_tile {
             goal = Some(current);
             break;
         }
+        let off_route_cost = |t: TileCoord| -> u32 {
+            // Only apply gentle corridor preference during the fast 1-tile
+            // nominal corridor pass; keep surface and 2-tile trap-averse
+            // detours completely unpenalized so zero-casualty detours win.
+            if corridor_margin == 1 && !route_set.is_empty() && !route_set.contains(&t) {
+                6
+            } else {
+                0
+            }
+        };
 
         if allow_underground {
+            let route_pos = level.route.iter().position(|&t| t == tile);
             if depth > 0 {
                 let (raw_next, next_direction) =
                     step_tile_with_dir(tile, direction.0, direction.1);
-                if current.owned & (1 << skill_index(SkillKind::Digger)) != 0
-                    && !matches!(
-                        level.world.underground_cell(raw_next, depth),
-                        crate::voxel::UndergroundCell::Solid(Block::Bedrock)
-                    )
+                let cell = level.world.underground_cell(raw_next, depth);
+                let overhead_blocked = |t: TileCoord| {
+                    (route_set.is_empty() || route_set.contains(&t))
+                        && (level.world.height(t) > current.elev
+                            || level.world.is_water(t)
+                            || matches!(
+                                level.world.surface_block(t),
+                                Block::Obsidian | Block::Bedrock | Block::Lava | Block::Fragile
+                            )
+                            || level.traps.contains_key(&t))
+                };
+                // M146: only keep marching underground while still passing
+                // beneath an overhead obstacle (or an existing carved tunnel);
+                // once on clear ground past the ridge, climb out immediately.
+                let stay_under = level.route.is_empty()
+                    || cell == crate::voxel::UndergroundCell::Tunnel
+                    || overhead_blocked(tile)
+                    || overhead_blocked(raw_next)
+                    || raw_next == level.ship_tile;
+                // M146: an already-carved shared tunnel is traversable by any
+                // bot; otherwise the Digger-owned bit is required to carve on.
+                if stay_under
+                    && in_corridor(raw_next)
+                    && (cell == crate::voxel::UndergroundCell::Tunnel
+                        || (current.owned & (1 << skill_index(SkillKind::Digger)) != 0
+                            && !matches!(
+                                cell,
+                                crate::voxel::UndergroundCell::Solid(Block::Bedrock)
+                            )))
                 {
                     let mut next = current;
                     next.state = (raw_next, next_direction, depth);
@@ -200,12 +289,40 @@ pub fn plan_search(
                         &mut heap,
                         current,
                         next,
-                        cost.saturating_add(weights.step_cost),
+                        cost.saturating_add(weights.step_cost + off_route_cost(next.state.0)),
                         None,
                     );
                 }
             }
+            // M146: prune underground branching so A* stays fast on large
+            // planets — only dig down from the surface when facing an obstacle
+            // (wall/Obsidian/hazard/trap) or an existing tunnel shaft.
+            let ahead = match route_pos {
+                Some(pos) if pos + 1 < level.route.len() => level.route[pos + 1],
+                _ => step_tile_with_dir(tile, direction.0, direction.1).0,
+            };
+            let worth_digging = if depth == 0 {
+                // M146: only dive beneath the corridor's own obstacle wall so
+                // the squad never tunnels off into featureless bedrock.
+                let on_corridor = level.route.is_empty() || route_pos.is_some();
+                on_corridor
+                    && ((tile == level.pod_tile && level.route.is_empty())
+                        || matches!(
+                            level.world.surface_block(ahead),
+                            Block::Obsidian | Block::Bedrock
+                        )
+                        || (level.world.height(ahead) > current.elev
+                            && current.remaining[skill_index(SkillKind::Basher)] == 0)
+                        || level.world.underground_cell(tile, 1)
+                            == crate::voxel::UndergroundCell::Tunnel)
+            } else {
+                matches!(
+                    level.world.underground_cell(ahead, depth),
+                    crate::voxel::UndergroundCell::Solid(Block::Bedrock)
+                )
+            };
             if depth < 2
+                && worth_digging
                 && current.remaining[skill_index(SkillKind::Digger)] > 0
                 && !matches!(
                     level.world.underground_cell(tile, depth + 1),
@@ -231,9 +348,24 @@ pub fn plan_search(
                     }),
                 );
             }
-            if depth > 0 && current.remaining[skill_index(SkillKind::Climber)] > 0 {
+            if depth > 0 && current.remaining[skill_index(SkillKind::Climber)] > 0
+                // M146: climbing out at depth 1 must land on a safe surface tile.
+                && (depth > 1
+                    || (!level.world.is_water(tile)
+                        && !matches!(
+                            level.world.surface_block(tile),
+                            Block::Lava | Block::Fragile
+                        )
+                        && !level.traps.contains_key(&tile)))
+            {
                 let mut next = current;
                 next.state = (tile, direction, depth - 1);
+                // M146: surfacing from depth 1 lands the bot on `tile`; sync the
+                // search elevation with GameSim's mine-exit reset so the follow-on
+                // surface steps judge walls/drops from the correct height.
+                if depth == 1 {
+                    next.elev = level.world.height(tile);
+                }
                 next.remaining[skill_index(SkillKind::Climber)] -= 1;
                 next.owned |= 1 << skill_index(SkillKind::Climber);
                 relax(
@@ -322,7 +454,8 @@ pub fn plan_search(
         }
 
         let (raw_next, next_direction) = step_tile_with_dir(tile, direction.0, direction.1);
-        if path_blocks(&parents, current, raw_next)
+        if !in_corridor(raw_next)
+            || path_blocks(&parents, current, raw_next)
             || level.gates.iter().enumerate().any(|(index, gate)| {
                 gate.barrier == raw_next && current.gates_open & (1 << index) == 0
             })
@@ -338,7 +471,14 @@ pub fn plan_search(
         let wall = new_height > old_height;
         let dangerous_drop = old_height > new_height && old_height - new_height > SAFE_DROP;
 
-        let skill = if wall && !hazard && current.remaining[2] > 0 {
+        let skill = if wall && !hazard && current.remaining[2] > 0
+            && !matches!(
+                level.world.surface_block(raw_next),
+                Block::Obsidian | Block::Bedrock
+            )
+        {
+            // M146: unbashable Obsidian ridges and Bedrock refuse the Basher;
+            // the search must dig under them instead.
             Some(SkillKind::Basher)
         } else if wall && !hazard
             && current.remaining[skill_index(SkillKind::Climber)] > 0
@@ -396,7 +536,7 @@ pub fn plan_search(
             current,
             next,
             cost.saturating_add(
-                trap_penalty + if action.is_some() {
+                trap_penalty + off_route_cost(next.state.0) + if action.is_some() {
                     weights.skill_cost
                 } else {
                     weights.step_cost
@@ -468,7 +608,13 @@ pub fn overshoot_fix_skill(
     let drop = old_height > new_height && old_height - new_height > SAFE_DROP;
     if !hazard && !wall && !drop {
         Ok(None)
-    } else if wall && !hazard && remaining[2] > 0 {
+    } else if wall && !hazard && remaining[2] > 0
+        && !matches!(
+            level.world.surface_block(overshoot),
+            Block::Obsidian | Block::Bedrock
+        )
+    {
+        // M146: unbashable Obsidian ridges and Bedrock refuse the Basher.
         Ok(Some(SkillKind::Basher))
     } else if wall && !hazard && remaining[5] > 0 {
         Ok(Some(SkillKind::Climber))

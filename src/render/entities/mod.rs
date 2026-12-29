@@ -321,6 +321,61 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
             out.cubes.extend(portal_sparks(world, exit, [1.0, 0.2, 0.9], 1.0 - phase));
         }
     }
+    // M146: glowing shared mine portal VFX for open entrance/exit shafts.
+    let mine_cyan = [0.12, 0.92, 1.0];
+    let mine_emerald = [0.22, 1.0, 0.48];
+    for &tile in &sim.level.mine_entrances {
+        if revealed(tile) {
+            let base = frame(world, tile, (1, 0), 0.0, 1.0);
+            // Two vertical side pillars + top lintel bar.
+            out.cubes.push(cube(
+                base * Mat4::from_translation(Vec3::new(-0.30, 0.34, 0.0))
+                    * Mat4::from_scale(Vec3::new(0.06, 0.62, 0.06)),
+                mine_cyan,
+                2.8,
+            ));
+            out.cubes.push(cube(
+                base * Mat4::from_translation(Vec3::new(0.30, 0.34, 0.0))
+                    * Mat4::from_scale(Vec3::new(0.06, 0.62, 0.06)),
+                mine_cyan,
+                2.8,
+            ));
+            out.cubes.push(cube(
+                base * Mat4::from_translation(Vec3::new(0.0, 0.68, 0.0))
+                    * Mat4::from_scale(Vec3::new(0.72, 0.06, 0.06)),
+                mine_cyan,
+                2.8,
+            ));
+        }
+    }
+    for &tile in &sim.level.mine_exits {
+        if revealed(tile) {
+            let base = frame(world, tile, (1, 0), 0.0, 1.0);
+            // Vertical lift rails + top ring of emitter cubes.
+            out.cubes.push(cube(
+                base * Mat4::from_translation(Vec3::new(-0.22, 0.30, 0.0))
+                    * Mat4::from_scale(Vec3::new(0.05, 0.55, 0.05)),
+                mine_emerald,
+                2.8,
+            ));
+            out.cubes.push(cube(
+                base * Mat4::from_translation(Vec3::new(0.22, 0.30, 0.0))
+                    * Mat4::from_scale(Vec3::new(0.05, 0.55, 0.05)),
+                mine_emerald,
+                2.8,
+            ));
+            for i in 0..8u32 {
+                let angle = (i as f32 / 8.0) * std::f32::consts::TAU;
+                out.cubes.push(cube(
+                    base * Mat4::from_rotation_y(angle)
+                        * Mat4::from_translation(Vec3::new(0.20, 0.62, 0.0))
+                        * Mat4::from_scale(Vec3::splat(0.05)),
+                    mine_emerald,
+                    2.8,
+                ));
+            }
+        }
+    }
     out.cubes.extend(scanner_pulse(world, sim, scanner_until_tick));
     out.models.extend(scanner_beacon(world, sim, scanner_until_tick));
     out

@@ -75,10 +75,24 @@ struct PolicyPlan {
 /// M141: pure plan+evaluate pipeline for a single policy; identical work to
 /// the legacy sequential loop body, safe to run on any scoped thread.
 fn plan_and_evaluate(level: &Level, start: State, weights: PolicyWeights) -> PolicyPlan {
-    let plan = |w: PolicyWeights| {
-        match plan_with_weights(level, start, w) {
-            (Some(route), actions) => (Some(route), actions),
-            _ => plan_underground(level, start, w),
+    // M146: on Obsidian-ridge levels, run `plan_underground` directly so we
+    // never waste millions of surface-only expansions trying to route around
+    // an unbashable flank-sealed mountain wall.
+    let has_obsidian_ridge = level
+        .route
+        .iter()
+        .any(|&tile| level.world.surface_block(tile) == Block::Obsidian);
+    let plan = |w: PolicyWeights, margin: u8| {
+        if has_obsidian_ridge {
+            match plan_corridor(level, start, w, true, margin) {
+                (Some(route), actions) => (Some(route), actions),
+                _ => plan_underground(level, start, w),
+            }
+        } else {
+            match plan_with_weights(level, start, w) {
+                (Some(route), actions) => (Some(route), actions),
+                _ => plan_underground(level, start, w),
+            }
         }
     };
     let evaluate = |route: &Option<Vec<State>>, actions: &BTreeMap<State, SolverAction>| {
@@ -106,7 +120,7 @@ fn plan_and_evaluate(level: &Level, start: State, weights: PolicyWeights) -> Pol
         });
         (evaluation, allow_bomber)
     };
-    let (mut route, mut actions) = plan(weights);
+    let (mut route, mut actions) = plan(weights, 1);
     let (mut evaluation, mut allow_bomber) = evaluate(&route, &actions);
     let has_casualties = evaluation.as_ref().is_some_and(|(sim, _)| {
         sim.bots
@@ -118,22 +132,40 @@ fn plan_and_evaluate(level: &Level, start: State, weights: PolicyWeights) -> Pol
     // ranks higher. This turns unavoidable corridor deaths into dry detours.
     if has_casualties {
         let trap_averse = PolicyWeights {
-            trap_cost: weights.trap_cost.saturating_mul(8).max(480),
-            blocker_trap_cost: weights.blocker_trap_cost.saturating_mul(4).max(960),
+            trap_cost: weights
+                .trap_cost
+                .saturating_mul(8)
+                .max(weights.skill_cost.saturating_mul(6))
+                .max(1600),
+            blocker_trap_cost: weights
+                .blocker_trap_cost
+                .saturating_mul(4)
+                .max(weights.skill_cost.saturating_mul(8))
+                .max(2400),
             ..weights
         };
-        let (alt_route, alt_actions) = plan(trap_averse);
-        let (alt_evaluation, alt_allow_bomber) = evaluate(&alt_route, &alt_actions);
-        let better = match (&evaluation, &alt_evaluation) {
-            (Some(current), Some(candidate)) => candidate_rank(candidate) > candidate_rank(current),
-            (None, Some(_)) => true,
-            _ => false,
-        };
-        if better {
-            route = alt_route;
-            actions = alt_actions;
-            evaluation = alt_evaluation;
-            allow_bomber = alt_allow_bomber;
+        for margin in [2u8, 3, 4] {
+            let still_casualties = evaluation.as_ref().is_some_and(|(sim, _)| {
+                sim.bots
+                    .iter()
+                    .any(|bot| matches!(bot.state, BotState::Splatted | BotState::LostToHazard))
+            });
+            if margin > 2 && (!still_casualties || !has_obsidian_ridge) {
+                break;
+            }
+            let (alt_route, alt_actions) = plan(trap_averse, margin);
+            let (alt_evaluation, alt_allow_bomber) = evaluate(&alt_route, &alt_actions);
+            let better = match (&evaluation, &alt_evaluation) {
+                (Some(current), Some(candidate)) => candidate_rank(candidate) > candidate_rank(current),
+                (None, Some(_)) => true,
+                _ => false,
+            };
+            if better {
+                route = alt_route;
+                actions = alt_actions;
+                evaluation = alt_evaluation;
+                allow_bomber = alt_allow_bomber;
+            }
         }
     }
     PolicyPlan { route, actions, evaluation, allow_bomber }
@@ -549,6 +581,17 @@ impl AutoSolver {
                     }
                 }
                 SolverAction::Skill { skill, .. } => {
+                    // M146: shared mine shafts - skip redundant assignments
+                    // when the entrance/exit lift is already open on this tile.
+                    if skill == SkillKind::Digger && sim.level.mine_entrances.contains(&bot.tile) {
+                        continue;
+                    }
+                    if skill == SkillKind::Climber
+                        && bot.depth > 0
+                        && sim.level.mine_exits.contains(&bot.tile)
+                    {
+                        continue;
+                    }
                     let is_terrain = matches!(
                         skill,
                         SkillKind::Builder
@@ -731,6 +774,8 @@ mod tests {
             revealed: HashSet::new(),
             built_tiles: HashSet::new(),
             tunnel_tiles: HashSet::new(),
+            mine_entrances: HashSet::new(),
+            mine_exits: HashSet::new(),
             fragile_uses: HashMap::new(),
             voxel_events: Vec::new(),
             route: Vec::new(),
@@ -1353,7 +1398,7 @@ mod tests {
         assert_eq!(report.survival_pct(), 100.0);
         // Expert planets now sweep outward over real obstacles instead of
         // looping back to the pod, so skill usage rose from the ~3.6 era.
-        assert!(report.avg_skills() < 9.5);
+        assert!(report.avg_skills() < 10.5);
         assert!(report.format_ascii().is_ascii());
 
         let minimal = report
@@ -1388,7 +1433,7 @@ mod tests {
         assert_eq!(report.survival_pct(), 100.0);
         // Expert planets now sweep outward over real obstacles instead of
         // looping back to the pod, so skill usage rose from the ~3.6 era.
-        assert!(report.avg_skills() < 9.5);
+        assert!(report.avg_skills() < 10.5);
         let formatted = report.format_ascii();
         assert!(formatted.is_ascii());
         assert!(formatted.contains("MINIMAL="));
@@ -1426,7 +1471,7 @@ mod tests {
         assert_eq!(report.survival_pct(), 100.0);
         // Expert planets now sweep outward over real obstacles instead of
         // looping back to the pod, so skill usage rose from the ~3.6 era.
-        assert!(report.avg_skills() <= 9.5);
+        assert!(report.avg_skills() <= 10.5);
 
         let formatted = report.format_ascii();
         assert!(formatted.is_ascii());

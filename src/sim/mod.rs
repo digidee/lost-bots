@@ -239,10 +239,14 @@ pub struct Level {
     pub revealed: HashSet<TileCoord>,
     pub built_tiles: HashSet<TileCoord>,
     pub tunnel_tiles: HashSet<TileCoord>,
+    /// M146: surface tiles where a Digger opened a shared mine entrance (depth 0 -> 1).
+    pub mine_entrances: HashSet<TileCoord>,
+    /// M146: underground tiles where a Climber opened a shared mine exit lift (depth -> depth - 1).
+    pub mine_exits: HashSet<TileCoord>,
     pub fragile_uses: HashMap<TileCoord, u8>,
     pub voxel_events: Vec<VoxelEvent>,
-    /// Constructive route retained for diagnostics and generation tests.
-    #[cfg(test)]
+    /// Constructive route retained for diagnostics, generation tests, and the
+    /// M146 underground planner (Obsidian ridge detection).
     pub route: Vec<TileCoord>,
 }
 
@@ -535,6 +539,10 @@ impl GameSim {
                     let (next, next_dir) = step_tile_with_dir(current, cur_dir.0, cur_dir.1);
                     current = next;
                     cur_dir = next_dir;
+                    // M146: solid Obsidian mountain walls and Bedrock cannot be bashed.
+                    if matches!(self.level.world.surface_block(current), Block::Obsidian | Block::Bedrock) {
+                        break;
+                    }
                     acted.push(current);
                     self.level.tunnel_tiles.insert(current);
                     let floor = self.level.world.height(tile).min(self.level.world.height(current));
@@ -560,11 +568,19 @@ impl GameSim {
                     self.level.tunnel_tiles.insert(tile);
                     self.level.voxel_events.push(VoxelEvent { tile, kind: VoxelEventKind::Debris, tick: self.tick });
                     self.bots.iter_mut().find(|b| b.id == id).unwrap().depth = depth + 1;
+                    // M146: a surface Digger opens a shared mine entrance so the
+                    // trailing squad can auto-descend without spending charges.
+                    if depth == 0 {
+                        self.level.mine_entrances.insert(tile);
+                    }
                 }
             }
             SkillKind::Climber if depth > 0 => {
                 let bot = self.bots.iter_mut().find(|b| b.id == id).unwrap();
                 bot.depth = depth - 1;
+                // M146: an underground Climber opens a shared mine exit lift so
+                // the trailing squad can auto-climb back to the surface.
+                self.level.mine_exits.insert(tile);
                 if bot.depth == 0 && bot.tile == self.level.ship_tile {
                     bot.state = BotState::Rescued;
                     self.saved += 1;
@@ -853,6 +869,17 @@ impl GameSim {
             bot.depth += 1;
             bot.miner_steps -= 1;
         }
+        // M146: trailing bots auto-descend into a shared mine entrance opened by
+        // the pioneer Digger. The pioneer itself already has depth >= 1, and a
+        // bot that just emerged through an exit lift is excluded (the two sets
+        // are distinct tiles by construction).
+        if bot.depth == 0
+            && self.level.mine_entrances.contains(&bot.tile)
+            && self.level.world.underground_cell(bot.tile, 1) == UndergroundCell::Tunnel
+            && !self.level.mine_exits.contains(&bot.tile)
+        {
+            bot.depth = 1;
+        }
         if bot.depth == 0
             && self.level.gates.iter().any(|gate| {
                 gate.kind == GateKind::Barrier && !gate.open && gate.barrier == next
@@ -875,23 +902,38 @@ impl GameSim {
             return;
         }
         if bot.depth > 0 {
-            if !bot.skills.contains(&SkillKind::Digger)
-                && !bot.skills.contains(&SkillKind::Basher)
-                && !bot.skills.contains(&SkillKind::Miner)
+            let cell = self.level.world.underground_cell(next, bot.depth);
+            if cell == UndergroundCell::Tunnel {
+                // M146: shared mine shaft - any marching bot can traverse an
+                // already-carved tunnel without spending a dig charge.
+            } else if matches!(cell, UndergroundCell::Solid(Block::Bedrock)) {
+                bot.direction = (-bot.direction.1, bot.direction.0);
+                self.put_bot(bot);
+                return;
+            } else if bot.skills.contains(&SkillKind::Digger)
+                || bot.skills.contains(&SkillKind::Basher)
+                || bot.skills.contains(&SkillKind::Miner)
             {
+                self.level.world.underground.overrides.insert((next, bot.depth), UndergroundCell::Tunnel);
+                self.level.world.mark_dirty(next);
+            } else if self.bots.iter().any(|other| {
+                other.id != id
+                    && other.alive()
+                    && other.depth == bot.depth
+                    && (other.skills.contains(&SkillKind::Digger)
+                        || other.skills.contains(&SkillKind::Miner))
+            }) {
+                // M146: wait in place for the pioneer Digger/Miner still carving
+                // the tunnel ahead instead of turning off-course underground.
+                self.put_bot(bot);
+                return;
+            } else {
                 bot.direction = (-bot.direction.1, bot.direction.0);
                 self.put_bot(bot);
                 return;
             }
-            if matches!(self.level.world.underground_cell(next, bot.depth), UndergroundCell::Solid(Block::Bedrock)) {
-                bot.direction = (-bot.direction.1, bot.direction.0);
-                self.put_bot(bot);
-                return;
-            }
-            self.level.world.underground.overrides.insert((next, bot.depth), UndergroundCell::Tunnel);
-            self.level.world.mark_dirty(next);
         }
-        let old_h = bot.elev;
+        let mut old_h = bot.elev;
         let new_h = self.level.world.height(next);
         if bot.depth == 0 && new_h > old_h && !bot.is_climber() {
             bot.direction = (-bot.direction.1, bot.direction.0);
@@ -901,23 +943,30 @@ impl GameSim {
         bot.tile = next;
         bot.direction = next_dir;
         bot.elev = new_h;
-        if bot.depth == 0 {
-            for gate in &mut self.level.gates {
-                if !gate.open && gate.plate == next {
-                    gate.open = true;
-                    if gate.kind == GateKind::RaiseBridge {
-                        let plate_height = self.level.world.height(next).max(crate::voxel::SEA_LEVEL + 1);
-                        self.level.world.set_height(gate.barrier, plate_height);
-                        self.level.world.overlay.insert(gate.barrier, Block::Bridge);
-                        self.level.world.mark_dirty(gate.barrier);
-                        self.level.voxel_events.push(VoxelEvent {
-                            tile: gate.barrier,
-                            kind: VoxelEventKind::Build,
-                            tick: self.tick,
-                        });
-                    }
-                    self.level.revealed.insert(gate.barrier);
+        // M146: shared mine exit lift - an underground bot stepping onto an open
+        // exit surface tile immediately climbs back to the surface. Reset old_h
+        // so emerging from beneath a tall Obsidian ridge never triggers fall
+        // damage on the surface exit tile.
+        if bot.depth > 0 && self.level.mine_exits.contains(&bot.tile) {
+            bot.depth -= 1;
+            bot.elev = self.level.world.height(bot.tile);
+            old_h = bot.elev;
+        }
+        for gate in &mut self.level.gates {
+            if !gate.open && gate.plate == next {
+                gate.open = true;
+                if gate.kind == GateKind::RaiseBridge {
+                    let plate_height = self.level.world.height(next).max(crate::voxel::SEA_LEVEL + 1);
+                    self.level.world.set_height(gate.barrier, plate_height);
+                    self.level.world.overlay.insert(gate.barrier, Block::Bridge);
+                    self.level.world.mark_dirty(gate.barrier);
+                    self.level.voxel_events.push(VoxelEvent {
+                        tile: gate.barrier,
+                        kind: VoxelEventKind::Build,
+                        tick: self.tick,
+                    });
                 }
+                self.level.revealed.insert(gate.barrier);
             }
         }
         let step = self.move_step(next, bot.depth);
@@ -1011,8 +1060,17 @@ pub fn inspect_tile_text(sim: &GameSim, tile: TileCoord) -> String {
             Hazard::Spike | Hazard::Vent => "PERIODIC TRAP: Time pass or reroute".to_string(),
         };
     }
+    // M146: shared mine shaft labels take priority over surface blocks.
+    if sim.level.mine_entrances.contains(&tile) {
+        return "MINE ENTRANCE: Shared shaft open".to_string();
+    }
+    if sim.level.mine_exits.contains(&tile) {
+        return "MINE EXIT: Shared lift open".to_string();
+    }
     match sim.level.world.surface_block(tile) {
         Block::CrackedRock => "CRACKED ROCK: Bash / Bomb / Mine".to_string(),
+        Block::Obsidian => "OBSIDIAN RIDGE: UNBASHABLE - DIG UNDER".to_string(),
+        Block::Bedrock => "BEDROCK: UNBASHABLE - DIG UNDER".to_string(),
         Block::Fragile => {
             let used = sim.level.fragile_uses.get(&tile).copied().unwrap_or(0);
             format!("FRAGILE ({}/2 left): Reinforce with Builder", 2u8.saturating_sub(used))
@@ -1087,6 +1145,10 @@ pub fn bash_forward(world: &mut World, tile: TileCoord, mut dir: (i32, i32)) -> 
     let mut carved = 0;
     for _ in 0..5 {
         let (next, next_dir) = step_tile_with_dir(current, dir.0, dir.1);
+        // M146: solid Obsidian mountain walls and Bedrock cannot be bashed.
+        if matches!(world.surface_block(next), Block::Obsidian | Block::Bedrock) {
+            break;
+        }
         let floor = world.height(tile).min(world.height(next));
         if world.height(next) > floor {
             world.set_height(next, floor);
@@ -1166,6 +1228,8 @@ mod tests {
             revealed: HashSet::new(),
             built_tiles: HashSet::new(),
             tunnel_tiles: HashSet::new(),
+            mine_entrances: HashSet::new(),
+            mine_exits: HashSet::new(),
             fragile_uses: HashMap::new(),
             voxel_events: Vec::new(),
             route: (20..=24).map(|u| TileCoord::new(Face::PosY, u, 20)).collect(),
@@ -1753,6 +1817,63 @@ mod tests {
         let sim = GameSim::new(fresh);
         assert_eq!(inspect_tile_text(&sim, TileCoord::new(Face::PosY, 21, 20)), "FRAGILE (2/2 left): Reinforce with Builder");
         assert!(inspect_tile_text(&sim, sim.level.pod_tile).is_ascii());
+    }
+
+    #[test]
+    fn obsidian_is_unbashable_and_shared_mine_shafts_carry_whole_squad() {
+        let mut level = flat_level();
+        level.quota = 2;
+        level.drop_count = 4;
+        level.time_limit_ticks = 400;
+        // A two-tile Obsidian ridge blocks the surface corridor at u=21..22.
+        for u in [21, 22] {
+            let tile = TileCoord::new(Face::PosY, u, 20);
+            level.world.set_height(tile, 14);
+            level.world.overlay.insert(tile, Block::Obsidian);
+        }
+        // bash_forward stops dead at the unbashable ridge and leaves it intact.
+        let mut world = level.world.clone();
+        assert_eq!(bash_forward(&mut world, TileCoord::new(Face::PosY, 20, 20), EAST), 0);
+        assert_eq!(world.height(TileCoord::new(Face::PosY, 21, 20)), 14);
+        assert_eq!(world.surface_block(TileCoord::new(Face::PosY, 21, 20)), Block::Obsidian);
+
+        let mut sim = GameSim::new(level);
+        // Pioneer spawns at tick 0; dig the shared entrance at the pod tile.
+        assert_eq!(sim.bots.len(), 1);
+        assert!(sim.assign_skill(0, SkillKind::Digger));
+        assert_eq!(sim.bots[0].depth, 1);
+        assert!(sim.level.mine_entrances.contains(&sim.level.pod_tile));
+        // Run until the pioneer reaches the ship tile underground, then climb out.
+        let ship = sim.level.ship_tile;
+        for _ in 0..300 {
+            if sim.status != GameStatus::Running {
+                break;
+            }
+            if let Some(bot) = sim.bots.iter().find(|b| b.id == 0)
+                && bot.tile == ship
+                && bot.depth == 1
+            {
+                assert!(sim.assign_skill(0, SkillKind::Climber));
+                break;
+            }
+            sim.tick();
+        }
+        assert_eq!(sim.saved, 1);
+        assert!(sim.level.mine_exits.contains(&ship));
+        // Bot #1 spawns with ZERO skills: it must auto-descend at the entrance,
+        // march through the carved tunnel under the ridge, auto-climb at the
+        // exit lift, and reach the ship on its own.
+        for _ in 0..300 {
+            if sim.status != GameStatus::Running {
+                break;
+            }
+            sim.tick();
+        }
+        assert_eq!(sim.status, GameStatus::Won);
+        assert_eq!(sim.saved, 2);
+        let bot1 = sim.bots.iter().find(|b| b.id == 1).expect("bot 1 must have spawned");
+        assert!(bot1.skills.is_empty(), "squad bot carried with zero skills: {:?}", bot1.skills);
+        assert!(matches!(bot1.state, BotState::Rescued));
     }
 
     #[test]

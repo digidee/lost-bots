@@ -457,7 +457,7 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
     }
     used.insert(route[wall_index - 1]);
     used.insert(route[wall_index + wall_len]);
-    seal_flanks(&mut world, wall_index, wall_len, Block::Obsidian, (bastion_h + 2).min(super::MAX_H));
+    seal_flanks(&mut world, wall_index, wall_len, Block::Stone, (bastion_h + 2).min(super::MAX_H));
     sealed_flank.extend(flank_tiles(&route, wall_index, wall_len, &route_set, &turn_overshoots));
 
     if planet >= 5 {
@@ -478,8 +478,73 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
             }
             used.insert(route[index - 1]);
             used.insert(route[index + len]);
-            seal_flanks(&mut world, index, len, Block::Obsidian, (bastion_h + 2).min(super::MAX_H));
+            seal_flanks(&mut world, index, len, Block::Stone, (bastion_h + 2).min(super::MAX_H));
             sealed_flank.extend(flank_tiles(&route, index, len, &route_set, &turn_overshoots));
+        }
+    }
+
+    // M146: even hard planets get a subterranean mountain-underpass setpiece.
+    // A two-tile (three on planet >= 12) impassable Obsidian ridge seals the
+    // surface corridor; the squad must Digger under it and Climber back out.
+    // Odd planets keep pure multi-bastion surface engineering.
+    if planet >= 6 && planet.is_multiple_of(2) {
+        let ridge_len = if planet >= 12 { 3 } else { 2 };
+        let ridge_start = (wall_index + wall_len + 2).min(length - 1);
+        let ridge_span = find_clear_span(
+            &route,
+            &used,
+            &route_set,
+            &turn_overshoots,
+            &sealed_flank,
+            ridge_start..length - 1,
+            ridge_len,
+        ).or_else(|| find_clear_span(
+            &route, &used, &route_set, &turn_overshoots, &sealed_flank, 2..length - 1, ridge_len,
+        ));
+        if let Some((index, len)) = ridge_span {
+            for tile in &route[index..index + len] {
+                world.set_height(*tile, super::MAX_H);
+                world.overlay.insert(*tile, Block::Obsidian);
+                used.insert(*tile);
+            }
+            used.insert(route[index - 1]);
+            used.insert(route[index + len]);
+            // Seal the flanks three tiles deep so surface walking cannot step
+            // around the ridge ends at a glance.
+            for k in index..index + len {
+                let dir = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                    .into_iter()
+                    .find(|&dir| step_tile_with_dir(route[k], dir.0, dir.1).0 == route[k + 1])
+                    .unwrap();
+                for perpendicular in [(-dir.1, dir.0), (dir.1, -dir.0)] {
+                    let mut flank = route[k];
+                    for _ in 1..=3 {
+                        flank = step_tile_with_dir(flank, perpendicular.0, perpendicular.1).0;
+                        if !route_set.contains(&flank) && !turn_overshoots.contains(&flank) {
+                            world.set_height(flank, super::MAX_H);
+                            world.overlay.insert(flank, Block::Obsidian);
+                            sealed_flank.insert(flank);
+                        }
+                    }
+                }
+            }
+            // Guarantee the underpass beneath launch..landing is diggable ore,
+            // never Bedrock, so the Digger tunnel is always carvable.
+            for &tile in route[(index - 1)..=(index + len)].iter() {
+                let ore = if matches!(
+                    world.underground_cell(tile, 1),
+                    UndergroundCell::Solid(Block::Bedrock)
+                ) {
+                    Block::Quartz
+                } else {
+                    Block::IronOre
+                };
+                world
+                    .underground
+                    .overrides
+                    .insert((tile, 1), UndergroundCell::Solid(ore));
+                world.mark_dirty(tile);
+            }
         }
     }
 
@@ -557,9 +622,27 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
     };
     let mut traps = HashMap::new();
     for trap_index in 0..trap_count {
-        let Some(index) = try_take_index(&route, &mut used, &mut rng, 4.min(length - 2)..length - 1) else {
+        // M146: keep traps out of unbashable Obsidian / liquid bottlenecks so
+        // both human players and AutoSolver always have clean detour/bomb space.
+        let candidates: Vec<usize> = (6.min(length - 2)..length - 1)
+            .filter(|&i| {
+                let tile = route[i];
+                !used.contains(&tile)
+                    && crate::sim::CARDINALS.into_iter().all(|dir| {
+                        let neighbor = step_tile_with_dir(tile, dir.0, dir.1).0;
+                        !matches!(
+                            world.surface_block(neighbor),
+                            Block::Obsidian | Block::Bedrock | Block::Water | Block::Lava
+                        ) && !world.is_water(neighbor)
+                    })
+            })
+            .collect();
+        let Some(&index) = (!candidates.is_empty())
+            .then(|| &candidates[rng.range(0, candidates.len() as u64 - 1) as usize])
+        else {
             break;
         };
+        used.insert(route[index]);
         let (period, active_ticks) = match planet {
             2 => (13, 1),
             3..=4 => (11, 1),
@@ -631,9 +714,10 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
         revealed: HashSet::new(),
         built_tiles: HashSet::new(),
         tunnel_tiles: HashSet::new(),
+        mine_entrances: HashSet::new(),
+        mine_exits: HashSet::new(),
         fragile_uses: HashMap::new(),
         voxel_events: Vec::new(),
-        #[cfg(test)]
         route,
     }
 }
@@ -751,7 +835,13 @@ pub fn verify_level_solvability(level: &Level) -> bool {
                 if to_h > from_h {
                     if state.remaining[skill_index(SkillKind::Climber)] > 0 {
                         enqueue(State { tile: next, ..spend(state, SkillKind::Climber) });
-                    } else if state.remaining[skill_index(SkillKind::Basher)] > 0 {
+                    } else if state.remaining[skill_index(SkillKind::Basher)] > 0
+                        && !matches!(
+                            level.world.surface_block(next),
+                            Block::Obsidian | Block::Bedrock
+                        )
+                    {
+                        // M146: unbashable Obsidian ridges and Bedrock refuse the Basher.
                         enqueue(State { tile: next, ..spend(state, SkillKind::Basher) });
                     }
                 } else if from_h > to_h + crate::sim::SAFE_DROP {
@@ -765,7 +855,13 @@ pub fn verify_level_solvability(level: &Level) -> bool {
             if state.remaining[skill_index(SkillKind::Builder)] > 0 {
                 enqueue(State { tile: next, ..spend(state, SkillKind::Builder) });
             }
-            if !hazard && state.remaining[skill_index(SkillKind::Basher)] > 0 {
+            if !hazard && state.remaining[skill_index(SkillKind::Basher)] > 0
+                && !matches!(
+                    level.world.surface_block(next),
+                    Block::Obsidian | Block::Bedrock
+                )
+            {
+                // M146: unbashable Obsidian ridges and Bedrock refuse the Basher.
                 enqueue(State { tile: next, ..spend(state, SkillKind::Basher) });
             }
             }
@@ -788,7 +884,16 @@ pub fn verify_level_solvability(level: &Level) -> bool {
         {
             enqueue(State { depth: state.depth + 1, ..spend(state, SkillKind::Digger) });
         }
-        if state.depth > 0 && state.remaining[skill_index(SkillKind::Climber)] > 0 {
+        if state.depth > 0 && state.remaining[skill_index(SkillKind::Climber)] > 0
+            // M146: climbing out at depth 1 must land on a safe surface tile.
+            && (state.depth > 1
+                || (!level.world.is_water(state.tile)
+                    && !matches!(
+                        level.world.surface_block(state.tile),
+                        Block::Lava | Block::Fragile
+                    )
+                    && !level.traps.contains_key(&state.tile)))
+        {
             enqueue(State { depth: state.depth - 1, ..spend(state, SkillKind::Climber) });
         }
         if reached {
@@ -833,6 +938,37 @@ mod tests {
     }
 
     #[test]
+    fn even_hard_planets_have_obsidian_underpass_and_are_solvable() {
+        for planet in [6, 8, 10, 12, 14] {
+            for seed in 0..3u64 {
+                let level = generate_level(planet, seed ^ 0x1234_5678);
+                let ridge_tiles: Vec<TileCoord> = level
+                    .route
+                    .iter()
+                    .copied()
+                    .filter(|&tile| level.world.surface_block(tile) == Block::Obsidian)
+                    .collect();
+                assert!(
+                    !ridge_tiles.is_empty(),
+                    "planet {planet} seed {seed}: no Obsidian ridge on route {:?}, blocks {:?}",
+                    level.route,
+                    (2..level.route.len() - 1)
+                        .map(|i| level.world.surface_block(level.route[i]))
+                        .collect::<Vec<_>>()
+                );
+                // The ridge must be a full-height unbashable wall.
+                for &tile in &ridge_tiles {
+                    assert_eq!(level.world.height(tile), crate::voxel::MAX_H, "planet {planet} seed {seed}");
+                }
+                assert!(
+                    verify_level_solvability(&level),
+                    "planet {planet} seed {seed}: underpass level unsolvable"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn strait_and_bastion_scale_with_tier_and_seal_flanks() {
         fn longest_run(level: &Level, block: Block) -> (usize, usize) {
             let mut best = (0, 0);
@@ -861,7 +997,7 @@ mod tests {
             assert!(bastion_len >= bastion_width, "planet {planet}: bastion {bastion_len}");
             for (start, len, block, height) in [
                 (strait, strait_len, liquid, 2),
-                (bastion, bastion_len, Block::Obsidian, if planet >= 8 { 14 } else { 12 }),
+                (bastion, bastion_len, Block::Stone, if planet >= 8 { 14 } else { 12 }),
             ] {
                 for k in start..start + len {
                     let dir = [(1, 0), (-1, 0), (0, 1), (0, -1)]
