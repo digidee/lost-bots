@@ -228,7 +228,7 @@ fn vs_main(@builtin(instance_index) ii : u32, i : VSIn) -> VSOut {
     o.nrm = normalize(mat3x3<f32>(e.model[0].xyz, e.model[1].xyz, e.model[2].xyz) * local.normal);
     // M13 + Blender GLB: per-vertex emissive uses the vertex RGB so glowing
     // visors, crystals, furnaces, and lanterns emit true colored HDR bloom.
-    o.emissive = e.emissive.rgb + i.color * i.emissive;
+    o.emissive = e.emissive.rgb + i.color * i.emissive * 1.65;
     o.wpos = wp;
     o.space = e.emissive.a;
     o.local_pos = local.pos;
@@ -641,14 +641,14 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
     let rim_strength = 0.16 + 0.06 * rim_mod;
     col = col + rim_color * fresnel * rim_strength;
     let crisp_rim = pow(1.0 - max(dot(n, view_dir), 0.0), 3.2);
-    col = col + crisp_rim * sun_col * 0.22 * (1.0 - local_night) * ring_shadow;
+    col = col + crisp_rim * sun_col * 0.12 * (1.0 - local_night) * ring_shadow;
     let up_dot = dot(n, up);
     let sky_ground = mix(
         vec3<f32>(0.10, 0.075, 0.055),
         vec3<f32>(0.42, 0.58, 0.82) * g.era_tint.rgb,
         0.5 + 0.5 * up_dot
     );
-    col = col + sky_ground * fresnel * 0.20 * (1.0 - local_night * 0.65);
+    col = col + sky_ground * fresnel * 0.07 * (1.0 - local_night * 0.65);
 
     // Milestone 36: match voxel point lighting and softly limit HDR buildup.
     var pl : vec3<f32> = vec3<f32>(0.0);
@@ -672,7 +672,10 @@ fn fs_main(i : VSOut) -> @location(0) vec4<f32> {
 
     // M13: additive emissive glow, boosted at night.
     col = col + i.emissive * mix(0.7, 2.0, local_night);
-    col = apply_mist(col, i.wpos, fog_vis, local_night, twilight);
+    let cam_dist = length(g.cam_pos.xyz - i.wpos);
+    let mist_mix = smoothstep(14.0, 48.0, cam_dist);
+    let misted = apply_mist(col, i.wpos, fog_vis, local_night, twilight);
+    col = mix(col, misted, mist_mix);
     // M8: clean alpha LOD handoff (params.x = voxel_fade), no dither.
     return vec4<f32>(col, g.params.x);
 }

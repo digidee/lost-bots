@@ -125,6 +125,31 @@ pub fn bot_tint(state: BotState) -> [f32; 3] {
     }
 }
 
+/// M145: vivid, high-saturation role-coded chassis tint so every specialist
+/// pops sharply against all five biomes without milky additive washout.
+pub fn bot_role_tint(bot: &Bot) -> [f32; 3] {
+    if matches!(bot.state, BotState::Splatted | BotState::LostToHazard) {
+        return [0.85, 0.14, 0.08];
+    }
+    if bot.bomb_ticks.is_some() || bot.skills.contains(&SkillKind::Bomber) {
+        return [1.0, 0.18, 0.12];
+    }
+    for (skill, tint) in [
+        (SkillKind::Blocker, [1.0, 0.52, 0.08]),
+        (SkillKind::Builder, [1.0, 0.84, 0.14]),
+        (SkillKind::Basher, [1.0, 0.28, 0.22]),
+        (SkillKind::Climber, [0.22, 0.98, 0.44]),
+        (SkillKind::Floater, [0.76, 0.42, 1.0]),
+        (SkillKind::Digger, [0.98, 0.72, 0.18]),
+        (SkillKind::Miner, [0.98, 0.72, 0.18]),
+    ] {
+        if bot.skills.contains(&skill) {
+            return tint;
+        }
+    }
+    [0.42, 0.86, 1.0]
+}
+
 pub fn redirect_arrow(world: &World, bot: &Bot, frame_alpha: f32, redirect: Redirect) -> (ModelId, EInst) {
     let direction = redirect.apply(bot.direction);
     let up = bot_position(world, bot, frame_alpha).normalize();

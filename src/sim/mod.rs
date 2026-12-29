@@ -511,9 +511,12 @@ impl GameSim {
         match skill {
             SkillKind::Builder => {
                 let mut current = tile;
+                let mut cur_dir = direction;
                 let mut built = Vec::new();
                 for _ in 0..4 {
-                    current = step_tile_with_dir(current, direction.0, direction.1).0;
+                    let (next, next_dir) = step_tile_with_dir(current, cur_dir.0, cur_dir.1);
+                    current = next;
+                    cur_dir = next_dir;
                     self.level.built_tiles.insert(current);
                     built.push(current);
                 }
@@ -525,10 +528,13 @@ impl GameSim {
             }
             SkillKind::Basher => {
                 let mut current = tile;
+                let mut cur_dir = direction;
                 let mut debris = Vec::new();
                 let mut acted = vec![tile];
                 for _ in 0..5 {
-                    current = step_tile_with_dir(current, direction.0, direction.1).0;
+                    let (next, next_dir) = step_tile_with_dir(current, cur_dir.0, cur_dir.1);
+                    current = next;
+                    cur_dir = next_dir;
                     acted.push(current);
                     self.level.tunnel_tiles.insert(current);
                     let floor = self.level.world.height(tile).min(self.level.world.height(current));
@@ -566,8 +572,11 @@ impl GameSim {
             }
             SkillKind::Miner => {
                 let mut mined = tile;
+                let mut cur_dir = direction;
                 for step in 1..=3u8 {
-                    mined = step_tile_with_dir(mined, direction.0, direction.1).0;
+                    let (next, next_dir) = step_tile_with_dir(mined, cur_dir.0, cur_dir.1);
+                    mined = next;
+                    cur_dir = next_dir;
                     let next_depth = depth.saturating_add(step);
                     if next_depth > MAX_UNDERGROUND_DEPTH
                         || matches!(self.level.world.underground_cell(mined, next_depth), UndergroundCell::Solid(Block::Bedrock))
@@ -1055,11 +1064,11 @@ pub fn preview_skill_tiles(sim: &GameSim, bot_id: u64, skill: SkillKind) -> Vec<
 }
 
 /// Apply one four-tile Builder job ahead of the bot.
-pub fn build_forward(world: &mut World, tile: TileCoord, dir: (i32, i32)) -> usize {
+pub fn build_forward(world: &mut World, tile: TileCoord, mut dir: (i32, i32)) -> usize {
     let mut current = tile;
     let mut built = 0;
     for _ in 0..4 {
-        let (next, _) = step_tile_with_dir(current, dir.0, dir.1);
+        let (next, next_dir) = step_tile_with_dir(current, dir.0, dir.1);
         let h = world.height(tile);
         let previous = world.surface_block(next);
         world.set_height(next, h.clamp(1, MAX_H));
@@ -1067,16 +1076,17 @@ pub fn build_forward(world: &mut World, tile: TileCoord, dir: (i32, i32)) -> usi
         world.overlay.insert(next, if bridge { Block::Bridge } else { Block::Stone });
         built += 1;
         current = next;
+        dir = next_dir;
     }
     built
 }
 
 /// Bash up to five one-tile rock steps, preserving a dry walkable floor.
-pub fn bash_forward(world: &mut World, tile: TileCoord, dir: (i32, i32)) -> usize {
+pub fn bash_forward(world: &mut World, tile: TileCoord, mut dir: (i32, i32)) -> usize {
     let mut current = tile;
     let mut carved = 0;
     for _ in 0..5 {
-        let (next, _) = step_tile_with_dir(current, dir.0, dir.1);
+        let (next, next_dir) = step_tile_with_dir(current, dir.0, dir.1);
         let floor = world.height(tile).min(world.height(next));
         if world.height(next) > floor {
             world.set_height(next, floor);
@@ -1087,6 +1097,7 @@ pub fn bash_forward(world: &mut World, tile: TileCoord, dir: (i32, i32)) -> usiz
             world.mark_dirty(next);
         }
         current = next;
+        dir = next_dir;
     }
     carved
 }

@@ -11,8 +11,20 @@ pub fn evaluate_candidate(
     route: &[State],
     actions: &BTreeMap<State, SolverAction>,
 ) -> (GameSim, u32) {
+    evaluate_candidate_with_bomber(level, route, actions, true)
+}
+
+/// M145: replay a candidate plan, optionally forbidding bomber detonations
+/// during execution so flank-sealed corridor traps cannot splat the bomber.
+pub fn evaluate_candidate_with_bomber(
+    level: &Level,
+    route: &[State],
+    actions: &BTreeMap<State, SolverAction>,
+    allow_bomber: bool,
+) -> (GameSim, u32) {
     let mut sim = GameSim::new(level.clone());
-    let mut solver = AutoSolver::from_plan(route.to_vec(), actions.clone(), "FAST");
+    let mut solver =
+        AutoSolver::from_plan_with_bomber(route.to_vec(), actions.clone(), "FAST", allow_bomber);
     while sim.status == crate::sim::GameStatus::Running && sim.tick < level.time_limit_ticks {
         solver.step(&mut sim);
         sim.tick();
@@ -246,7 +258,7 @@ pub fn plan_search(
 
         // The lead bot walks past the turn and blocks the overshoot tile.
         // Followers bump into it while still on the turn, then redirect.
-        let (overshoot, _) = step_tile_with_dir(tile, direction.0, direction.1);
+        let (overshoot, overshoot_dir) = step_tile_with_dir(tile, direction.0, direction.1);
         let overshoot_blocked_by_gate = level.gates.iter().enumerate().any(|(index, gate)| {
             gate.barrier == overshoot && current.gates_open & (1 << index) == 0
         });
@@ -266,7 +278,12 @@ pub fn plan_search(
                     break;
                 }
                 let mut next = current;
-                next.state = (tile, redirect.apply(direction), depth);
+                // M145 polish: the sim fires a blocker redirect when a
+                // follower's next tile is the blocker's tile, applying the
+                // redirect to the direction returned by that step. Across a
+                // face seam that direction differs from `direction`, so model
+                // the post-redirect march with the overshoot step direction.
+                next.state = (tile, redirect.apply(overshoot_dir), depth);
                 next.remaining[0] -= 1;
                 next.owned |= 1 << skill_index(SkillKind::Blocker);
                 let trap_penalty = if level.traps.contains_key(&overshoot) {

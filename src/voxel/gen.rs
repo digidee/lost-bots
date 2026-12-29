@@ -113,6 +113,94 @@ fn surface_for(theme: PlanetTheme, height: u8) -> Block {
     }
 }
 
+/// Find a clean, straight route span with a safe launch and landing tile.
+/// Shorter spans are preferred only when the requested width cannot fit.
+#[cfg(test)]
+fn find_straight_span(
+    route: &[TileCoord],
+    used: &HashSet<TileCoord>,
+    start_range: std::ops::Range<usize>,
+    span_len: usize,
+) -> Option<usize> {
+    find_straight_span_with_len(route, used, start_range, span_len).map(|(index, _)| index)
+}
+
+fn find_straight_span_with_len(
+    route: &[TileCoord],
+    used: &HashSet<TileCoord>,
+    start_range: std::ops::Range<usize>,
+    span_len: usize,
+) -> Option<(usize, usize)> {
+    for len in (1..=span_len).rev() {
+        for index in start_range.clone() {
+            if index == 0 || index + len >= route.len() {
+                continue;
+            }
+            if used.contains(&route[index - 1])
+                || used.contains(&route[index + len])
+                || (index..=index + len).any(|i| used.contains(&route[i]))
+            {
+                continue;
+            }
+            let launch_dir = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                .into_iter()
+                .find(|&dir| step_tile_with_dir(route[index - 1], dir.0, dir.1).0 == route[index])
+                .unwrap();
+            if (index..=index + len).all(|i| {
+                step_tile_with_dir(route[i], launch_dir.0, launch_dir.1).0 == route[i + 1]
+            }) {
+                return Some((index, len));
+            }
+        }
+    }
+    None
+}
+
+fn flank_tiles(
+    route: &[TileCoord],
+    span_start: usize,
+    span_len: usize,
+    route_set: &HashSet<TileCoord>,
+    turn_overshoots: &[TileCoord],
+) -> HashSet<TileCoord> {
+    let mut flanks = HashSet::new();
+    for k in span_start..span_start + span_len {
+        let dir = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .into_iter()
+            .find(|&dir| step_tile_with_dir(route[k], dir.0, dir.1).0 == route[k + 1])
+            .unwrap();
+        for perpendicular in [(-dir.1, dir.0), (dir.1, -dir.0)] {
+            let mut flank = route[k];
+            for _ in 1..=2 {
+                flank = step_tile_with_dir(flank, perpendicular.0, perpendicular.1).0;
+                if !route_set.contains(&flank) && !turn_overshoots.contains(&flank) {
+                    flanks.insert(flank);
+                }
+            }
+        }
+    }
+    flanks
+}
+
+fn find_clear_span(
+    route: &[TileCoord],
+    used: &HashSet<TileCoord>,
+    route_set: &HashSet<TileCoord>,
+    turn_overshoots: &[TileCoord],
+    sealed: &HashSet<TileCoord>,
+    start_range: std::ops::Range<usize>,
+    span_len: usize,
+) -> Option<(usize, usize)> {
+    let mut range = start_range;
+    while let Some((index, len)) = find_straight_span_with_len(route, used, range.clone(), span_len) {
+        if flank_tiles(route, index, len, route_set, turn_overshoots).is_disjoint(sealed) {
+            return Some((index, len));
+        }
+        range = index + 1..range.end;
+    }
+    None
+}
+
 /// Generate planet `planet` (one-based) from an independent level seed.
 /// The same pair always produces byte-for-byte equivalent terrain and rules.
 pub fn generate_level(planet: u32, seed: u64) -> Level {
@@ -300,19 +388,106 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
     let mut used = HashSet::from([route[0], route[length - 1]]);
     used.extend(turn_tiles.iter().copied());
     used.extend(turn_overshoots.iter().copied());
-    let gap_index = take_index(&route, &mut used, &mut rng, 2..(length / 3) + 1);
-    let wall_index = take_index(&route, &mut used, &mut rng, 2..(length / 2) + 1);
+    let route_set: HashSet<TileCoord> = route.iter().copied().collect();
+    let liquid = if theme == PlanetTheme::VolcanicIron { Block::Lava } else { Block::Water };
+    let mut sealed_flank = HashSet::new();
+    let seal_flanks = |world: &mut World, span_start: usize, span_len: usize, block: Block, height: u8| {
+        for tile in flank_tiles(&route, span_start, span_len, &route_set, &turn_overshoots) {
+            world.set_height(tile, height);
+            world.overlay.insert(tile, block);
+        }
+    };
+
+    let strait_width = match planet {
+        1..=2 => 2,
+        3..=4 => 3,
+        5..=7 => 4,
+        8..=14 => 5,
+        _ => 6,
+    };
+    let strait_span = find_clear_span(
+        &route,
+        &used,
+        &route_set,
+        &turn_overshoots,
+        &sealed_flank,
+        2..(length / 3) + 1,
+        strait_width,
+    ).or_else(|| find_clear_span(
+        &route, &used, &route_set, &turn_overshoots, &sealed_flank, 2..length - 1, strait_width,
+    ));
+    let (strait_index, strait_len) = strait_span.unwrap_or((2, 1));
+    for tile in &route[strait_index..strait_index + strait_len] {
+        world.set_height(*tile, 2);
+        world.overlay.insert(*tile, liquid);
+        used.insert(*tile);
+    }
+    used.insert(route[strait_index - 1]);
+    used.insert(route[strait_index + strait_len]);
+    seal_flanks(&mut world, strait_index, strait_len, liquid, 2);
+    sealed_flank.extend(flank_tiles(&route, strait_index, strait_len, &route_set, &turn_overshoots));
+
+    let bastion_width = match planet {
+        1..=2 => 1,
+        3..=7 => 2,
+        _ => 3,
+    };
+    let bastion_h = match planet {
+        1..=2 => 10,
+        3..=7 => 11,
+        _ => 12,
+    };
+    let bastion_start = strait_index + strait_len + 2;
+    let bastion_span = find_clear_span(
+        &route,
+        &used,
+        &route_set,
+        &turn_overshoots,
+        &sealed_flank,
+        bastion_start.min(length - 1)..length - 1,
+        bastion_width,
+    ).or_else(|| find_clear_span(
+        &route, &used, &route_set, &turn_overshoots, &sealed_flank, 2..length - 1, bastion_width,
+    ));
+    let (wall_index, wall_len) = bastion_span.unwrap_or(((strait_index + strait_len + 1).min(length - 2), 1));
+    for tile in &route[wall_index..wall_index + wall_len] {
+        world.set_height(*tile, bastion_h);
+        world.overlay.insert(*tile, Block::CrackedRock);
+        used.insert(*tile);
+    }
+    used.insert(route[wall_index - 1]);
+    used.insert(route[wall_index + wall_len]);
+    seal_flanks(&mut world, wall_index, wall_len, Block::Obsidian, (bastion_h + 2).min(super::MAX_H));
+    sealed_flank.extend(flank_tiles(&route, wall_index, wall_len, &route_set, &turn_overshoots));
+
+    if planet >= 5 {
+        let second_start = wall_index + wall_len + 2;
+        if let Some((index, len)) = find_clear_span(
+            &route,
+            &used,
+            &route_set,
+            &turn_overshoots,
+            &sealed_flank,
+            second_start.min(length - 1)..length - 1,
+            2,
+        ) {
+            for tile in &route[index..index + len] {
+                world.set_height(*tile, bastion_h);
+                world.overlay.insert(*tile, Block::CrackedRock);
+                used.insert(*tile);
+            }
+            used.insert(route[index - 1]);
+            used.insert(route[index + len]);
+            seal_flanks(&mut world, index, len, Block::Obsidian, (bastion_h + 2).min(super::MAX_H));
+            sealed_flank.extend(flank_tiles(&route, index, len, &route_set, &turn_overshoots));
+        }
+    }
+
     let fragile_index = if planet >= 2 {
         Some(take_index(&route, &mut used, &mut rng, (wall_index + 1).min(length - 1)..length - 1))
     } else {
         None
     };
-    let gap = route[gap_index];
-    let wall = route[wall_index];
-    world.set_height(gap, 4);
-    world.overlay.insert(gap, if theme == PlanetTheme::VolcanicIron { Block::Lava } else { Block::Water });
-    world.set_height(wall, 10);
-    world.overlay.insert(wall, Block::CrackedRock);
     if let Some(index) = fragile_index {
         world.overlay.insert(route[index], Block::Fragile);
     }
@@ -382,7 +557,7 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
     };
     let mut traps = HashMap::new();
     for trap_index in 0..trap_count {
-        let Some(index) = try_take_index(&route, &mut used, &mut rng, 2..length - 1) else {
+        let Some(index) = try_take_index(&route, &mut used, &mut rng, 4.min(length - 2)..length - 1) else {
             break;
         };
         let (period, active_ticks) = match planet {
@@ -431,7 +606,7 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
     for skill in SkillKind::ALL {
         let charges = match (planet, skill) {
             (_, SkillKind::Blocker) => turns as u32 + 3,
-            (_, SkillKind::Builder) => if planet >= 3 { 4 } else { 6 },
+            (_, SkillKind::Builder) => if planet >= 15 { 9 } else if planet >= 8 { 8 } else { 6 },
             (_, SkillKind::Basher) => 6,
             (_, SkillKind::Bomber) => 2,
             (_, SkillKind::Miner) => 3,
@@ -658,6 +833,65 @@ mod tests {
     }
 
     #[test]
+    fn strait_and_bastion_scale_with_tier_and_seal_flanks() {
+        fn longest_run(level: &Level, block: Block) -> (usize, usize) {
+            let mut best = (0, 0);
+            for start in 0..level.route.len() {
+                let mut len = 0;
+                while start + len < level.route.len()
+                    && level.world.surface_block(level.route[start + len]) == block
+                {
+                    len += 1;
+                }
+                if len > best.1 {
+                    best = (start, len);
+                }
+            }
+            best
+        }
+
+        for (planet, strait_width, bastion_width) in [(1, 2, 1), (8, 5, 3)] {
+            let level = generate_level(planet, 0x1234_5678);
+            assert!(find_straight_span(&level.route, &HashSet::new(), 2..level.route.len() - 1, strait_width).is_some());
+            let route_set: HashSet<TileCoord> = level.route.iter().copied().collect();
+            let liquid = if level.world.theme == PlanetTheme::VolcanicIron { Block::Lava } else { Block::Water };
+            let (strait, strait_len) = longest_run(&level, liquid);
+            let (bastion, bastion_len) = longest_run(&level, Block::CrackedRock);
+            assert!(strait_len >= strait_width, "planet {planet}: strait {strait_len}");
+            assert!(bastion_len >= bastion_width, "planet {planet}: bastion {bastion_len}");
+            for (start, len, block, height) in [
+                (strait, strait_len, liquid, 2),
+                (bastion, bastion_len, Block::Obsidian, if planet >= 8 { 14 } else { 12 }),
+            ] {
+                for k in start..start + len {
+                    let dir = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                        .into_iter()
+                        .find(|&dir| step_tile_with_dir(level.route[k], dir.0, dir.1).0 == level.route[k + 1])
+                        .unwrap();
+                    for perpendicular in [(-dir.1, dir.0), (dir.1, -dir.0)] {
+                        let mut flank = level.route[k];
+                        for _ in 1..=2 {
+                            flank = step_tile_with_dir(flank, perpendicular.0, perpendicular.1).0;
+                            if !route_set.contains(&flank) {
+                                assert_eq!(level.world.surface_block(flank), block,
+                                    "planet {planet}, unsealed flank {flank:?}, route {:?}, spans {start}..{} and {bastion}..{}", level.route, start + len, bastion + bastion_len);
+                                if block == Block::Obsidian {
+                                    assert!(level.world.height(flank) >= height);
+                                } else {
+                                    assert_eq!(level.world.height(flank), height);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for planet in 1..=15 {
+            assert!(verify_level_solvability(&generate_level(planet, 0x1234_5678)), "planet {planet}");
+        }
+    }
+
+    #[test]
     fn hard_and_expert_planets_keep_ship_far_from_pod() {
         for planet in 1..=20 {
             for seed in 0..3u64 {
@@ -746,7 +980,7 @@ mod tests {
                 let level = generate_level(planet, seed);
                 assert!(level.route.iter().any(|tile| {
                     matches!(level.world.surface_block(*tile), Block::Water | Block::Lava)
-                        && level.world.height(*tile) == 4
+                        && level.world.height(*tile) == 2
                 }));
                 assert!(level.route.iter().any(|tile| level.world.surface_block(*tile) == Block::CrackedRock));
                 if planet >= 2 {

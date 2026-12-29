@@ -185,9 +185,14 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
         let id = bot_model_id(bot);
         let (tint, glow) = if bot.bomb_ticks.is_some() {
             let pulse = 0.5 + 0.5 * (sim.tick as f32 * 2.4).sin();
-            ([1.0, 1.0 - 0.88 * pulse, 1.0 - 0.92 * pulse], 3.0 + pulse * 2.0)
+            (bot_role_tint(bot), 3.0 + pulse * 2.0)
         } else {
-            (bot_tint(bot.state), 0.5)
+            let (tint, glow) = match bot.state {
+                BotState::Falling => (bot_tint(bot.state), 0.08),
+                BotState::Splatted | BotState::LostToHazard => (bot_role_tint(bot), 0.12),
+                BotState::Marching | BotState::Rescued => (bot_role_tint(bot), 0.0),
+            };
+            (tint, glow)
         };
         out.model_glow(id, bot_frame(position, up, bot, frame_alpha, 0.05, 1.0), tint, glow);
         if let Some(wake) = bot_footstep_wake(world, bot, frame_alpha) {
@@ -586,6 +591,44 @@ mod tests {
         assert!((bot_position(&world, &bot, 0.0) - World::underground_pos(tile, 2)).length() < 1e-4);
         bot.state = BotState::Falling;
         assert_eq!(bot_tint(bot.state), [1.0, 0.82, 0.16]);
+    }
+
+    #[test]
+    fn bot_role_tint_distinguishes_skills_and_normal_bots_have_zero_body_glow() {
+        let tile = TileCoord::new(Face::PosY, 20, 20);
+        let mut bot = Bot::new(0, tile, (1, 0), 7);
+        assert_eq!(bot_role_tint(&bot), [0.42, 0.86, 1.0]);
+        let expected = [
+            (SkillKind::Blocker, [1.0, 0.52, 0.08]),
+            (SkillKind::Builder, [1.0, 0.84, 0.14]),
+            (SkillKind::Basher, [1.0, 0.28, 0.22]),
+            (SkillKind::Climber, [0.22, 0.98, 0.44]),
+            (SkillKind::Floater, [0.76, 0.42, 1.0]),
+            (SkillKind::Digger, [0.98, 0.72, 0.18]),
+            (SkillKind::Miner, [0.98, 0.72, 0.18]),
+            (SkillKind::Bomber, [1.0, 0.18, 0.12]),
+        ];
+        let mut unique_tints = Vec::new();
+        for (skill, tint) in expected {
+            bot.skills.clear();
+            bot.skills.insert(skill);
+            assert_eq!(bot_role_tint(&bot), tint, "{skill:?}");
+            if !unique_tints.contains(&tint) {
+                unique_tints.push(tint);
+            }
+        }
+        assert_eq!(unique_tints.len(), 7, "Digger and Miner intentionally share amber");
+
+        bot.skills.clear();
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        sim.bots = vec![bot];
+        let scene = build_scene(&sim, &[], &[], &[], 0, &HashMap::new(), u64::MAX, 0.0, Vec3::Y);
+        let instance = scene.models.iter()
+            .find(|(id, _)| *id == ModelId::BotResearcher)
+            .map(|(_, instance)| instance)
+            .unwrap();
+        assert_eq!(instance.color[..3], [0.42, 0.86, 1.0]);
+        assert_eq!(instance.emissive, [0.0; 4]);
     }
 
     #[test]
