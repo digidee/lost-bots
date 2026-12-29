@@ -121,6 +121,11 @@ struct State {
     gpu: gpu::Gpu<'static>,
     renderer: render::Renderer,
     sim: GameSim,
+    /// M143: the level the current mission started on, kept for instant
+    /// [WATCH REPLAY] resets without re-running terrain generation.
+    initial_level: sim::Level,
+    /// M143: active deterministic replay driver, if any.
+    replay_player: Option<sim::ReplayPlayer>,
     undo_stack: std::collections::VecDeque<GameSim>,
     /// M142: snapshots undone by [Z], restorable via Shift+Z / the Redo button.
     redo_stack: std::collections::VecDeque<GameSim>,
@@ -179,13 +184,15 @@ impl State {
         let level = generate_level(config.planet, config.seed);
         let mut camera = OrbitCamera::default();
         camera.set_focus_dir(voxel::tile_normal(level.pod_tile));
+        // M143: keep the starting level for instant replay resets.
+        let initial_level = level.clone();
         let sim = GameSim::new(level);
         let last_open_gates = sim.level.gates.iter().filter(|gate| gate.open).count();
         let last_traps = sim.level.traps.len();
         let last_bombs = sim.bots.iter().filter(|bot| bot.bomb_ticks.is_some()).count();
         let last_teleports = sim.teleports_used;
         let solver = sim::solver::AutoSolver::new(&sim.level);
-        Self { window, gpu, renderer, sim, undo_stack: std::collections::VecDeque::new(), redo_stack: std::collections::VecDeque::new(), solver, auto_solve: true, free_camera: false, camera, hud: Hud::default(), progress: sim::Progress::load(), audio: Audio::new(), config,
+        Self { window, gpu, renderer, sim, initial_level, replay_player: None, undo_stack: std::collections::VecDeque::new(), redo_stack: std::collections::VecDeque::new(), solver, auto_solve: true, free_camera: false, camera, hud: Hud::default(), progress: sim::Progress::load(), audio: Audio::new(), config,
             redirects: Default::default(), selected: 0, scanner_until: 0, accumulator: 0.0, previous: Instant::now(), egui_input: Default::default(),
             last_cursor_pos: egui::Pos2::ZERO, drag: None, lmb_press: None, lmb_dragged: false, keys: Default::default(), status_sounded: false, last_saved: 0, last_spawned: 1, last_dead: 0,
             last_open_gates, last_traps, last_bombs, last_teleports, fps_cap: 60, next_frame: Instant::now(),
@@ -209,6 +216,9 @@ impl State {
         self.redo_stack.clear();
         self.free_camera = false;
         self.hud.auto_status.clear();
+        // M143: a fresh warp ends any active replay.
+        self.replay_player = None;
+        self.hud.replay_status.clear();
         self.hud.seed = seed;
         self.hud.loading_text.clear();
         self.hud.loading_elapsed = 0.0;
@@ -236,7 +246,11 @@ impl State {
     /// M141: apply a freshly generated level and solver on the winit thread.
     fn apply_loaded(&mut self, level: sim::Level, solver: sim::solver::AutoSolver) {
         self.camera.set_focus_dir(voxel::tile_normal(level.pod_tile));
+        // M143: remember the starting level so [WATCH REPLAY] is instant.
+        self.initial_level = level.clone();
         self.sim = GameSim::new(level);
+        self.replay_player = None;
+        self.hud.replay_status.clear();
         self.solver = solver;
         self.last_open_gates = self.sim.level.gates.iter().filter(|gate| gate.open).count();
         self.last_traps = self.sim.level.traps.len();
@@ -267,6 +281,8 @@ impl State {
         match action {
             HudAction::Speed(speed) => self.config.speed = speed,
             HudAction::Skill(skill) => {
+                // M143: taking manual control exits an active replay cleanly.
+                self.replay_player = None;
                 let snapshot = self.sim.clone();
                 if self.sim.assign_skill(self.selected, skill) {
                     self.push_undo(snapshot);
@@ -364,6 +380,8 @@ impl State {
                 self.sound(Sfx::AutoToggle);
             }
             HudAction::Redirect(redirect) => {
+                // M143: a manual redirect also exits an active replay.
+                self.replay_player = None;
                 self.hud.redirect = redirect;
                 self.sim.set_blocker_redirect(self.selected, redirect);
                 self.redirects.insert(self.selected, redirect);
@@ -416,6 +434,34 @@ impl State {
                     _ => 60,
                 };
                 self.next_frame = Instant::now();
+                self.sound(Sfx::AutoToggle);
+            }
+            // M143: instant deterministic replay of the recorded mission from
+            // the debrief card; no terrain generation or solver rerun needed.
+            HudAction::WatchReplay => {
+                let log = sim::ReplayLog {
+                    planet: self.config.planet,
+                    seed: self.config.seed,
+                    end_tick: self.sim.tick,
+                    events: self.sim.replay_events.clone(),
+                };
+                self.sim = GameSim::new(self.initial_level.clone());
+                self.undo_stack.clear();
+                self.redo_stack.clear();
+                self.redirects.clear();
+                self.selected = 0;
+                self.scanner_until = 0;
+                self.auto_solve = false;
+                self.hud.auto_solve = false;
+                self.config.speed = 1.0;
+                self.replay_player = Some(sim::ReplayPlayer::new(log));
+                self.renderer.reset_temporal_history();
+                self.sync_audio_counters_from_sim();
+                self.sound(Sfx::AutoToggle);
+            }
+            HudAction::StopReplay => {
+                self.replay_player = None;
+                self.hud.replay_status.clear();
                 self.sound(Sfx::AutoToggle);
             }
         }
@@ -590,6 +636,18 @@ impl State {
     /// plus `sim.tick()`); shared by the fixed-accumulator loop and the
     /// Step-Tick manual control so both paths stay identical.
     fn step_one_tick(&mut self) {
+        // M143: while a replay is active the recorded events drive the sim;
+        // the solver never runs during playback.
+        if let Some(player) = self.replay_player.as_mut() {
+            if self.sim.status == GameStatus::Running {
+                let applied = player.apply_due_events(&mut self.sim);
+                if !applied.is_empty() {
+                    self.sound(Sfx::Skill);
+                }
+            }
+            self.sim.tick();
+            return;
+        }
         if self.auto_solve && self.sim.status == GameStatus::Running
             && let Some(msg) = self.solver.step(&mut self.sim)
         {
@@ -842,6 +900,8 @@ impl ApplicationHandler for State {
                         StarChartEntry { planet, theme_name: voxel::PlanetTheme::ALL[(planet - 1) as usize % voxel::PlanetTheme::ALL.len()].name(), difficulty: sim::Level::difficulty(planet), stars: best.stars, zero_casualty: best.zero_casualty, best_skills: best.best_skills, par_skills: planet_par_skills(planet) }
                     }).collect();
                     self.hud.fps_cap = self.fps_cap;
+                    // M143: live strictly-ASCII replay status banner sync.
+                    self.hud.replay_status = self.replay_player.as_ref().map(|player| player.status_text(self.sim.tick)).unwrap_or_default();
                     let actions = render::hud::draw(ui, &self.sim, &mut self.hud);
                     for action in actions { self.action(action); }
                 });

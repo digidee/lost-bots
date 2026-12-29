@@ -9,7 +9,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use crate::voxel::block::Block;
+pub mod replay;
 pub mod solver;
+pub use replay::{ReplayAction, ReplayEvent, ReplayLog, ReplayPlayer};
 use crate::voxel::{
     step_tile_with_dir, TileCoord, UndergroundCell, World, MAX_H, MAX_UNDERGROUND_DEPTH,
 };
@@ -384,6 +386,9 @@ pub struct GameSim {
     next_spawn_tick: u32,
     // Redirect assignments are kept out of Bot's compact public data.
     redirects: HashMap<u64, Redirect>,
+    /// M143: every successful skill/redirect assignment, stamped with its tick.
+    /// `Clone` snapshots (Undo/Redo) preserve the exact prefix automatically.
+    pub replay_events: Vec<ReplayEvent>,
 }
 
 impl GameSim {
@@ -399,6 +404,7 @@ impl GameSim {
             loss_reason: None,
             next_spawn_tick: 0,
             redirects: HashMap::new(),
+            replay_events: Vec::new(),
         };
         sim.spawn_drop_pod();
         sim.reveal_for_bots();
@@ -560,6 +566,11 @@ impl GameSim {
             }
             _ => {}
         }
+        // M143: record the successful assignment for deterministic replay.
+        self.replay_events.push(ReplayEvent {
+            tick: self.tick,
+            action: ReplayAction::Skill { bot_id: id, skill },
+        });
         true
     }
 
@@ -571,6 +582,11 @@ impl GameSim {
             return false;
         }
         self.redirects.insert(id, redirect);
+        // M143: record the successful redirect for deterministic replay.
+        self.replay_events.push(ReplayEvent {
+            tick: self.tick,
+            action: ReplayAction::Redirect { bot_id: id, redirect },
+        });
         true
     }
 

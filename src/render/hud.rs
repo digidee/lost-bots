@@ -34,6 +34,10 @@ pub enum HudAction {
     ToggleStarChart,
     /// M139: jump straight to a planet from the star chart.
     SelectPlanet(u32),
+    /// M143: instantly replay the recorded mission from the debrief card.
+    WatchReplay,
+    /// M143: stop the active replay and return to the current sim state.
+    StopReplay,
 }
 
 /// M139: one row of the Galactic Star-Chart modal.
@@ -81,11 +85,14 @@ pub struct Hud {
     pub loading_text: String,
     /// M141: seconds elapsed in the current warp; drives the ASCII bar animation.
     pub loading_elapsed: f32,
+    /// M143: strictly-ASCII replay status banner (e.g. `REPLAY [12/100t | 3/7]`);
+    /// empty when no replay is active.
+    pub replay_status: String,
 }
 
 impl Default for Hud {
     fn default() -> Self {
-        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, hidden: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, show_help: false, auto_status: String::new(), difficulty: "EASY", fps: 0.0, fps_cap: 60, hover_text: String::new(), can_undo: false, can_redo: false, show_star_chart: false, star_chart: Vec::new(), loading_text: String::new(), loading_elapsed: 0.0 }
+        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, hidden: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, show_help: false, auto_status: String::new(), difficulty: "EASY", fps: 0.0, fps_cap: 60, hover_text: String::new(), can_undo: false, can_redo: false, show_star_chart: false, star_chart: Vec::new(), loading_text: String::new(), loading_elapsed: 0.0, replay_status: String::new() }
     }
 }
 
@@ -231,6 +238,7 @@ fn help_lines() -> &'static [&'static str] {
         "N: Galactic Star-Chart | Esc: Close Overlays",
         "F/C/V: Pod/Bot/Ship | TAB: Next Bot | Space: Pause",
         ". : Step 1 Tick (Pause) | Shift+Z : Redo Skill",
+        "Replay: [WATCH REPLAY] on the Mission Debrief card",
     ]
 }
 
@@ -267,6 +275,21 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
             let sun_label = match hud.sun_mode { SunMode::Day => "DAY", SunMode::Sunset => "DUSK", SunMode::Orbit => "ORB" };
             button(ui, format!("[L] {sun_label}"), HudAction::CycleSunMode, &mut actions);
             button(ui, format!("[Y] RT:{}", if hud.ray_tracing { "ON" } else { "OFF" }), HudAction::ToggleRayTracing, &mut actions);
+            // M143: highlighted strictly-ASCII replay banner with a STOP control.
+            if !hud.replay_status.is_empty() {
+                let replay_btn = egui::Button::new(
+                    RichText::new(format!("  {}  ", hud.replay_status))
+                        .monospace()
+                        .strong()
+                        .color(egui::Color32::from_rgb(12, 16, 22)),
+                )
+                .fill(egui::Color32::from_rgb(72, 215, 245))
+                .corner_radius(4.0);
+                if ui.add(replay_btn).on_hover_text("Deterministic mission replay is running").clicked() {
+                    actions.push(HudAction::StopReplay);
+                }
+                button(ui, "[STOP]", HudAction::StopReplay, &mut actions);
+            }
             ui.label(format!("S:{}", hud.seed));
             button(ui, "Reroll", HudAction::NextSeed, &mut actions);
             ui.label(format!("{} | {:02}:{:02} | SAVED {}/{} | OUT {} | TOT {}", sim.level.world.theme.name(), seconds / 60, seconds % 60, sim.saved, sim.level.quota, out, sim.spawned));
@@ -484,6 +507,12 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
                             .corner_radius(6.0);
                         if ui.add(retry_btn).clicked() {
                             actions.push(HudAction::Retry);
+                        }
+                        // M143: instant deterministic replay of the recorded mission.
+                        let replay_btn = egui::Button::new(RichText::new("  WATCH REPLAY  ").strong().size(13.0))
+                            .corner_radius(6.0);
+                        if ui.add(replay_btn).clicked() {
+                            actions.push(HudAction::WatchReplay);
                         }
                         let map_btn = egui::Button::new(RichText::new("  STAR-CHART  ").size(13.0))
                             .corner_radius(6.0);
@@ -771,6 +800,37 @@ mod tests {
     #[test]
     fn can_redo_defaults_to_false() {
         assert!(!Hud::default().can_redo);
+    }
+
+    #[test]
+    fn replay_banner_and_debrief_watch_button_render_ascii() {
+        assert!(Hud::default().replay_status.is_empty());
+        let sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        let ctx = egui::Context::default();
+
+        // Active replay mode: the top-bar pill + [STOP] must render without panic.
+        let mut hud = Hud { replay_status: "REPLAY [10/100t | 1/3]".to_string(), ..Hud::default() };
+        assert!(hud.replay_status.is_ascii());
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| draw(ui, &sim, &mut hud));
+        });
+        out.textures_delta.clear();
+
+        // Debrief modes: both Won and Lost cards must render the WATCH REPLAY button.
+        for status in [GameStatus::Won, GameStatus::Lost] {
+            let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+            sim.status = status;
+            sim.saved = sim.level.quota;
+            let mut hud = Hud::default();
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| draw(ui, &sim, &mut hud));
+            });
+            out.textures_delta.clear();
+        }
+        // The help overlay stays strictly ASCII with the replay line included.
+        assert!(help_lines().iter().all(|line| line.is_ascii()));
+        assert!(help_lines().iter().any(|line| line.contains("WATCH REPLAY")));
+        assert!(include_str!("hud.rs").is_ascii());
     }
 
     #[test]
