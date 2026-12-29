@@ -6,7 +6,10 @@ use std::cmp::Reverse;
 #[cfg(test)]
 use std::collections::BinaryHeap;
 
-use crate::sim::{Gate, GateKind, Hazard, Level, SkillKind, Trap, ZoneKind, EAST};
+use crate::sim::{
+    ArcFence, BoulderLane, DynamicHazards, Gate, GateKind, Hazard, Level, SentinelBot,
+    SentryTurret, SkillKind, Trap, ZoneKind, EAST,
+};
 #[cfg(test)]
 use crate::sim::CARDINALS;
 use crate::voxel::block::Block;
@@ -840,6 +843,160 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
     }
     debug_assert!(gates.len() <= 8, "M147 relay gate budget exceeded");
 
+    // M148: deterministic biome dynamic hazards stamped on clean unused route
+    // tiles (index >= 6) with a flattened perpendicular detour row, so the
+    // AutoSolver's corridor planner + trap-cost pricing routes around them
+    // with zero casualties. `used` already covers every earlier setpiece; the
+    // detour row additionally refuses sealed strait/bastion/Obsidian flanks so
+    // no setpiece geometry is punched through.
+    let mut dynamics = DynamicHazards::default();
+    let flank_walkable = |tile: TileCoord, world: &World| -> bool {
+        !sealed_flank.contains(&tile)
+            && !matches!(
+                world.surface_block(tile),
+                Block::Obsidian | Block::Bedrock | Block::Water | Block::Lava
+            )
+    };
+    let flatten_flank = |tile: TileCoord, world: &mut World, used: &mut HashSet<TileCoord>| {
+        world.set_height(tile, 7);
+        world.overlay.remove(&tile);
+        world.mark_dirty(tile);
+        used.insert(tile);
+    };
+    // Flatten a perpendicular detour row spanning route[from..=to]; returns
+    // None when any flank is sealed/blocked so the caller can retry the other
+    // side or skip the hazard gracefully.
+    let detour_row = |from: usize, to: usize, side: (i32, i32), world: &mut World, used: &mut HashSet<TileCoord>| -> Option<()> {
+        let mut row = Vec::new();
+        for &rt in &route[from..=to] {
+            let flank = step_tile_with_dir(rt, side.0, side.1).0;
+            if !flank_walkable(flank, world) {
+                return None;
+            }
+            row.push(flank);
+        }
+        for flank in row {
+            flatten_flank(flank, world, used);
+        }
+        Some(())
+    };
+    if planet >= 3 {
+        // Pick an unused straight route tile whose immediate neighbors are free
+        // of physics zones (e.g. IceSlide) so a Blocker can always anchor cleanly
+        // before or after the dynamic hazard.
+        let anchor = (6..route.len().saturating_sub(2)).find(|&i| {
+            !used.contains(&route[i])
+                && !zones.contains_key(&route[i - 1])
+                && !zones.contains_key(&route[i + 1])
+        });
+        match theme {
+            PlanetTheme::FrozenAlpine | PlanetTheme::VolcanicIron => {
+                if let Some(a) = anchor {
+                    let dir = route_dir(&route, a);
+                    let perp = (-dir.1, dir.0);
+                    let neg = (-perp.0, -perp.1);
+                    // Detour row on the side free of sealed setpiece flanks;
+                    // the boulder always rolls down from the opposite side so
+                    // it never overlaps the bypass lane.
+                    let boulder_side = if detour_row(a - 1, a + 1, neg, &mut world, &mut used).is_some() {
+                        Some(perp)
+                    } else if detour_row(a - 1, a + 1, perp, &mut world, &mut used).is_some() {
+                        Some(neg)
+                    } else {
+                        None
+                    };
+                    if let Some(side) = boulder_side {
+                        let near = step_tile_with_dir(route[a], side.0, side.1).0;
+                        let far = step_tile_with_dir(near, side.0, side.1).0;
+                        flatten_flank(near, &mut world, &mut used);
+                        flatten_flank(far, &mut world, &mut used);
+                        dynamics.boulders.push(BoulderLane {
+                            tiles: vec![far, near, route[a]],
+                            period: 16,
+                            offset: rng.range(0, 15) as u32,
+                            disabled: false,
+                        });
+                    }
+                }
+            }
+            PlanetTheme::AetherDesert => {
+                if let Some(a) = anchor {
+                    let dir = route_dir(&route, a);
+                    let perp = (-dir.1, dir.0);
+                    let pos = step_tile_with_dir(route[a], perp.0, perp.1).0;
+                    let across = step_tile_with_dir(route[a], -perp.0, -perp.1).0;
+                    // Detour row on the +perp side (over the turret perch itself).
+                    let detoured = if flank_walkable(pos, &world) {
+                        for &rt in [route[a - 1], route[a + 1]].iter() {
+                            let flank = step_tile_with_dir(rt, perp.0, perp.1).0;
+                            if !flank_walkable(flank, &world) {
+                                break;
+                            }
+                            flatten_flank(flank, &mut world, &mut used);
+                        }
+                        flatten_flank(pos, &mut world, &mut used);
+                        flatten_flank(across, &mut world, &mut used);
+                        true
+                    } else {
+                        false
+                    };
+                    if detoured {
+                        dynamics.turrets.push(SentryTurret {
+                            pos,
+                            fire_dir: (-perp.0, -perp.1),
+                            lane: vec![route[a], across],
+                            period: 18,
+                            offset: rng.range(0, 17) as u32,
+                            destroyed: false,
+                        });
+                    }
+                }
+            }
+            PlanetTheme::Terran | PlanetTheme::Archipelago => {
+                if let Some(a) = find_clean_run(&route, &used, 6, 3) {
+                    let dir = route_dir(&route, a);
+                    let perp = (-dir.1, dir.0);
+                    let neg = (-perp.0, -perp.1);
+                    // Detour row spans the whole patrol plus the re-entry tile.
+                    let detoured = detour_row(a - 1, a + 3, perp, &mut world, &mut used)
+                        .or_else(|| detour_row(a - 1, a + 3, neg, &mut world, &mut used));
+                    if detoured.is_some() {
+                        dynamics.sentinels.push(SentinelBot {
+                            patrol: route[a..a + 3].to_vec(),
+                            index: 0,
+                            forward: true,
+                            step_counter: 0,
+                            alive: true,
+                        });
+                    }
+                }
+            }
+        }
+        // VolcanicIron planet >= 5 and Archipelago add a timed arc fence on a
+        // separate clean anchor further down the route.
+        let fence_theme = (theme == PlanetTheme::VolcanicIron && planet >= 5)
+            || theme == PlanetTheme::Archipelago;
+        if fence_theme {
+            let fence_start = anchor.map_or(6, |a| a + 4);
+            if let Some(b) = find_clean_run(&route, &used, fence_start, 1) {
+                let dir = route_dir(&route, b);
+                let perp = (-dir.1, dir.0);
+                let neg = (-perp.0, -perp.1);
+                if detour_row(b - 1, b + 1, perp, &mut world, &mut used).is_none() {
+                    let _ = detour_row(b - 1, b + 1, neg, &mut world, &mut used);
+                }
+                dynamics.arc_fences.push(ArcFence {
+                    tile: route[b],
+                    dir,
+                    period: 12,
+                    active_ticks: 3,
+                    offset: rng.range(0, 11) as u32,
+                    disabled: false,
+                });
+            }
+        }
+    }
+
     // A short optional dug route provides an underground shortcut/cavern.
     if rng.next() & 1 == 0 {
         let tile = route[length / 3];
@@ -880,6 +1037,7 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
         traps,
         gates,
         zones,
+        dynamics,
         teleporters,
         revealed: HashSet::new(),
         built_tiles: HashSet::new(),
@@ -1156,6 +1314,79 @@ mod tests {
             assert!(
                 plate_idx < emp_idx,
                 "PowerRelay plate must precede EMP barrier on the route"
+            );
+        }
+    }
+
+    #[test]
+    fn m148_planets_3_to_7_spawn_biome_dynamic_hazards_and_stay_solvable() {
+        // Planets 3..=7 cycle all five biomes exactly once. Each must stamp at
+        // least one dynamic hazard on its constructive route and remain
+        // solvable under the terrain verifier.
+        for planet in 3..=7u32 {
+            let level = generate_level(planet, 1);
+            let d = &level.dynamics;
+            let total = d.boulders.len() + d.arc_fences.len() + d.turrets.len() + d.sentinels.len();
+            assert!(total >= 1, "planet {planet} ({:?}) spawned no dynamic hazards", level.world.theme);
+            match level.world.theme {
+                PlanetTheme::FrozenAlpine | PlanetTheme::VolcanicIron => {
+                    assert_eq!(d.boulders.len(), 1, "planet {planet} boulder lanes");
+                    assert!((3..=5).contains(&d.boulders[0].tiles.len()), "lane width");
+                    if level.world.theme == PlanetTheme::VolcanicIron && planet >= 5 {
+                        assert_eq!(d.arc_fences.len(), 1, "planet {planet} arc fences");
+                        assert_eq!(d.arc_fences[0].period, 12);
+                        assert_eq!(d.arc_fences[0].active_ticks, 3);
+                    }
+                }
+                PlanetTheme::AetherDesert => {
+                    assert_eq!(d.turrets.len(), 1, "planet {planet} turrets");
+                    assert_eq!(d.turrets[0].period, 18);
+                    assert!((2..=3).contains(&d.turrets[0].lane.len()), "turret lane width");
+                }
+                PlanetTheme::Terran | PlanetTheme::Archipelago => {
+                    assert_eq!(d.sentinels.len(), 1, "planet {planet} sentinels");
+                    assert_eq!(d.sentinels[0].patrol.len(), 3);
+                    if level.world.theme == PlanetTheme::Archipelago {
+                        assert_eq!(d.arc_fences.len(), 1, "planet {planet} arc fences");
+                    }
+                }
+            }
+            // Every hazard footprint must sit on a clean flat route tile with
+            // dry cardinal detour space so the AutoSolver never dies.
+            let route_tiles: HashSet<TileCoord> = level.route.iter().copied().collect();
+            let anchors: Vec<TileCoord> = d
+                .boulders
+                .iter()
+                .flat_map(|lane| lane.tiles.iter().copied())
+                .chain(d.arc_fences.iter().map(|f| f.tile))
+                .chain(d.turrets.iter().flat_map(|t| t.lane.iter().copied()))
+                .chain(d.turrets.iter().map(|t| t.pos))
+                .chain(d.sentinels.iter().flat_map(|s| s.patrol.iter().copied()))
+                .filter(|t| route_tiles.contains(t))
+                .collect();
+            assert!(!anchors.is_empty(), "planet {planet}: no hazard touches the route");
+            for &anchor in &anchors {
+                assert_eq!(level.world.height(anchor), 7, "planet {planet}: hazard anchor {anchor:?} not flat");
+                assert!(!level.world.is_water(anchor), "planet {planet}: hazard anchor {anchor:?} wet");
+                assert!(
+                    !matches!(
+                        level.world.surface_block(anchor),
+                        Block::Obsidian | Block::Water | Block::Lava
+                    ),
+                    "planet {planet}: hazard anchor {anchor:?} blocked"
+                );
+            }
+            // Sentinel patrols march on flat route tiles only.
+            for sentinel in &d.sentinels {
+                for &tile in &sentinel.patrol {
+                    assert!(route_tiles.contains(&tile), "planet {planet}: patrol tile {tile:?} off route");
+                    assert_eq!(level.world.height(tile), 7);
+                }
+            }
+            assert!(
+                verify_level_solvability(&level),
+                "planet {planet} ({:?}) unsolvable with M148 dynamics",
+                level.world.theme
             );
         }
     }

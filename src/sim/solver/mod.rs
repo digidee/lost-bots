@@ -766,7 +766,7 @@ impl std::fmt::Display for AutoSolver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::{EAST, Gate, GateKind, Hazard, Trap};
+    use crate::sim::{DynamicHazards, EAST, Gate, GateKind, Hazard, Trap};
     use crate::voxel::Face;
     use std::collections::HashMap;
 
@@ -790,6 +790,7 @@ mod tests {
             traps: HashMap::new(),
             gates: Vec::new(),
             zones: HashMap::new(),
+            dynamics: DynamicHazards::default(),
             teleporters: Vec::new(),
             revealed: HashSet::new(),
             built_tiles: HashSet::new(),

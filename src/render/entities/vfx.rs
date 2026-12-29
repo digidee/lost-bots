@@ -1,6 +1,6 @@
 use glam::{Mat3, Mat4, Vec3};
 
-use crate::sim::{Bot, BotState, GameSim, GameStatus, Hazard, SkillKind, TrapState, VoxelEventKind, ZoneKind};
+use crate::sim::{Bot, BotState, GameSim, GameStatus, Hazard, SkillKind, TurretPhase, TrapState, VoxelEventKind, ZoneKind};
 use crate::voxel::{surface_pos_for, sphere_to_tile, PlanetTheme, TileCoord, World};
 use crate::render::models::ModelId;
 use super::bots::{bot_frame, bot_position};
@@ -961,4 +961,215 @@ pub fn physics_zone_vfx(world: &World, sim: &GameSim, frame_alpha: f32) -> Vec<E
         }
     }
     out
+}
+
+/// M148: animated dynamic-hazard VFX. Boulders roll as tumbling glowing
+/// clusters along their lane; arc fences get twin metallic pylons plus a
+/// crackling plasma beam when active; plasma turrets show an armoured
+/// pedestal, a pulsing crimson lock-on laser line and a blazing firing bolt;
+/// rogue sentinels are crimson-tinted bomber models with a pulsing visor.
+pub fn dynamic_hazards_vfx(
+    world: &World,
+    sim: &GameSim,
+    frame_alpha: f32,
+) -> (Vec<EInst>, Vec<(ModelId, EInst)>) {
+    if world.cutaway_mode.is_active() {
+        return (Vec::new(), Vec::new());
+    }
+    let time = crate::render::render_time(sim.tick, frame_alpha);
+    let mut cubes: Vec<EInst> = Vec::new();
+    let mut models: Vec<(ModelId, EInst)> = Vec::new();
+
+    for boulder in &sim.level.dynamics.boulders {
+        if boulder.disabled {
+            continue;
+        }
+        let Some((tile, idx)) = boulder.active_tile(sim.tick) else {
+            continue;
+        };
+        if !sim.level.revealed.contains(&tile) {
+            continue;
+        }
+        let base = frame(world, tile, (1, 0), 0.0, 1.0);
+        let color = match world.theme {
+            PlanetTheme::VolcanicIron => [1.0, 0.36, 0.06],
+            PlanetTheme::FrozenAlpine => [0.55, 0.88, 1.0],
+            _ => [0.72, 0.55, 0.34],
+        };
+        // Tumbling chunky cluster: spin about the lane axis as it rolls.
+        let spin = time * 6.0 + idx as f32 * 1.7;
+        for chunk in 0..5 {
+            let angle = chunk as f32 * 2.399_963 + spin;
+            let radius = 0.10 + (chunk % 2) as f32 * 0.05;
+            let offset = Vec3::new(
+                angle.cos() * radius,
+                0.14 + angle.sin().abs() * 0.10,
+                angle.sin() * radius,
+            );
+            cubes.push(cube(
+                base * Mat4::from_rotation_y(spin)
+                    * Mat4::from_translation(offset)
+                    * Mat4::from_scale(Vec3::splat(0.11 + (chunk % 3) as f32 * 0.02)),
+                color,
+                2.4 + 0.8 * spin.sin(),
+            ));
+        }
+        // Grinding dust ring under the rolling mass.
+        cubes.push(cube(
+            base * Mat4::from_translation(Vec3::new(0.0, 0.02, 0.0))
+                * Mat4::from_scale(Vec3::new(0.42, 0.015, 0.42)),
+            color,
+            1.2 + (time * 9.0).sin().abs(),
+        ));
+    }
+
+    for fence in &sim.level.dynamics.arc_fences {
+        if fence.disabled || !sim.level.revealed.contains(&fence.tile) {
+            continue;
+        }
+        let active = fence.is_active(sim.tick);
+        let beam_base = frame(world, fence.tile, fence.dir, 0.0, 1.0);
+        // Twin metallic pylons on the perpendicular sides of the corridor.
+        let perp = (-fence.dir.1, fence.dir.0);
+        for side in [1.0_f32, -1.0] {
+            let pylon_base = frame(world, fence.tile, perp, 0.0, 1.0);
+            cubes.push(cube(
+                pylon_base * Mat4::from_translation(Vec3::new(side * 0.44, 0.0, 0.0))
+                    * Mat4::from_scale(Vec3::new(0.07, 0.52, 0.07)),
+                [0.42, 0.46, 0.55],
+                if active { 1.6 } else { 0.4 },
+            ));
+            cubes.push(cube(
+                pylon_base * Mat4::from_translation(Vec3::new(side * 0.44, 0.42, 0.0))
+                    * Mat4::from_scale(Vec3::splat(0.09)),
+                [0.20, 0.85, 1.0],
+                if active { 3.2 } else { 0.6 },
+            ));
+        }
+        if active {
+            let flicker = 0.5 + 0.5 * (time * 17.0 + fence.offset as f32).sin();
+            // Crackling cyan-white plasma beam spanning the corridor.
+            for segment in 0..6 {
+                let jitter = (time * 23.0 + segment as f32 * 2.7 + fence.offset as f32).sin();
+                cubes.push(cube(
+                    beam_base * Mat4::from_translation(Vec3::new(
+                        (segment as f32 - 2.5) * 0.16,
+                        0.18 + jitter * 0.05,
+                        jitter * 0.04,
+                    )) * Mat4::from_scale(Vec3::new(0.15, 0.022 + flicker * 0.014, 0.035)),
+                    if segment % 2 == 0 { [0.72, 0.96, 1.0] } else { [0.22, 0.88, 1.0] },
+                    3.0 + flicker * 1.4,
+                ));
+            }
+        }
+    }
+
+    for turret in &sim.level.dynamics.turrets {
+        if turret.destroyed || !sim.level.revealed.contains(&turret.pos) {
+            continue;
+        }
+        let pos_base = frame(world, turret.pos, turret.fire_dir, 0.0, 1.0);
+        // Dark armoured pedestal + rotating plasma head.
+        cubes.push(cube(
+            pos_base * Mat4::from_translation(Vec3::new(0.0, 0.14, 0.0))
+                * Mat4::from_scale(Vec3::new(0.26, 0.24, 0.26)),
+            [0.10, 0.11, 0.15],
+            0.5,
+        ));
+        cubes.push(cube(
+            pos_base * Mat4::from_translation(Vec3::new(0.0, 0.30, 0.0))
+                * Mat4::from_rotation_y(time * 1.5)
+                * Mat4::from_scale(Vec3::new(0.16, 0.10, 0.22)),
+            [0.22, 0.24, 0.30],
+            0.8,
+        ));
+        match turret.phase(sim.tick) {
+            TurretPhase::Locking => {
+                let pulse = 0.5 + 0.5 * (time * 9.0 + turret.offset as f32).sin();
+                // Pulsing crimson lock-on sightline down the whole lane.
+                for (i, lane_tile) in turret.lane.iter().enumerate() {
+                    let seg_base = frame(world, *lane_tile, turret.fire_dir, 0.0, 1.0);
+                    cubes.push(cube(
+                        seg_base * Mat4::from_translation(Vec3::new(0.0, 0.16, 0.0))
+                            * Mat4::from_scale(Vec3::new(0.55, 0.012 + pulse * 0.010, 0.03)),
+                        [1.0, 0.10, 0.16],
+                        2.2 + pulse * 1.8,
+                    ));
+                    cubes.push(cube(
+                        seg_base * Mat4::from_translation(Vec3::new(0.0, 0.16, 0.0))
+                            * Mat4::from_scale(Vec3::splat(0.05 + pulse * 0.03)),
+                        [1.0, 0.22, 0.20],
+                        2.6 + pulse,
+                    ));
+                    let _ = i;
+                }
+            }
+            TurretPhase::Firing(idx) => {
+                let Some(bolt_tile) = turret.lane.get(idx).copied() else {
+                    continue;
+                };
+                let bolt_base = frame(world, bolt_tile, turret.fire_dir, 0.0, 1.0);
+                // Blazing orange-red HDR plasma bolt impact.
+                cubes.push(cube(
+                    bolt_base * Mat4::from_translation(Vec3::new(0.0, 0.12, 0.0))
+                        * Mat4::from_scale(Vec3::new(0.48, 0.10, 0.48)),
+                    [1.0, 0.34, 0.05],
+                    4.4,
+                ));
+                cubes.push(cube(
+                    bolt_base * Mat4::from_translation(Vec3::new(0.0, 0.24, 0.0))
+                        * Mat4::from_scale(Vec3::splat(0.15)),
+                    [1.0, 0.72, 0.18],
+                    5.0,
+                ));
+                for spark in 0..6 {
+                    let angle = spark as f32 * std::f32::consts::FRAC_PI_3 + time * 12.0;
+                    let radius = 0.18 + (time * 7.0 + spark as f32).sin().abs() * 0.14;
+                    cubes.push(cube(
+                        bolt_base * Mat4::from_translation(Vec3::new(
+                            angle.cos() * radius,
+                            0.10 + spark as f32 * 0.05,
+                            angle.sin() * radius,
+                        )) * Mat4::from_scale(Vec3::splat(0.04)),
+                        [1.0, 0.55, 0.10],
+                        3.8,
+                    ));
+                }
+            }
+            TurretPhase::Idle => {}
+        }
+    }
+
+    for sentinel in &sim.level.dynamics.sentinels {
+        if !sentinel.alive {
+            continue;
+        }
+        let Some(tile) = sentinel.current_tile() else {
+            continue;
+        };
+        if !sim.level.revealed.contains(&tile) {
+            continue;
+        }
+        let pos = frame(world, tile, (1, 0), 0.05, 0.85);
+        let pulse = 0.5 + 0.5 * (time * 4.0 + tile.index() as f32 * 0.7).sin();
+        models.push((
+            ModelId::BotBomber,
+            EInst {
+                model: pos,
+                color: [1.0, 0.08, 0.14, 1.0],
+                emissive: [1.0 * pulse, 0.08 * pulse, 0.14 * pulse, 0.0],
+                anim: [2.0, time * 0.25, 0.0, 0.0],
+            },
+        ));
+        // Pulsing crimson visor glow above the chassis.
+        cubes.push(cube(
+            frame(world, tile, (1, 0), 0.34, 1.0)
+                * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.14))
+                * Mat4::from_scale(Vec3::new(0.14, 0.03, 0.05)),
+            [1.0, 0.12, 0.18],
+            1.6 + pulse * 1.2,
+        ));
+    }
+
+    (cubes, models)
 }

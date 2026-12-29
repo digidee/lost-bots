@@ -9,8 +9,11 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use crate::voxel::block::Block;
+pub mod dynamics;
 pub mod replay;
 pub mod solver;
+#[allow(unused_imports)]
+pub use dynamics::{ArcFence, BoulderLane, DynamicHazards, SentinelBot, SentryTurret, TurretPhase};
 pub use replay::{ReplayAction, ReplayEvent, ReplayLog, ReplayPlayer};
 use crate::voxel::{
     step_tile_with_dir, TileCoord, UndergroundCell, World, MAX_H, MAX_UNDERGROUND_DEPTH,
@@ -256,6 +259,8 @@ pub struct Level {
     pub gates: Vec<Gate>,
     /// M147: biome-themed environmental physics zones keyed by tile.
     pub zones: HashMap<TileCoord, ZoneKind>,
+    /// M148: deterministic dynamic hazards (boulders, arc fences, turrets, sentinels).
+    pub dynamics: DynamicHazards,
     pub teleporters: Vec<(TileCoord, TileCoord)>,
     pub revealed: HashSet<TileCoord>,
     pub built_tiles: HashSet<TileCoord>,
@@ -746,6 +751,24 @@ impl GameSim {
             return;
         }
         self.tick = self.tick.saturating_add(1);
+        // M148: advance rogue sentinels and swallow boulders that roll over a
+        // Digger trench or Bomber tunnel at depth 1.
+        for sentinel in &mut self.level.dynamics.sentinels {
+            sentinel.tick(&self.level.world);
+        }
+        for boulder in &mut self.level.dynamics.boulders {
+            if boulder.disabled {
+                continue;
+            }
+            if let Some((tile, _)) = boulder.active_tile(self.tick)
+                && self.level.world.underground_cell(tile, 1) == UndergroundCell::Tunnel
+            {
+                boulder.disabled = true;
+                self.level
+                    .voxel_events
+                    .push(VoxelEvent { tile, kind: VoxelEventKind::Debris, tick: self.tick });
+            }
+        }
         if self.tick == self.next_spawn_tick {
             self.spawn_drop_pod();
         }
@@ -810,6 +833,40 @@ impl GameSim {
                 self.level.traps.remove(&tile);
                 self.level.voxel_events.push(VoxelEvent { tile, kind: event_kind, tick: self.tick });
             }
+            // M148: Basher/Digger/Bomber demolition counterplay against dynamic hazards.
+            let mut countered = false;
+            for fence in &mut self.level.dynamics.arc_fences {
+                if fence.tile == tile && !fence.disabled {
+                    fence.disabled = true;
+                    countered = true;
+                }
+            }
+            for turret in &mut self.level.dynamics.turrets {
+                if !turret.destroyed
+                    && (turret.pos == tile
+                        || CARDINALS.iter().any(|dir| {
+                            step_tile_with_dir(tile, dir.0, dir.1).0 == turret.pos
+                        }))
+                {
+                    turret.destroyed = true;
+                    countered = true;
+                }
+            }
+            for lane in &mut self.level.dynamics.boulders {
+                if !lane.disabled && lane.tiles.contains(&tile) {
+                    lane.disabled = true;
+                    countered = true;
+                }
+            }
+            for sentinel in &mut self.level.dynamics.sentinels {
+                if sentinel.alive && sentinel.current_tile() == Some(tile) {
+                    sentinel.alive = false;
+                    countered = true;
+                }
+            }
+            if countered {
+                self.level.voxel_events.push(VoxelEvent { tile, kind: event_kind, tick: self.tick });
+            }
         }
     }
 
@@ -817,6 +874,30 @@ impl GameSim {
         if self.level.world.is_water(bot.tile)
             || matches!(self.level.world.surface_block(bot.tile), Block::Lava)
         {
+            return BotState::LostToHazard;
+        }
+        // M148: dynamic hazards resolve before static traps.
+        let dynamics = &self.level.dynamics;
+        if dynamics
+            .boulders
+            .iter()
+            .any(|lane| lane.active_tile(self.tick).is_some_and(|(tile, _)| tile == bot.tile))
+        {
+            return BotState::LostToHazard;
+        }
+        if dynamics.arc_fences.iter().any(|fence| {
+            fence.tile == bot.tile
+                && fence.is_active(self.tick)
+                && !self.level.gates.iter().any(|gate| {
+                    gate.kind == GateKind::PowerRelay && gate.open && gate.barrier == fence.tile
+                })
+        }) {
+            return BotState::LostToHazard;
+        }
+        if dynamics.turrets.iter().any(|turret| turret.lethal_tile(self.tick) == Some(bot.tile)) {
+            return BotState::LostToHazard;
+        }
+        if dynamics.sentinels.iter().any(|sentinel| sentinel.current_tile() == Some(bot.tile)) {
             return BotState::LostToHazard;
         }
         let Some(trap) = self.level.traps.get(&bot.tile).copied() else {
@@ -1165,6 +1246,10 @@ pub fn inspect_tile_text(sim: &GameSim, tile: TileCoord) -> String {
             Hazard::Spike | Hazard::Vent => "PERIODIC TRAP: Time pass or reroute".to_string(),
         };
     }
+    // M148: strictly-ASCII dynamic hazard tags.
+    if let Some(tag) = sim.level.dynamics.tooltip(tile) {
+        return tag.to_string();
+    }
     // M146: shared mine shaft labels take priority over surface blocks.
     if sim.level.mine_entrances.contains(&tile) {
         return "MINE ENTRANCE: Shared shaft open".to_string();
@@ -1357,6 +1442,7 @@ mod tests {
             traps: HashMap::new(),
             gates: Vec::new(),
             zones: HashMap::new(),
+            dynamics: DynamicHazards::default(),
             teleporters: Vec::new(),
             revealed: HashSet::new(),
             built_tiles: HashSet::new(),
@@ -1593,6 +1679,215 @@ mod tests {
             let text = inspect_tile_text(&g, tile(26 + i as u32, 20));
             assert!(text.is_ascii(), "zone {kind:?} tooltip not ASCII: {text}");
             assert!(!text.is_empty(), "zone {kind:?} tooltip empty");
+        }
+    }
+
+    #[test]
+    fn m148_boulder_fence_turret_and_sentinel_physics_and_counterplay() {
+        let tile = |u: u32, v: u32| TileCoord::new(Face::PosY, u, v);
+        let t21 = tile(21, 20);
+        let t22 = tile(22, 20);
+        let t23 = tile(23, 20);
+        // Bot timeline on the flat route: arrives t21 at tick 1, t22 at tick 5,
+        // t23 at tick 9 and the ship at tick 13.
+
+        // --- Rolling boulder crushes a bot on its active lane tile.
+        let mut level = flat_level();
+        level.dynamics.boulders.push(BoulderLane {
+            tiles: vec![t21, t22, t23],
+            period: 16,
+            offset: 15,
+            disabled: false,
+        });
+        let mut g = GameSim::new(level);
+        g.tick();
+        assert_eq!(g.bot(0).unwrap().state, BotState::LostToHazard, "boulder idx 1 sits on t21 at tick 1");
+
+        // --- A Digger pit beneath the lane permanently disables the boulder.
+        let mut level = flat_level();
+        level.dynamics.boulders.push(BoulderLane {
+            tiles: vec![tile(20, 20), t21, t22],
+            period: 16,
+            offset: 1,
+            disabled: false,
+        });
+        let mut g = GameSim::new(level);
+        assert!(g.assign_skill(0, SkillKind::Digger));
+        assert!(g.level.dynamics.boulders[0].disabled, "Digger pit swallows the boulder lane");
+        g.tick();
+        assert_eq!(g.bot(0).unwrap().state, BotState::Marching, "disabled boulder cannot crush");
+
+        // --- A pre-existing tunnel swallows the boulder and emits Debris.
+        let mut level = flat_level();
+        level.dynamics.boulders.push(BoulderLane {
+            tiles: vec![t21, t22, t23],
+            period: 16,
+            offset: 0,
+            disabled: false,
+        });
+        level.world.underground.overrides.insert((t21, 1), UndergroundCell::Tunnel);
+        let mut g = GameSim::new(level);
+        g.tick();
+        assert!(g.level.dynamics.boulders[0].disabled, "tunnel swallows the rolling boulder");
+        assert!(g.level.voxel_events.iter().any(|e| e.tile == t21 && e.kind == VoxelEventKind::Debris));
+        assert_eq!(g.bot(0).unwrap().state, BotState::Marching);
+
+        // --- Arc fence kills on arrival while active, spares while inactive.
+        let mut level = flat_level();
+        level.dynamics.arc_fences.push(ArcFence { tile: t22, dir: EAST, period: 12, active_ticks: 3, offset: 7, disabled: false });
+        let mut g = GameSim::new(level);
+        for _ in 0..5 {
+            g.tick();
+        }
+        assert_eq!(g.bot(0).unwrap().state, BotState::LostToHazard, "fence active at tick 5 arrival");
+
+        let mut level = flat_level();
+        level.dynamics.arc_fences.push(ArcFence { tile: t22, dir: EAST, period: 12, active_ticks: 3, offset: 0, disabled: false });
+        let mut g = GameSim::new(level);
+        for _ in 0..5 {
+            g.tick();
+        }
+        assert_eq!(g.bot(0).unwrap().state, BotState::Marching, "fence inactive at tick 5 arrival");
+
+        // --- Basher demolition disables the fence before the bot arrives.
+        let mut level = flat_level();
+        level.dynamics.arc_fences.push(ArcFence { tile: t22, dir: EAST, period: 12, active_ticks: 3, offset: 7, disabled: false });
+        let mut g = GameSim::new(level);
+        assert!(g.assign_skill(0, SkillKind::Basher));
+        assert!(g.level.dynamics.arc_fences[0].disabled);
+        for _ in 0..5 {
+            g.tick();
+        }
+        assert_eq!(g.bot(0).unwrap().state, BotState::Marching);
+
+        // --- An open PowerRelay gate neutralizes the active fence.
+        let mut level = flat_level();
+        level.dynamics.arc_fences.push(ArcFence { tile: t22, dir: EAST, period: 12, active_ticks: 3, offset: 7, disabled: false });
+        level.gates.push(Gate { plate: t21, barrier: t22, kind: GateKind::PowerRelay, open: false });
+        let mut g = GameSim::new(level);
+        for _ in 0..5 {
+            g.tick();
+        }
+        assert!(g.level.gates[0].open);
+        assert_eq!(g.bot(0).unwrap().state, BotState::Marching, "open relay spares the fence tile");
+
+        // --- Turret cycles Idle -> Locking -> Firing and incinerates on Firing.
+        let turret = SentryTurret {
+            pos: tile(21, 21),
+            fire_dir: (0, -1),
+            lane: vec![t21, tile(21, 19)],
+            period: 18,
+            offset: 15,
+            destroyed: false,
+        };
+        assert_eq!(turret.phase(10), TurretPhase::Idle);
+        assert_eq!(turret.phase(0), TurretPhase::Locking);
+        assert_eq!(turret.phase(1), TurretPhase::Firing(0));
+        assert_eq!(turret.lethal_tile(1), Some(t21));
+        assert_eq!(turret.lethal_tile(5), None);
+        let mut level = flat_level();
+        level.dynamics.turrets.push(turret);
+        let mut g = GameSim::new(level);
+        g.tick();
+        assert_eq!(g.bot(0).unwrap().state, BotState::LostToHazard, "plasma bolt incinerates on arrival tick");
+
+        // --- Bomber blast destroys the turret (perch adjacent to the blast).
+        let mut level = flat_level();
+        level.dynamics.turrets.push(SentryTurret {
+            pos: tile(21, 21),
+            fire_dir: (0, -1),
+            lane: vec![t21, tile(21, 19)],
+            period: 18,
+            offset: 15,
+            destroyed: false,
+        });
+        let mut g = GameSim::new(level);
+        g.bots[0].bomb_ticks = Some(1);
+        g.tick();
+        assert!(g.level.dynamics.turrets[0].destroyed, "Bomber blast shatters the turret");
+        assert_eq!(g.level.dynamics.turrets[0].lethal_tile(1), None);
+
+        // --- Sentinel contact kills the marching bot on its tile.
+        let mut level = flat_level();
+        level.dynamics.sentinels.push(SentinelBot {
+            patrol: vec![t21, t22, t23],
+            index: 0,
+            forward: true,
+            step_counter: 0,
+            alive: true,
+        });
+        let mut g = GameSim::new(level);
+        g.tick();
+        assert_eq!(g.bot(0).unwrap().state, BotState::LostToHazard, "rogue sentinel occupies t21 at tick 1");
+
+        // --- Sentinel patrols back-and-forth one tile every 4 ticks.
+        let world = flat_level().world;
+        let mut patrol = SentinelBot { patrol: vec![t21, t22, t23], index: 0, forward: true, step_counter: 0, alive: true };
+        for _ in 0..4 {
+            patrol.tick(&world);
+        }
+        assert_eq!((patrol.index, patrol.forward), (1, true));
+        for _ in 0..4 {
+            patrol.tick(&world);
+        }
+        assert_eq!((patrol.index, patrol.forward), (2, true));
+        for _ in 0..4 {
+            patrol.tick(&world);
+        }
+        assert_eq!((patrol.index, patrol.forward), (1, false), "bounces at the far endpoint");
+        for _ in 0..4 {
+            patrol.tick(&world);
+        }
+        assert_eq!((patrol.index, patrol.forward), (0, false), "reaches the near endpoint");
+        for _ in 0..4 {
+            patrol.tick(&world);
+        }
+        assert_eq!((patrol.index, patrol.forward), (1, true), "bounces off the near endpoint");
+
+        // --- A Digger pit traps and eliminates the sentinel.
+        let mut level = flat_level();
+        level.dynamics.sentinels.push(SentinelBot {
+            patrol: vec![t21, t22, t23],
+            index: 0,
+            forward: true,
+            step_counter: 0,
+            alive: true,
+        });
+        level.world.underground.overrides.insert((t21, 1), UndergroundCell::Tunnel);
+        let mut g = GameSim::new(level);
+        g.tick();
+        assert!(!g.level.dynamics.sentinels[0].alive, "sentinel trapped in the Digger pit");
+        assert_eq!(g.level.dynamics.sentinels[0].current_tile(), None);
+
+        // --- All four dynamic tooltips are strictly ASCII and exact.
+        let mut level = flat_level();
+        level.dynamics.boulders.push(BoulderLane { tiles: vec![t21, t22, t23], period: 16, offset: 1, disabled: false });
+        level.dynamics.arc_fences.push(ArcFence { tile: tile(22, 21), dir: EAST, period: 12, active_ticks: 3, offset: 0, disabled: false });
+        level.dynamics.turrets.push(SentryTurret {
+            pos: tile(22, 17),
+            fire_dir: (0, 1),
+            lane: vec![tile(22, 19), tile(22, 18)],
+            period: 18,
+            offset: 0,
+            destroyed: false,
+        });
+        level.dynamics.sentinels.push(SentinelBot {
+            patrol: vec![tile(20, 22), tile(21, 22), tile(22, 22)],
+            index: 0,
+            forward: true,
+            step_counter: 0,
+            alive: true,
+        });
+        for t in [t21, tile(22, 21), tile(22, 19), tile(21, 22)] {
+            level.revealed.insert(t);
+        }
+        let g = GameSim::new(level);
+        assert_eq!(inspect_tile_text(&g, t21), "ROLLING BOULDER LANE [DIG PIT OR BOMB]");
+        assert_eq!(inspect_tile_text(&g, tile(22, 21)), "ELECTRIC ARC FENCE [TIMED / BASH]");
+        assert_eq!(inspect_tile_text(&g, tile(22, 19)), "PLASMA SENTRY TURRET [TELEGRAPHED LASER]");
+        assert_eq!(inspect_tile_text(&g, tile(21, 22)), "ROGUE SENTINEL PATROL [PIT OR BOMB]");
+        for t in [t21, tile(22, 21), tile(22, 19), tile(21, 22)] {
+            assert!(inspect_tile_text(&g, t).is_ascii(), "dynamic tooltip not ASCII at {t:?}");
         }
     }
 

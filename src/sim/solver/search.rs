@@ -434,7 +434,9 @@ pub fn plan_search(
                 next.state = (tile, redirect.apply(overshoot_dir), depth);
                 next.remaining[0] -= 1;
                 next.owned |= 1 << skill_index(SkillKind::Blocker);
-                let trap_penalty = if level.traps.contains_key(&overshoot) {
+                let trap_penalty = if level.traps.contains_key(&overshoot)
+                    || level.dynamics.is_hazard_tile(overshoot)
+                {
                     weights.blocker_trap_cost
                 } else {
                     0
@@ -573,7 +575,9 @@ pub fn plan_search(
         if action.is_some() {
             next.remaining[skill_index(skill)] -= 1;
         }
-        let trap_penalty = if level.traps.contains_key(&raw_next) {
+        let trap_penalty = if level.traps.contains_key(&raw_next)
+            || level.dynamics.is_hazard_tile(raw_next)
+        {
             weights.trap_cost
         } else {
             0

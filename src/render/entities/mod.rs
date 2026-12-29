@@ -274,6 +274,10 @@ pub fn build_scene(sim: &GameSim, route_preview: &[TileCoord], skill_preview: &[
         }
     }
     out.cubes.extend(dynamic_trap_vfx(world, sim, frame_alpha));
+    // M148: rolling boulders, arc fences, plasma turrets and rogue sentinels.
+    let (hazard_cubes, hazard_models) = dynamic_hazards_vfx(world, sim, frame_alpha);
+    out.cubes.extend(hazard_cubes);
+    out.models.extend(hazard_models);
     for gate in &sim.level.gates {
         let xray = world.cutaway_mode == crate::voxel::CutawayMode::CoreXRay;
         if revealed(gate.plate) {
