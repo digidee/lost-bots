@@ -48,8 +48,18 @@ Controls:
 }
 
 /// Fraction of the current simulation tick elapsed, clamped to [0.0, 1.0].
+/// Once a mission ends (Won/Lost), hold at 1.0 so bots rest smoothly at their
+/// final positions instead of sawtooth-stuttering behind the Debrief modal.
 pub(crate) fn compute_frame_alpha(accumulator: f32) -> f32 {
     accumulator.clamp(0.0, 1.0)
+}
+
+pub(crate) fn effective_frame_alpha(accumulator: f32, status: GameStatus) -> f32 {
+    if status == GameStatus::Running {
+        compute_frame_alpha(accumulator)
+    } else {
+        1.0
+    }
 }
 
 /// Maximum number of pre-assignment snapshots kept for [Z] Undo.
@@ -574,7 +584,7 @@ impl State {
                 let blocker_redirects = self.sim.blocker_redirects().clone();
                 let route_preview = if self.auto_solve && self.hud.show_route { self.solver.route_tiles() } else { Vec::new() };
                 let skill_preview = if self.auto_solve && self.hud.show_route { self.solver.pending_skill_tiles() } else { Vec::new() };
-                let frame_alpha = compute_frame_alpha(self.accumulator);
+                let frame_alpha = effective_frame_alpha(self.accumulator, self.sim.status);
                 let blueprint = self.blueprint_tiles();
                 match self.renderer.capture_png(&mut self.sim, &route_preview, &skill_preview, &blueprint, &self.camera, &blocker_redirects, self.scanner_until, self.selected, frame_alpha, [size.width, size.height], std::path::Path::new(&filename)) {
                     Ok(()) => {
@@ -654,7 +664,7 @@ impl State {
         let size = self.window.inner_size();
         let aspect = size.width as f32 / size.height.max(1) as f32;
         let click = glam::Vec2::new(position.x as f32, position.y as f32);
-        let alpha = compute_frame_alpha(self.accumulator);
+        let alpha = effective_frame_alpha(self.accumulator, self.sim.status);
         self.sim.bots.iter()
             .filter(|bot| matches!(bot.state, crate::sim::BotState::Marching | crate::sim::BotState::Falling))
             .filter_map(|bot| {
@@ -793,10 +803,17 @@ impl State {
         // old planet stays perfectly still under the overlay; camera orbit and
         // pan keep gliding above for smooth 60 FPS rendering.
         if self.pending_load.is_none() {
-            self.accumulator += dt * self.config.speed * TICKS_PER_SECOND as f32;
-            while self.accumulator >= 1.0 {
-                self.accumulator -= 1.0;
-                self.step_one_tick();
+            if self.sim.status == GameStatus::Running {
+                self.accumulator += dt * self.config.speed * TICKS_PER_SECOND as f32;
+                while self.accumulator >= 1.0 && self.sim.status == GameStatus::Running {
+                    self.accumulator -= 1.0;
+                    self.step_one_tick();
+                }
+            }
+            if self.sim.status != GameStatus::Running {
+                // Hold interpolation cleanly at the completed tick so bots
+                // never rubber-band/stagger while the Mission Debrief is open.
+                self.accumulator = 1.0;
             }
             let open_gates = self.sim.level.gates.iter().filter(|gate| gate.open).count();
             if open_gates > self.last_open_gates {
@@ -1032,7 +1049,7 @@ impl ApplicationHandler for State {
                 };
                 let descriptor = egui_wgpu::ScreenDescriptor { size_in_pixels: [size.width, size.height], pixels_per_point: scale };
                 let jobs = self.renderer.egui_ctx.tessellate(raw.shapes, scale);
-                let frame_alpha = compute_frame_alpha(self.accumulator);
+                let frame_alpha = effective_frame_alpha(self.accumulator, self.sim.status);
                 let blocker_redirects = self.sim.blocker_redirects().clone();
                 let route_preview = if self.auto_solve && self.hud.show_route {
                     self.solver.route_tiles()
@@ -1277,6 +1294,14 @@ mod frame_alpha_tests {
         assert_eq!(compute_frame_alpha(-1.0), 0.0);
         assert_eq!(compute_frame_alpha(0.5), 0.5);
         assert_eq!(compute_frame_alpha(4.0), 1.0);
+    }
+
+    #[test]
+    fn frame_alpha_holds_at_one_when_mission_ended() {
+        use super::{effective_frame_alpha, GameStatus};
+        assert_eq!(effective_frame_alpha(0.25, GameStatus::Running), 0.25);
+        assert_eq!(effective_frame_alpha(0.25, GameStatus::Won), 1.0);
+        assert_eq!(effective_frame_alpha(0.0, GameStatus::Lost), 1.0);
     }
 }
 
