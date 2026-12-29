@@ -287,7 +287,7 @@ pub enum GameStatus {
     Lost,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanetBest {
     pub stars: u8,
     pub saved: usize,
@@ -297,6 +297,9 @@ pub struct PlanetBest {
     /// M139: fewest distinct skills used on a winning clear (par medal).
     #[serde(default)]
     pub best_skills: Option<u32>,
+    /// M144: compact strictly-ASCII LB1 replay code for the best recorded win.
+    #[serde(default)]
+    pub best_replay: Option<String>,
 }
 
 /// M139: par skill budget for planet `planet`; scales gently with planet
@@ -324,20 +327,45 @@ impl Progress {
     }
 
     pub fn best(&self, planet: u32) -> PlanetBest {
-        self.planets.get(&planet.to_string()).copied().unwrap_or_default()
+        self.planets.get(&planet.to_string()).cloned().unwrap_or_default()
     }
 
+    #[allow(dead_code)] // Public API surface kept for parity with record_win_with_replay.
     pub fn record_win(&mut self, planet: u32, stars: u8, saved: usize, zero_casualty: bool, skills_used: u32) {
-        self.record_win_to(planet, stars, saved, zero_casualty, skills_used, std::path::Path::new(PROGRESS_PATH));
+        self.record_win_with_replay(planet, stars, saved, zero_casualty, skills_used, None);
     }
 
+    #[allow(dead_code)] // Test-only delegate; production goes through record_win_with_replay.
     fn record_win_to(&mut self, planet: u32, stars: u8, saved: usize, zero_casualty: bool, skills_used: u32, path: &std::path::Path) {
+        self.record_win_with_replay_to(planet, stars, saved, zero_casualty, skills_used, None, path);
+    }
+
+    /// M144: like `record_win` but also persists the winning run's compact
+    /// strictly-ASCII LB1 replay code for the best recorded clear.
+    pub fn record_win_with_replay(&mut self, planet: u32, stars: u8, saved: usize, zero_casualty: bool, skills_used: u32, replay_code: Option<String>) {
+        self.record_win_with_replay_to(planet, stars, saved, zero_casualty, skills_used, replay_code, std::path::Path::new(PROGRESS_PATH));
+    }
+
+    #[allow(clippy::too_many_arguments)] // Spec'd signature for the M144 replay-persistence merge.
+    fn record_win_with_replay_to(&mut self, planet: u32, stars: u8, saved: usize, zero_casualty: bool, skills_used: u32, replay_code: Option<String>, path: &std::path::Path) {
         let best = self.planets.entry(planet.to_string()).or_default();
+        let prev_stars = best.stars;
+        let prev_best_skills = best.best_skills;
         best.stars = best.stars.max(stars.min(3));
         best.saved = best.saved.max(saved);
         // M139 medals: zero-loss latches permanently; best skills keeps the minimum.
         best.zero_casualty = best.zero_casualty || zero_casualty;
         best.best_skills = Some(best.best_skills.map_or(skills_used, |best| best.min(skills_used)));
+        // M144 replay replacement rule: keep the first code, then upgrade only
+        // on strictly more stars, or equal stars with fewer skills used.
+        if let Some(code) = replay_code {
+            let upgrade = best.best_replay.is_none()
+                || stars > prev_stars
+                || (stars == prev_stars && skills_used < prev_best_skills.unwrap_or(u32::MAX));
+            if upgrade {
+                best.best_replay = Some(code);
+            }
+        }
         self.save_to(path);
     }
 
@@ -1796,6 +1824,41 @@ mod tests {
         let loaded = Progress::load_from(path);
         assert_eq!(loaded.best(2).best_skills, Some(3));
         assert!(loaded.best(2).zero_casualty);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn progress_persists_best_replay_and_loads_legacy_json() {
+        let path = std::path::Path::new("target/m144-progress-replay-test.json");
+        let _ = std::fs::remove_file(path);
+        // Legacy JSON without best_replay deserializes cleanly.
+        let legacy = br#"{"planets":{"5":{"stars":2,"saved":7}}}"#;
+        let legacy_progress: Progress = serde_json::from_slice(legacy).unwrap();
+        assert_eq!(legacy_progress.best(5).best_replay, None);
+
+        let mut progress = Progress::default();
+        // First win latches its replay code and persists it to disk.
+        progress.record_win_with_replay_to(5, 2, 7, false, 4, Some("LB1:P5:S1:T100:1:0:BLK".to_string()), path);
+        assert_eq!(progress.best(5).best_replay.as_deref(), Some("LB1:P5:S1:T100:1:0:BLK"));
+        let loaded = Progress::load_from(path);
+        assert_eq!(loaded.best(5).best_replay.as_deref(), Some("LB1:P5:S1:T100:1:0:BLK"));
+
+        // A worse clear (same stars, more skills) retains the better replay.
+        progress.record_win_with_replay_to(5, 2, 7, false, 9, Some("LB1:P5:S1:T200:1:0:BSH".to_string()), path);
+        assert_eq!(progress.best(5).best_replay.as_deref(), Some("LB1:P5:S1:T100:1:0:BLK"));
+
+        // Equal stars with fewer skills used upgrades the replay.
+        progress.record_win_with_replay_to(5, 2, 7, false, 3, Some("LB1:P5:S1:T150:1:0:DIG".to_string()), path);
+        assert_eq!(progress.best(5).best_replay.as_deref(), Some("LB1:P5:S1:T150:1:0:DIG"));
+
+        // Strictly more stars upgrades regardless of skills used.
+        progress.record_win_with_replay_to(5, 3, 9, true, 6, Some("LB1:P5:S1:T300:1:0:BMB".to_string()), path);
+        assert_eq!(progress.best(5).best_replay.as_deref(), Some("LB1:P5:S1:T300:1:0:BMB"));
+
+        // Disk round-trip keeps the final best replay code.
+        let final_loaded = Progress::load_from(path);
+        assert_eq!(final_loaded.best(5).best_replay.as_deref(), Some("LB1:P5:S1:T300:1:0:BMB"));
+        assert_eq!(final_loaded.best(5).stars, 3);
         let _ = std::fs::remove_file(path);
     }
 

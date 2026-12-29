@@ -50,6 +50,8 @@ pub struct StarChartEntry {
     pub zero_casualty: bool,
     pub best_skills: Option<u32>,
     pub par_skills: u32,
+    /// M144: true when the planet has a persisted best-replay code.
+    pub has_replay: bool,
 }
 
 pub struct Hud {
@@ -88,11 +90,16 @@ pub struct Hud {
     /// M143: strictly-ASCII replay status banner (e.g. `REPLAY [12/100t | 3/7]`);
     /// empty when no replay is active.
     pub replay_status: String,
+    /// M144: strictly-ASCII LB1 replay code shown on the Mission Debrief card;
+    /// empty while the mission is still running.
+    pub debrief_replay_code: String,
+    /// M144: true once [COPY CODE] has been clicked for the current debrief.
+    pub replay_copied: bool,
 }
 
 impl Default for Hud {
     fn default() -> Self {
-        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, hidden: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, show_help: false, auto_status: String::new(), difficulty: "EASY", fps: 0.0, fps_cap: 60, hover_text: String::new(), can_undo: false, can_redo: false, show_star_chart: false, star_chart: Vec::new(), loading_text: String::new(), loading_elapsed: 0.0, replay_status: String::new() }
+        Self { selected_skill: SkillKind::Blocker, redirect: Redirect::Left, scanner_text: String::new(), selected_id: 0, speed: 1.0, cutaway: "OFF", muted: false, hidden: false, sun_mode: SunMode::Day, ray_tracing: true, planet: 1, seed: 1, best_stars: 0, auto_solve: true, show_route: true, show_help: false, auto_status: String::new(), difficulty: "EASY", fps: 0.0, fps_cap: 60, hover_text: String::new(), can_undo: false, can_redo: false, show_star_chart: false, star_chart: Vec::new(), loading_text: String::new(), loading_elapsed: 0.0, replay_status: String::new(), debrief_replay_code: String::new(), replay_copied: false }
     }
 }
 
@@ -129,6 +136,16 @@ fn star_rating_text(stars: u8) -> &'static str {
         2 => "**",
         1 => "*",
         _ => "---",
+    }
+}
+
+/// M144: compact strictly-ASCII display label for a debrief replay code:
+/// the full code when <= 32 chars, otherwise the first 28 chars + `...`.
+fn debrief_replay_label(code: &str) -> String {
+    if code.len() <= 32 {
+        code.to_string()
+    } else {
+        format!("{}...", &code[..28])
     }
 }
 
@@ -491,6 +508,18 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
                             ui.label(RichText::new(reason).color(egui::Color32::from_rgb(255, 165, 140)));
                         }
                     }
+                    // M144: compact strictly-ASCII replay code row with one-click copy.
+                    if !hud.debrief_replay_code.is_empty() {
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("REPLAY CODE {}", debrief_replay_label(&hud.debrief_replay_code))).monospace().size(11.0).color(egui::Color32::from_rgb(130, 235, 245)));
+                            let copy_label = if hud.replay_copied { "[COPIED!]" } else { "[COPY CODE]" };
+                            if ui.button(copy_label).clicked() {
+                                ui.ctx().copy_text(hud.debrief_replay_code.clone());
+                                hud.replay_copied = true;
+                            }
+                        });
+                    }
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         if won {
@@ -604,6 +633,10 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
                         if entry.best_skills.is_some_and(|skills| skills <= entry.par_skills) {
                             ui.label(RichText::new(" PAR").color(egui::Color32::YELLOW));
                         }
+                        // M144: cyan [REP] badge for planets with a saved best replay.
+                        if entry.has_replay {
+                            ui.label(RichText::new(" [REP]").monospace().color(egui::Color32::from_rgb(72, 215, 245)));
+                        }
                         if ui.button(format!("Launch #{}", entry.planet)).clicked() {
                             actions.push(HudAction::SelectPlanet(entry.planet));
                         }
@@ -690,6 +723,7 @@ mod tests {
             zero_casualty: planet % 2 == 0,
             best_skills: Some(2 + planet % 5),
             par_skills: crate::sim::planet_par_skills(planet),
+            has_replay: planet % 3 == 0,
         }).collect();
         assert_eq!(star_chart.len(), 12);
         assert!(star_chart.iter().all(|entry| entry.theme_name.is_ascii() && entry.difficulty.is_ascii()));
@@ -800,6 +834,58 @@ mod tests {
     #[test]
     fn can_redo_defaults_to_false() {
         assert!(!Hud::default().can_redo);
+    }
+
+    #[test]
+    fn m144_debrief_replay_code_and_star_chart_rep_badge_render_ascii() {
+        // Truncation helper: full code at <= 32 chars, first 28 + `...` beyond.
+        let short = "LB1:P1:S1:T99:0:0:BLK";
+        assert_eq!(debrief_replay_label(short), short);
+        let long = format!("{short}0123456789012345678901234567890");
+        assert!(long.len() > 32);
+        let label = debrief_replay_label(&long);
+        assert_eq!(label.len(), 31);
+        assert!(label.starts_with(&long[..28]) && label.ends_with("..."));
+        assert!(label.is_ascii());
+
+        let mut sim = GameSim::new(crate::voxel::r#gen::generate_level(1, 1));
+        sim.status = GameStatus::Won;
+        sim.saved = sim.level.quota;
+        let star_chart: Vec<StarChartEntry> = (1..=12).map(|planet| StarChartEntry {
+            planet,
+            theme_name: crate::voxel::PlanetTheme::ALL[(planet - 1) as usize % crate::voxel::PlanetTheme::ALL.len()].name(),
+            difficulty: crate::sim::Level::difficulty(planet),
+            stars: 2,
+            zero_casualty: false,
+            best_skills: None,
+            par_skills: crate::sim::planet_par_skills(planet),
+            has_replay: planet % 3 == 0,
+        }).collect();
+        assert!(star_chart.iter().any(|entry| entry.has_replay));
+
+        let ctx = egui::Context::default();
+        // Both copy states must render the debrief row + star chart badges.
+        for replay_copied in [false, true] {
+            let mut hud = Hud {
+                show_star_chart: true,
+                star_chart: star_chart.clone(),
+                debrief_replay_code: short.to_string(),
+                replay_copied,
+                ..Hud::default()
+            };
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| draw(ui, &sim, &mut hud));
+            });
+            out.textures_delta.clear();
+        }
+        // Empty code keeps the debrief row hidden.
+        let mut hud = Hud { show_star_chart: true, star_chart, ..Hud::default() };
+        assert!(hud.debrief_replay_code.is_empty());
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| draw(ui, &sim, &mut hud));
+        });
+        out.textures_delta.clear();
+        assert!(include_str!("hud.rs").is_ascii());
     }
 
     #[test]

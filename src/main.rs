@@ -25,6 +25,7 @@ fn cli_help_text() -> &'static str {
 
 Options:
   --bench [PLANETS] [SEEDS]  Run the headless optimal-AI benchmark
+  --replay <CODE>            Verify a compact LB1 ASCII replay headlessly
   --planet <N>               Select planet
   --seed <N>                 Select seed
   --speed <0.1|1|10>         Set simulation speed
@@ -219,6 +220,9 @@ impl State {
         // M143: a fresh warp ends any active replay.
         self.replay_player = None;
         self.hud.replay_status.clear();
+        // M144: a fresh warp also clears the debrief replay code row.
+        self.hud.debrief_replay_code.clear();
+        self.hud.replay_copied = false;
         self.hud.seed = seed;
         self.hud.loading_text.clear();
         self.hud.loading_elapsed = 0.0;
@@ -773,10 +777,32 @@ impl State {
                 if self.sim.status == GameStatus::Won {
                     // M139 medals: 0-loss clear and fewest distinct skills used.
                     let lost = self.sim.bots.iter().filter(|b| matches!(b.state, crate::sim::BotState::Splatted | crate::sim::BotState::LostToHazard)).count();
-                    self.progress.record_win(self.config.planet, self.sim.victory_stars(), self.sim.saved, lost == 0, self.sim.skills_used());
+                    // M144: persist the winning run's compact LB1 replay code.
+                    let replay_code = sim::ReplayLog {
+                        planet: self.config.planet,
+                        seed: self.config.seed,
+                        end_tick: self.sim.tick,
+                        events: self.sim.replay_events.clone(),
+                    }.encode_ascii();
+                    self.progress.record_win_with_replay(self.config.planet, self.sim.victory_stars(), self.sim.saved, lost == 0, self.sim.skills_used(), Some(replay_code));
                 }
                 self.sound(if self.sim.status == GameStatus::Won { Sfx::Win } else { Sfx::Loss });
                 self.status_sounded = true;
+            }
+            // M144: keep the debrief replay code in sync with the finished run;
+            // a fresh mission clears it along with the copied flag.
+            if self.sim.status != GameStatus::Running {
+                if self.hud.debrief_replay_code.is_empty() {
+                    self.hud.debrief_replay_code = sim::ReplayLog {
+                        planet: self.config.planet,
+                        seed: self.config.seed,
+                        end_tick: self.sim.tick,
+                        events: self.sim.replay_events.clone(),
+                    }.encode_ascii();
+                }
+            } else {
+                self.hud.debrief_replay_code.clear();
+                self.hud.replay_copied = false;
             }
         }
         self.window.request_redraw();
@@ -897,7 +923,7 @@ impl ApplicationHandler for State {
                     // Theme mirrors voxel::gen::generate_level's planet->biome mapping.
                     self.hud.star_chart = (1..=12).map(|planet| {
                         let best = self.progress.best(planet);
-                        StarChartEntry { planet, theme_name: voxel::PlanetTheme::ALL[(planet - 1) as usize % voxel::PlanetTheme::ALL.len()].name(), difficulty: sim::Level::difficulty(planet), stars: best.stars, zero_casualty: best.zero_casualty, best_skills: best.best_skills, par_skills: planet_par_skills(planet) }
+                        StarChartEntry { planet, theme_name: voxel::PlanetTheme::ALL[(planet - 1) as usize % voxel::PlanetTheme::ALL.len()].name(), difficulty: sim::Level::difficulty(planet), stars: best.stars, zero_casualty: best.zero_casualty, best_skills: best.best_skills, par_skills: planet_par_skills(planet), has_replay: best.best_replay.is_some() }
                     }).collect();
                     self.hud.fps_cap = self.fps_cap;
                     // M143: live strictly-ASCII replay status banner sync.
@@ -990,6 +1016,35 @@ fn format_bench_timing(runs: u64, elapsed_s: f64) -> String {
     format!("TIMING elapsed_s={elapsed_s:.2} planets_per_s={planets_per_s:.2}")
 }
 
+/// M144: headless verification of an `LB1:...` replay code. Decodes the code,
+/// replays it on a fresh deterministic sim of the same planet/seed, and returns
+/// a strictly-ASCII summary line; `Ok` means the replay won, `Err` means an
+/// invalid code or a non-winning run.
+fn verify_replay_cli(code: &str) -> Result<String, String> {
+    let log = sim::ReplayLog::decode_ascii(code)?;
+    let sim = sim::replay::run_replay_on_level(generate_level(log.planet, log.seed), &log);
+    let status_str = match sim.status {
+        GameStatus::Won => "WON",
+        GameStatus::Lost => "LOST",
+        GameStatus::Running => "RUNNING",
+    };
+    let line = format!(
+        "REPLAY {status_str} | PLANET #{} SEED {} | SAVED {}/{} | SKILLS {} | TICKS {} | STARS {}",
+        log.planet,
+        log.seed,
+        sim.saved,
+        sim.level.quota,
+        sim.skills_used(),
+        sim.tick,
+        sim.victory_stars()
+    );
+    if sim.status == GameStatus::Won {
+        Ok(line)
+    } else {
+        Err(line)
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
@@ -1006,6 +1061,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", format_bench_timing(report.runs, elapsed_s));
         std::process::exit(if report.wins == report.runs { 0 } else { 1 });
     }
+    // M144: headless replay verification exits before winit ever starts.
+    if let Some(index) = args.iter().position(|arg| arg == "--replay") {
+        let Some(code) = args.get(index + 1) else {
+            eprintln!("Usage: lost-bots --replay <LB1_CODE>");
+            std::process::exit(2);
+        };
+        match verify_replay_cli(code) {
+            Ok(line) => {
+                println!("{line}");
+                return Ok(());
+            }
+            Err(message) => {
+                eprintln!("{message}");
+                std::process::exit(1);
+            }
+        }
+    }
     let config = Config::parse();
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -1015,7 +1087,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod cli_tests {
-    use super::{cli_help_text, format_bench_timing};
+    use super::{cli_help_text, format_bench_timing, verify_replay_cli, sim, GameSim, GameStatus, generate_level};
 
     #[test]
     fn help_is_nonempty_ascii_and_documents_core_options() {
@@ -1023,7 +1095,32 @@ mod cli_tests {
         assert!(!help.is_empty());
         assert!(help.is_ascii());
         assert!(help.contains("--bench"));
+        assert!(help.contains("--replay"));
         assert!(help.contains("LOST_BOTS_SUPERSAMPLE"));
+    }
+
+    #[test]
+    fn verify_replay_cli_accepts_valid_winning_code_and_rejects_invalid() {
+        let level = generate_level(1, 1);
+        let mut sim = GameSim::new(level.clone());
+        let mut solver = sim::solver::AutoSolver::new(&sim.level);
+        while sim.status == GameStatus::Running && sim.tick < level.time_limit_ticks {
+            solver.step(&mut sim);
+            sim.tick();
+        }
+        assert_eq!(sim.status, GameStatus::Won);
+        let code = sim::ReplayLog {
+            planet: 1,
+            seed: 1,
+            end_tick: sim.tick,
+            events: sim.replay_events.clone(),
+        }.encode_ascii();
+        assert!(code.is_ascii());
+        let summary = verify_replay_cli(&code).unwrap();
+        assert!(summary.contains("REPLAY WON"));
+        assert!(summary.contains("PLANET #1"));
+        assert!(summary.is_ascii());
+        assert!(verify_replay_cli("BAD_CODE").is_err());
     }
 
     #[test]
