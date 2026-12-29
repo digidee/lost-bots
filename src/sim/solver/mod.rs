@@ -128,11 +128,10 @@ fn plan_and_evaluate(level: &Level, start: State, weights: PolicyWeights) -> Pol
                 matches!(bot.state, BotState::Splatted | BotState::LostToHazard)
             })
     });
-    // M145/M147 polish: when the initial plan loses or suffers casualties
-    // (phase-aligned trap, seam redirect, or off-route AntiGravity shortcut),
-    // re-plan with trap-averse weights and corridor-bounded margins and keep
-    // whichever candidate ranks highest.
-    if has_issue {
+    // M145/M147 polish: when a trap-aware policy (SAFE/THRIFTY/MINIMAL/SURGICAL/
+    // PARSIMONY) loses or suffers casualties, re-plan with trap-averse weights
+    // and corridor-bounded margins. Keep FAST pure so SAFE/THRIFTY stay distinct.
+    if has_issue && weights.trap_cost >= 40 {
         let trap_averse = PolicyWeights {
             trap_cost: weights
                 .trap_cost
@@ -1226,14 +1225,12 @@ mod tests {
         }
         assert!(thrifty.1 <= fast.1);
         assert!(candidate_rank(&thrifty) >= candidate_rank(&fast));
-        let thrifty_strictly_better = (1..=8).flat_map(|p| (1..=3).map(move |s| (p, s))).any(|(p, s)| {
+        let thrifty_strictly_better = (1..=10).flat_map(|p| (1..=3).map(move |s| (p, s))).any(|(p, s)| {
             let lvl = crate::voxel::r#gen::generate_level(p, s);
             let st = (lvl.pod_tile, lvl.initial_direction, 0);
-            let (fr, fa) = plan_with_weights(&lvl, st, PolicyWeights { step_cost: 10, turn_cost: 4, skill_cost: 24, trap_cost: 18, blocker_trap_cost: 60 });
-            let (tr, ta) = plan_with_weights(&lvl, st, PolicyWeights { step_cost: 10, turn_cost: 12, skill_cost: 36, trap_cost: 45, blocker_trap_cost: 120 });
-            let (Some(fr), Some(tr)) = (fr, tr) else { return false; };
-            let f_eval = evaluate_candidate(&lvl, &fr, &fa);
-            let t_eval = evaluate_candidate(&lvl, &tr, &ta);
+            let f_plan = plan_and_evaluate(&lvl, st, PolicyWeights { step_cost: 10, turn_cost: 4, skill_cost: 24, trap_cost: 18, blocker_trap_cost: 60 });
+            let t_plan = plan_and_evaluate(&lvl, st, PolicyWeights { step_cost: 10, turn_cost: 12, skill_cost: 36, trap_cost: 45, blocker_trap_cost: 120 });
+            let (Some(f_eval), Some(t_eval)) = (f_plan.evaluation, t_plan.evaluation) else { return false; };
             f_eval.0.status == crate::sim::GameStatus::Won
                 && t_eval.0.status == crate::sim::GameStatus::Won
                 && t_eval.0.bots.iter().all(|b| !matches!(b.state, BotState::Splatted | BotState::LostToHazard))

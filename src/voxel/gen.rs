@@ -852,7 +852,8 @@ pub fn generate_level(planet: u32, seed: u64) -> Level {
     // no setpiece geometry is punched through.
     let mut dynamics = DynamicHazards::default();
     let flank_walkable = |tile: TileCoord, world: &World| -> bool {
-        !sealed_flank.contains(&tile)
+        !route_set.contains(&tile)
+            && !sealed_flank.contains(&tile)
             && !matches!(
                 world.surface_block(tile),
                 Block::Obsidian | Block::Bedrock | Block::Water | Block::Lava

@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 use audio::{Audio, Sfx};
 use render::camera::OrbitCamera;
 use render::hud::{Hud, HudAction, StarChartEntry};
-use sim::{GameSim, GameStatus, Hazard, Redirect, SkillKind, TrapState, VoxelEventKind, planet_par_skills, TICKS_PER_SECOND};
+use sim::{
+    GameSim, GameStatus, Hazard, LightningPhase, MeteorPhase, Redirect, SkillKind, TrapState,
+    TurretPhase, VoxelEventKind, planet_par_skills, TICKS_PER_SECOND,
+};
 use voxel::r#gen::generate_level;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -117,6 +120,68 @@ fn trap_activation_sound(hazard: Hazard) -> Option<Sfx> {
     }
 }
 
+/// M150: picks the single signature SFX for the current tick's revealed
+/// dynamic hazard edge, in deterministic priority order: plasma turret
+/// firing, lightning strike entry, meteor/satellite impact, arc fence
+/// activation. Returns `None` when no revealed hazard edges this tick.
+fn dynamic_hazard_sfx(sim: &GameSim) -> Option<Sfx> {
+    let tick = sim.tick;
+    let level = &sim.level;
+    // Plasma turret entering its first Firing lane tile this tick.
+    for turret in &level.dynamics.turrets {
+        if turret.destroyed {
+            continue;
+        }
+        let revealed = level.revealed.contains(&turret.pos)
+            || turret.lane.iter().any(|tile| level.revealed.contains(tile));
+        if revealed && matches!(turret.phase(tick), TurretPhase::Firing(0)) {
+            return Some(Sfx::LaserFire);
+        }
+    }
+    // Lightning node entering its first Strike tick (edge-triggered).
+    for node in &level.dynamics.lightning {
+        if !level.revealed.contains(&node.tile) {
+            continue;
+        }
+        let striking = matches!(node.phase(tick), LightningPhase::Strike);
+        let was_striking = matches!(node.phase(tick.saturating_sub(1)), LightningPhase::Strike);
+        if striking && !was_striking {
+            return Some(Sfx::LightningCrack);
+        }
+    }
+    // Telegraphed meteor impact tick.
+    for meteor in &level.dynamics.meteors {
+        if level.revealed.contains(&meteor.tile) && matches!(meteor.phase(tick), MeteorPhase::Impact) {
+            return Some(Sfx::MeteorImpact);
+        }
+    }
+    // Scripted satellite reentry impact tick.
+    for sat in &level.dynamics.satellites {
+        if level.revealed.contains(&sat.target) && tick == sat.impact_tick {
+            return Some(Sfx::MeteorImpact);
+        }
+    }
+    // Arc fence entering its first active tick of the cycle.
+    for fence in &level.dynamics.arc_fences {
+        if fence.disabled || fence.period == 0 || fence.active_ticks == 0 {
+            continue;
+        }
+        if level.revealed.contains(&fence.tile) && (tick + fence.offset).is_multiple_of(fence.period) {
+            return Some(Sfx::ArcBuzz);
+        }
+    }
+    // Jump pad landing edge: a bot just arrived on a revealed pad tile.
+    for pad in &level.dynamics.jump_pads {
+        if !level.revealed.contains(&pad.tile) {
+            continue;
+        }
+        if sim.bots.iter().any(|bot| bot.tile == pad.tile && bot.prev_tile != pad.tile) {
+            return Some(Sfx::JumpBounce);
+        }
+    }
+    None
+}
+
 struct State {
     window: Window,
     gpu: gpu::Gpu<'static>,
@@ -159,6 +224,9 @@ struct State {
     last_teleports: usize,
     /// M138: last simulation tick whose voxel events were sounded.
     last_voxel_sfx_tick: u32,
+    /// M150: last simulation tick whose dynamic hazard SFX edge fired, so at
+    /// most one cue sounds per tick and Undo/Redo never misfire stale cues.
+    last_dynamic_sfx_tick: u32,
     /// M138: per-tile trap state at the previous frame, for activation transitions.
     prev_trap_states: std::collections::HashMap<voxel::TileCoord, TrapState>,
     fps_cap: u32,
@@ -197,7 +265,7 @@ impl State {
             redirects: Default::default(), selected: 0, scanner_until: 0, accumulator: 0.0, previous: Instant::now(), egui_input: Default::default(),
             last_cursor_pos: egui::Pos2::ZERO, drag: None, lmb_press: None, lmb_dragged: false, keys: Default::default(), status_sounded: false, last_saved: 0, last_spawned: 1, last_dead: 0,
             last_open_gates, last_traps, last_bombs, last_teleports, fps_cap: 60, next_frame: Instant::now(),
-            last_voxel_sfx_tick: 0, prev_trap_states: Default::default(), pending_load: None }
+            last_voxel_sfx_tick: 0, last_dynamic_sfx_tick: 0, prev_trap_states: Default::default(), pending_load: None }
     }
 
     fn reset(&mut self, next: bool) {
@@ -237,6 +305,7 @@ impl State {
         self.last_spawned = 1;
         self.last_dead = 0;
         self.last_voxel_sfx_tick = 0;
+        self.last_dynamic_sfx_tick = 0;
         self.prev_trap_states.clear();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -628,6 +697,9 @@ impl State {
         self.last_bombs = self.sim.bots.iter().filter(|bot| bot.bomb_ticks.is_some()).count();
         self.last_teleports = self.sim.teleports_used;
         self.last_voxel_sfx_tick = self.sim.tick.saturating_add(1);
+        // M150: pin the dynamic SFX edge to the restored tick so Undo/Redo and
+        // replay resets never re-fire a stale hazard cue on the same tick.
+        self.last_dynamic_sfx_tick = self.sim.tick;
         self.prev_trap_states.clear();
         for (&tile, trap) in &self.sim.level.traps {
             if self.sim.level.revealed.contains(&tile) {
@@ -769,6 +841,14 @@ impl State {
                 }
             }
             self.prev_trap_states.retain(|tile, _| self.sim.level.traps.contains_key(tile));
+            // M150: edge-triggered dynamic hazard SFX on revealed tiles, gated
+            // to at most one cue per simulation tick.
+            if self.sim.tick != self.last_dynamic_sfx_tick
+                && let Some(sound) = dynamic_hazard_sfx(&self.sim)
+            {
+                self.sound(sound);
+                self.last_dynamic_sfx_tick = self.sim.tick;
+            }
             if self.sim.spawned > self.last_spawned { self.sound(Sfx::Deploy); self.last_spawned = self.sim.spawned; }
             if self.sim.saved > self.last_saved { self.sound(Sfx::Rescue); self.last_saved = self.sim.saved; }
             let dead = self.sim.bots.iter().filter(|b| !b.alive()).count();

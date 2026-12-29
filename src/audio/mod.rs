@@ -34,6 +34,16 @@ pub enum Sfx {
     TeslaZap,
     CrusherSlam,
     GeyserWhoosh,
+    /// M150: sharp downward plasma frequency-sweep pew for turret fire.
+    LaserFire,
+    /// M150: crisp high-voltage snap over a low thunder roll for lightning.
+    LightningCrack,
+    /// M150: deep sub-bass boom with a filtered debris tail for impacts.
+    MeteorImpact,
+    /// M150: bright upward harmonic chirp for magnetic jump pads.
+    JumpBounce,
+    /// M150: short electric hum pulse for arc fence activation.
+    ArcBuzz,
 }
 
 struct Voice {
@@ -390,6 +400,124 @@ fn geyser_whoosh() -> Vec<f32> {
         .collect()
 }
 
+/// M150: punchier attack envelope for snappy plasma voices; still exactly
+/// zero at both ends so the shared fade-clean test holds.
+fn fast_envelope(t: f32) -> f32 {
+    if t <= 0.0 || t >= 1.0 {
+        return 0.0;
+    }
+    let attack = (t / 0.012).min(1.0);
+    let release = ((1.0 - t) / 0.30).min(1.0);
+    attack * attack * (3.0 - 2.0 * attack) * release * release * (3.0 - 2.0 * release)
+}
+
+/// M150: sharp downward plasma frequency sweep with an FM shimmer tail.
+fn laser_fire() -> Vec<f32> {
+    let count = (0.20 * SAMPLE_RATE).round() as usize;
+    let mut phase = 0.0;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            // Quadratic ease keeps the high pew bright, then dives fast.
+            let frequency = 190.0 + 1_580.0 * (1.0 - t).powi(2);
+            phase += frequency * TAU / SAMPLE_RATE;
+            let fm = (phase * 2.52).sin() * 0.85;
+            let carrier = (phase + fm).sin();
+            let sub = (phase * 0.5).sin() * 0.30;
+            ((carrier + sub) * 0.30 * fast_envelope(t)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+/// M150: crisp high-voltage noise snap plus metallic crackle over a low
+/// rolling thunder bed with a smooth sine-squared window.
+fn lightning_crack() -> Vec<f32> {
+    let count = (0.80 * SAMPLE_RATE).round() as usize;
+    let mut snap_phase = 0.0;
+    let mut thunder_phase = 0.0;
+    let mut noise_state = 0x3d8f_a461_u32;
+    let mut thunder_lp = 0.0;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            snap_phase += 2_850.0 * TAU / SAMPLE_RATE;
+            thunder_phase += (54.0 - 20.0 * t) * TAU / SAMPLE_RATE;
+            noise_state = noise_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let white_noise = (noise_state >> 8) as f32 / 16_777_216.0 - 1.0;
+            thunder_lp += (white_noise - thunder_lp) * 0.045;
+            // Crisp snap: fast-attack noise transient in the first 6%.
+            let snap = white_noise * (-38.0 * t).exp() * 0.52;
+            let crackle = (snap_phase.sin() + 0.45 * (snap_phase * 2.03).sin()) * (-46.0 * t).exp() * 0.16;
+            // Low thunder roll windowed to zero at both ends.
+            let thunder_window = (std::f32::consts::PI * t).sin().powi(2);
+            let thunder = (thunder_phase.sin() * 0.42 + thunder_lp * 1.1) * thunder_window * (-1.8 * t).exp() * 0.30;
+            ((snap + crackle + thunder) * fast_envelope(t)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+/// M150: deep sub-bass impact boom with a lowpass debris rumble tail.
+fn meteor_impact() -> Vec<f32> {
+    let count = (0.90 * SAMPLE_RATE).round() as usize;
+    let mut sub_phase = 0.0;
+    let mut rumble_phase = 0.0;
+    let mut noise_state = 0x77b3_e91a_u32;
+    let mut debris_lp = 0.0;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            sub_phase += (74.0 - 40.0 * t) * TAU / SAMPLE_RATE;
+            rumble_phase += (48.0 - 18.0 * t) * TAU / SAMPLE_RATE;
+            noise_state = noise_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let white_noise = (noise_state >> 8) as f32 / 16_777_216.0 - 1.0;
+            debris_lp += (white_noise - debris_lp) * 0.18;
+            let sub = sub_phase.sin() * (-3.2 * t).exp() * 0.62;
+            let rumble = rumble_phase.sin() * (-2.0 * t).exp() * 0.28;
+            let debris = debris_lp * (-2.6 * t).exp() * 0.30;
+            ((sub + rumble + debris) * envelope(t)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+/// M150: bright exponential upward harmonic chirp with a plucky decay.
+fn jump_bounce() -> Vec<f32> {
+    let count = (0.18 * SAMPLE_RATE).round() as usize;
+    let mut phase = 0.0;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            let ratio: f32 = 1_450.0 / 340.0;
+            let frequency = 340.0 * ratio.powf(t);
+            phase += frequency * TAU / SAMPLE_RATE;
+            let fundamental = phase.sin();
+            let second = (phase * 2.0).sin() * 0.45;
+            let third = (phase * 3.0).sin() * 0.22;
+            let pluck = (-6.0 * t).exp();
+            ((fundamental + second + third) * 0.24 * pluck * envelope(t)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+/// M150: short electric hum pulse -- square/saw buzz with a 46 Hz tremolo.
+fn arc_buzz() -> Vec<f32> {
+    let count = (0.14 * SAMPLE_RATE).round() as usize;
+    let mut phase = 0.0;
+    let mut noise_state = 0x51c9_b07e_u32;
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / (count - 1) as f32;
+            phase += 118.0 * TAU / SAMPLE_RATE;
+            noise_state = noise_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let white_noise = (noise_state >> 8) as f32 / 16_777_216.0 - 1.0;
+            let square = phase.sin().signum() * 0.34;
+            let saw = (2.0 * (phase / TAU).fract() - 1.0) * 0.18;
+            let hum = square + saw + white_noise * 0.10;
+            let buzz = 0.65 + 0.35 * (t * TAU * 46.0).sin();
+            (hum * buzz * 0.55 * envelope(t)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
 fn arpeggio(duration: f32, notes: &[f32], amplitude: f32) -> Vec<f32> {
     let count = (duration * SAMPLE_RATE).round() as usize;
     let mut phases = vec![0.0; notes.len()];
@@ -463,6 +591,11 @@ impl Sfx {
             Self::TeslaZap => tesla_zap(),
             Self::CrusherSlam => crusher_slam(),
             Self::GeyserWhoosh => geyser_whoosh(),
+            Self::LaserFire => laser_fire(),
+            Self::LightningCrack => lightning_crack(),
+            Self::MeteorImpact => meteor_impact(),
+            Self::JumpBounce => jump_bounce(),
+            Self::ArcBuzz => arc_buzz(),
         }
     }
 }
@@ -586,6 +719,11 @@ mod tests {
             Sfx::TeslaZap,
             Sfx::CrusherSlam,
             Sfx::GeyserWhoosh,
+            Sfx::LaserFire,
+            Sfx::LightningCrack,
+            Sfx::MeteorImpact,
+            Sfx::JumpBounce,
+            Sfx::ArcBuzz,
         ];
         for sound in all {
             let samples = sound.synthesize();
@@ -634,6 +772,37 @@ mod tests {
             assert!(peak > 0.05, "{sound:?} peak {peak}");
             for other in &m138[index + 1..] {
                 assert_ne!(samples, other.synthesize(), "{sound:?} and {other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn m150_dynamic_sfx_voices_synthesize_bounded_non_silent_pcm() {
+        let m150 = [
+            Sfx::LaserFire,
+            Sfx::LightningCrack,
+            Sfx::MeteorImpact,
+            Sfx::JumpBounce,
+            Sfx::ArcBuzz,
+        ];
+        for sound in m150 {
+            let samples = sound.synthesize();
+            assert!(!samples.is_empty(), "{sound:?} produced no PCM");
+            assert!(
+                samples
+                    .iter()
+                    .all(|sample| sample.is_finite() && (-1.0..=1.0).contains(sample)),
+                "{sound:?} PCM escaped [-1.0, 1.0] or went non-finite"
+            );
+            assert!(
+                samples.iter().any(|sample| *sample != 0.0),
+                "{sound:?} is completely silent"
+            );
+            let peak = samples.iter().fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+            assert!(peak > 0.05, "{sound:?} peak {peak} too quiet to be audible");
+            // Distinct signatures: no two M150 voices are byte-identical.
+            for other in m150.iter().filter(|other| **other != sound) {
+                assert_ne!(samples, other.synthesize(), "{sound:?} and {other:?} collide");
             }
         }
     }

@@ -114,6 +114,46 @@ pub fn scanner_text(ping: crate::sim::ScannerPing) -> String {
     format!("PING: {} ({} tiles {})", if ping.warm { ping.band() } else { "COLD" }, ping.distance_tiles, bearing)
 }
 
+/// M150: compact strictly-ASCII planet intel telemetry line summarizing the
+/// active route setpieces, physics zones and dynamic hazards on this planet.
+/// Tags appear in a fixed deterministic order and absent features are simply
+/// omitted; returns an empty string when the planet carries none of them.
+pub(crate) fn planet_intel_text(level: &crate::sim::Level) -> String {
+    use crate::sim::ZoneKind;
+    use crate::voxel::block::Block;
+    let mut tags: Vec<&'static str> = Vec::new();
+    // Route setpieces first: an unbashable Obsidian ridge crossing the route.
+    if level.route.iter().any(|tile| level.world.surface_block(*tile) == Block::Obsidian) {
+        tags.push("OBSIDIAN-RIDGE");
+    }
+    // M147 biome physics zones, in fixed tag order.
+    if level.zones.values().any(|zone| matches!(zone, ZoneKind::IceSlide)) { tags.push("ICE"); }
+    if level.zones.values().any(|zone| matches!(zone, ZoneKind::SpeedBoost)) { tags.push("BOOST"); }
+    if level.zones.values().any(|zone| matches!(zone, ZoneKind::SlowZone)) { tags.push("SLOW"); }
+    if level.zones.values().any(|zone| matches!(zone, ZoneKind::Wind { .. })) { tags.push("WIND"); }
+    if level.zones.values().any(|zone| matches!(zone, ZoneKind::AntiGravity)) { tags.push("ANTI-G"); }
+    if level.zones.values().any(|zone| matches!(zone, ZoneKind::HighGravity)) { tags.push("HIGH-G"); }
+    if level.zones.values().any(|zone| matches!(zone, ZoneKind::EmpDeadZone)) { tags.push("EMP"); }
+    if level.zones.values().any(|zone| matches!(zone, ZoneKind::MagneticField { .. })) { tags.push("MAGNET"); }
+    if level.zones.values().any(|zone| matches!(zone, ZoneKind::EnergyShield { .. })) { tags.push("SHIELD"); }
+    // M148 dynamic hazards, then M149 weather & orbital events.
+    let dynamics = &level.dynamics;
+    if !dynamics.boulders.is_empty() { tags.push("BOULDER"); }
+    if !dynamics.arc_fences.is_empty() { tags.push("ARC-FENCE"); }
+    if !dynamics.turrets.is_empty() { tags.push("TURRET"); }
+    if !dynamics.sentinels.is_empty() { tags.push("SENTINEL"); }
+    if !dynamics.meteors.is_empty() { tags.push("METEOR"); }
+    if !dynamics.whirlwinds.is_empty() { tags.push("WHIRLWIND"); }
+    if !dynamics.lightning.is_empty() { tags.push("LIGHTNING"); }
+    if !dynamics.satellites.is_empty() { tags.push("SAT-CRASH"); }
+    if !dynamics.jump_pads.is_empty() { tags.push("JUMP"); }
+    if !dynamics.shuttles.is_empty() { tags.push("SHUTTLE"); }
+    if tags.is_empty() {
+        return String::new();
+    }
+    format!("INTEL: {}", tags.join(" | "))
+}
+
 #[cfg(test)]
 fn victory_telemetry(sim: &GameSim, hud: &Hud) -> Vec<String> {
     let seconds = sim.time_left_ticks() / 4;
@@ -417,6 +457,12 @@ pub fn draw(ui: &mut egui::Ui, sim: &GameSim, hud: &mut Hud) -> Vec<HudAction> {
         if !hud.scanner_text.is_empty() { ui.label(&hud.scanner_text); }
         if !hud.hover_text.is_empty() { ui.label(&hud.hover_text); }
         if hud.auto_solve && !hud.auto_status.is_empty() { ui.label(&hud.auto_status); }
+        // M150: compact strictly-ASCII planet intel telemetry strip listing the
+        // active fields and hazards on the current planet.
+        let intel = planet_intel_text(&sim.level);
+        if !intel.is_empty() {
+            ui.label(RichText::new(intel).monospace().color(egui::Color32::from_rgb(140, 205, 220)));
+        }
         ui.label("LMB drag orbit / click bot  TAB next  F pod  C bot  V ship  G globe  K orbit  F12 shot  WASD pan  wheel zoom  F1 help");
     });
     if sim.status != GameStatus::Running {
@@ -829,6 +875,46 @@ mod tests {
         assert!(tooltip.is_ascii());
         assert!(tooltip.contains("BOT 1") && tooltip.contains("MARCHING") && tooltip.contains("Climber, Floater"));
         assert!(bot_tooltip(&hazard).contains("LOST TO HAZARD"));
+    }
+
+    #[test]
+    fn m150_planet_intel_text_is_ascii_and_summarizes_features() {
+        // Hardcoded deterministic intel lines for planets 1..=8 at seed 1
+        // (themes cycle Terran/Archipelago/FrozenAlpine/VolcanicIron/AetherDesert).
+        let expected: [(u32, &str); 8] = [
+            (1, "INTEL: BOOST | MAGNET | SHIELD"),
+            (2, "INTEL: WIND | ANTI-G | SHIELD"),
+            (3, "INTEL: ICE | WIND | BOULDER"),
+            (4, "INTEL: SLOW | HIGH-G | EMP | BOULDER | METEOR"),
+            (5, "INTEL: BOOST | SLOW | ANTI-G | TURRET | WHIRLWIND | SHUTTLE"),
+            (6, "INTEL: OBSIDIAN-RIDGE | BOOST | MAGNET | SHIELD | SENTINEL | SAT-CRASH | SHUTTLE"),
+            (7, "INTEL: WIND | ANTI-G | SHIELD | ARC-FENCE | SENTINEL | WHIRLWIND | LIGHTNING"),
+            (8, "INTEL: OBSIDIAN-RIDGE | ICE | WIND | BOULDER | WHIRLWIND | LIGHTNING | JUMP"),
+        ];
+        for (planet, expected_text) in expected {
+            let level = crate::voxel::r#gen::generate_level(planet, 1);
+            let text = planet_intel_text(&level);
+            assert!(text.is_ascii(), "planet {planet}: intel not ASCII: {text}");
+            assert_eq!(text, expected_text, "planet {planet}");
+        }
+        // Absolute tag spot-checks independent of the hardcoded lines.
+        let p3 = planet_intel_text(&crate::voxel::r#gen::generate_level(3, 1));
+        assert!(p3.contains("ICE") && p3.contains("BOULDER"), "frozen alpine tags: {p3}");
+        let p6 = planet_intel_text(&crate::voxel::r#gen::generate_level(6, 1));
+        assert!(p6.contains("OBSIDIAN-RIDGE") && p6.contains("SAT-CRASH"), "hard terran tags: {p6}");
+        let p4 = planet_intel_text(&crate::voxel::r#gen::generate_level(4, 1));
+        assert!(p4.contains("METEOR") && p4.contains("EMP"), "volcanic iron tags: {p4}");
+        // Render smoke test: the intel strip must draw without panicking.
+        let sim = GameSim::new(crate::voxel::r#gen::generate_level(4, 1));
+        let ctx = egui::Context::default();
+        let mut hud = Hud::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = draw(ui, &sim, &mut hud);
+            });
+        });
+        out.textures_delta.clear();
+        assert!(include_str!("hud.rs").is_ascii());
     }
 
     #[test]
